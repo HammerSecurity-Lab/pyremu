@@ -24,6 +24,11 @@ pub(crate) fn wfi_sync_and_check(
 	// 旧有 PLIC 模式下直接查询 PLIC 的挂起状态, 与 AIA 直查 IMSIC eip 对称.
 	// 仅依靠 ext_irq.pending 时, 该标志在轮次边界被清除后新到的外部中断无法
 	// 唤醒正在等待的 hart.
+	// 传统 PLIC 模式下由 PLIC 的挂起、使能与优先级给出外部中断电平;
+	// ext_irq.pending 只表示设备曾拉高过中断线, 该标志要等到轮次结束才清除.
+	// 若在 PLIC 仲裁已清位之后仍按该标志置位, WFI 会带着一个无法投递的挂起
+	// 位立即返回, 受调试程序在空闲路径上反复进入 WFI.
+	let mut plic_owns = false;
 	if !plic.is_null() && state.imsic_m.present == 0 && state.imsic_s.present == 0 {
 		let p = unsafe { &*plic };
 		if p.base != 0 {
@@ -32,13 +37,14 @@ pub(crate) fn wfi_sync_and_check(
 			let mask: u64 = (1 << 9) | (1 << 11);
 			let cur = state.mip.load(Ordering::Acquire);
 			state.mip.store((cur & !mask) | ext, Ordering::Release);
+			plic_owns = true;
 		}
 	}
 
+	let mfile_owns = state.imsic_m.present != 0 && state.imsic_m.eidelivery != 0;
+	let sfile_owns = state.imsic_s.present != 0 && state.imsic_s.eidelivery != 0;
 	let ext_irq_pending = !ext_irq.is_null() && (unsafe { (*ext_irq).pending != 0 });
-	if ext_irq_pending {
-		let mfile_owns = state.imsic_m.present != 0 && state.imsic_m.eidelivery != 0;
-		let sfile_owns = state.imsic_s.present != 0 && state.imsic_s.eidelivery != 0;
+	if ext_irq_pending && !plic_owns {
 		if !sfile_owns {
 			state.mip.fetch_or(1 << 9, Ordering::AcqRel); // SEIP 置位
 		}
@@ -88,7 +94,12 @@ pub(crate) fn wfi_sync_and_check(
 	let imsic_pending = mfile_pending && (state.mie & (1 << 11)) != 0;
 	// 唤醒条件取「存在已使能且挂起的中断」; 未使能的中断源不唤醒 hart.
 	// rx_ready 与 ext_irq_pending 为宿主机侧的事件, 仅使 hart 退出等待.
-	let woke = level_pending || imsic_pending || rx_ready || ext_irq_pending;
+	// 外部中断线路由 PLIC 仲裁或 IMSIC 文件负责时, ext_irq.pending 只表示设备
+	// 曾拉高过中断线, 该标志到轮次结束才清除; 此时可投递状态由仲裁或文件给出,
+	// 不能据此唤醒. 对应线路无人负责时, 该标志是唯一来源, 仍需唤醒.
+	let ext_owned = plic_owns || (mfile_owns && sfile_owns);
+	let ext_wake = ext_irq_pending && !ext_owned;
+	let woke = level_pending || imsic_pending || rx_ready || ext_wake;
 	(woke, msip_pending)
 }
 
@@ -235,6 +246,7 @@ pub(crate) fn wfi_spin(
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::ffi::{FfiExtIrqCtx, FfiPlicCtx};
 	use crate::interrupt::{imsic_topei_claim_iid, IID_M_IPI};
 	use std::cell::Cell;
 	use std::sync::atomic::{AtomicU64, AtomicU8};
@@ -438,5 +450,147 @@ mod tests {
 			state.mip.load(Ordering::Acquire),
 			state.mie
 		);
+	}
+	/// 传统 PLIC 模式下 ext_irq.pending 只表示设备曾拉高中断线, 不能单独唤醒
+	/// 或置位外部中断位; 只有 PLIC 仲裁出可投递的源时才唤醒.
+	#[test]
+	fn wfi_plic_arbitration_is_the_only_wake_source() {
+		let mtime = AtomicU64::new(0);
+		let mtimecmp = AtomicU64::new(u64::MAX);
+		let msip = AtomicU8::new(0);
+		let clint = ConcurrentClintCtx {
+			base: 0x0200_0000,
+			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
+			mtimecmp: &mtimecmp as *const AtomicU64,
+			msip: &msip as *const AtomicU8,
+			timebase_hz: 0,
+			harts_num: 1,
+			msip_pending: Cell::new(std::ptr::null()),
+			hart_threads: Cell::new(std::ptr::null()),
+			hart_states: Cell::new(std::ptr::null()),
+		};
+
+		let mut state: HartState = unsafe { std::mem::zeroed() };
+		state.mhartid = 0;
+		state.mode = riscv_mode::S;
+		state.mie = 1 << 9; // SEIE
+		state.mip.store(0, Ordering::Release);
+
+		let mut priority = vec![0u8; 33];
+		let mut pending = vec![0u8; 33];
+		let mut level = vec![0u8; 33];
+		let mut enable = vec![0u32; 2];
+		let mut threshold = vec![0u8; 2];
+		let mut claimed = vec![0u32; 2];
+		let plic = FfiPlicCtx {
+			base: 0x0c00_0000,
+			irqs_num: 32,
+			num_contexts: 2,
+			priority: priority.as_mut_ptr(),
+			pending: pending.as_mut_ptr(),
+			level: level.as_mut_ptr(),
+			enable: enable.as_mut_ptr(),
+			threshold: threshold.as_mut_ptr(),
+			claimed: claimed.as_mut_ptr(),
+		};
+		let mut ext: FfiExtIrqCtx = unsafe { std::mem::zeroed() };
+		ext.pending = 1;
+		let ext_ptr = &mut ext as *mut FfiExtIrqCtx;
+		let plic_ptr = &plic as *const FfiPlicCtx as *mut FfiPlicCtx;
+
+		// PLIC 没有挂起点且没有使能: 设备标志不得唤醒.
+		let (woke, _) = wfi_sync_and_check(
+			&mut state,
+			&clint,
+			std::ptr::null(),
+			ext_ptr,
+			plic_ptr,
+		);
+		assert!(!woke, "PLIC 无挂起源时设备标志不得唤醒 WFI");
+		assert_eq!(state.mip.load(Ordering::Acquire) & (1 << 9), 0);
+
+		// 挂起并使能中断源 3 (hart0 的 S 模式上下文 1): 必须唤醒并置位 SEIP.
+		pending[3] = 1;
+		priority[3] = 1;
+		enable[1] = 1 << 3;
+		let (woke, _) = wfi_sync_and_check(
+			&mut state,
+			&clint,
+			std::ptr::null(),
+			ext_ptr,
+			plic_ptr,
+		);
+		assert!(woke, "PLIC 给出可投递的源时必须唤醒");
+		assert_ne!(state.mip.load(Ordering::Acquire) & (1 << 9), 0);
+
+		// 没有 PLIC 时, 设备标志本身仍是唤醒来源.
+		state.mip.store(0, Ordering::Release);
+		let (woke, _) = wfi_sync_and_check(
+			&mut state,
+			&clint,
+			std::ptr::null(),
+			ext_ptr,
+			std::ptr::null_mut(),
+		);
+		assert!(woke, "没有 PLIC 时设备标志必须唤醒");
+	}
+
+	/// IMSIC 文件负责外部中断投递时, 设备标志不得单独唤醒; 线路无人负责时仍需唤醒.
+	#[test]
+	fn wfi_imsic_files_own_the_external_line() {
+		let mtime = AtomicU64::new(0);
+		let mtimecmp = AtomicU64::new(u64::MAX);
+		let msip = AtomicU8::new(0);
+		let clint = ConcurrentClintCtx {
+			base: 0x0200_0000,
+			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
+			mtimecmp: &mtimecmp as *const AtomicU64,
+			msip: &msip as *const AtomicU8,
+			timebase_hz: 0,
+			harts_num: 1,
+			msip_pending: Cell::new(std::ptr::null()),
+			hart_threads: Cell::new(std::ptr::null()),
+			hart_states: Cell::new(std::ptr::null()),
+		};
+
+		let mut state: HartState = unsafe { std::mem::zeroed() };
+		state.mhartid = 0;
+		state.mode = riscv_mode::S;
+		state.mie = (1 << 9) | (1 << 11);
+		state.mip.store(0, Ordering::Release);
+		state.imsic_m.present = 1;
+		state.imsic_m.eidelivery = 1;
+		state.imsic_s.present = 1;
+		state.imsic_s.eidelivery = 1;
+		let mut ext: FfiExtIrqCtx = unsafe { std::mem::zeroed() };
+		ext.pending = 1;
+		let ext_ptr = &mut ext as *mut FfiExtIrqCtx;
+
+		let (woke, _) = wfi_sync_and_check(
+			&mut state,
+			&clint,
+			std::ptr::null(),
+			ext_ptr,
+			std::ptr::null_mut(),
+		);
+		assert!(!woke, "IMSIC 负责投递且无挂起 MSI 时设备标志不得唤醒");
+		assert_eq!(
+			state.mip.load(Ordering::Acquire) & ((1 << 9) | (1 << 11)),
+			0
+		);
+
+		// M 文件的 eidelivery 为 0, MEIP 无人负责: 设备标志必须唤醒并置位 MEIP.
+		state.imsic_m.eidelivery = 0;
+		let (woke, _) = wfi_sync_and_check(
+			&mut state,
+			&clint,
+			std::ptr::null(),
+			ext_ptr,
+			std::ptr::null_mut(),
+		);
+		assert!(woke, "有线路无人负责时设备标志必须唤醒");
+		assert_ne!(state.mip.load(Ordering::Acquire) & (1 << 11), 0);
 	}
 }

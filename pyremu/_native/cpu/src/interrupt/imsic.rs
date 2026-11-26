@@ -1552,6 +1552,42 @@ mod tests {
 	}
 
 	#[test]
+	fn compute_stopi_reports_timer_after_host_time_advances_past_stimecmp() {
+		// 全部 hart 停止等待时 clock_loop 按宿主已流逝时间推进 mtime, 本 hart 的
+		// 指令计数不变. 共享 mtime 越过 stimecmp 后 STI 陷态被投递, 内核读取 TOPI
+		// 排空该中断; 此时按指令计数换算的 deadline 仍在未来, stopi 必须报告编号 5,
+		// 否则内核分派不到定时器处理函数, mip.STIP 保持置位, 同一条指令反复陷入.
+		let mut h1 = make_hart1_state();
+		h1.mie |= 1 << 5; // STIE
+		h1.stimecmp = 50;
+		h1.total_instrs = 100;
+		h1.stip_deadline = 100_000;
+		h1.mip.fetch_or(1 << 5, Ordering::AcqRel); // sync_mtip 已按共享 mtime 置位
+
+		let (val, _) = compute_stopi(&mut h1, 100);
+		assert_eq!(
+			(val >> 16) as u32,
+			5,
+			"stopi must report IID=5 when shared mtime reached stimecmp"
+		);
+	}
+
+	#[test]
+	fn compute_stopi_ignores_instr_deadline_before_mtime_reaches_stimecmp() {
+		// 按指令计数换算的 deadline 只决定 sync_mtip 何时以共享 mtime 复核. 本 hart
+		// 的指令计数越过 deadline 而共享 mtime 尚未到达 stimecmp 时定时器未到期,
+		// stopi 不得报告编号 5, 否则内核分派并不存在的定时器中断.
+		let mut h1 = make_hart1_state();
+		h1.mie |= 1 << 5; // STIE
+		h1.stimecmp = 200;
+		h1.total_instrs = 1_000_000;
+		h1.stip_deadline = 500;
+
+		let (val, _) = compute_stopi(&mut h1, 100);
+		assert_eq!(val, 0, "stopi must return 0 when mtime < stimecmp");
+	}
+
+	#[test]
 	fn stopi_ignores_latched_stip_when_sstc_armed() {
 		// stimecmp 不为 0 时 STIP 由定时器决定. 定时器到期后 mip.STIP 仍为置位,
 		// 固件上调 stimecmp 使 mtime 小于比较值, 此时 compute_stopi 须返回 0;

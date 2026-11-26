@@ -23,6 +23,6 @@
 | 计划六 | 多串口支持 | 待确认, [06-multi-uart.md](06-multi-uart.md) |
 | 计划七 | 生物特征设备的驱动与用户态接口 | 待确认, [07-biometric-devices.md](07-biometric-devices.md) |
 | 计划八 | 人机交互设备的通用驱动 | 搁置, [08-hmi-devices.md](08-hmi-devices.md) |
-| 计划九 | 运行期宿主侧 CPU 占用率的成因调查 | 待确认, [09-host-cpu-profiling.md](09-host-cpu-profiling.md) |
+| 计划九 | 中断路径与 WFI 等待的职责梳理 | 待确认, [09-interrupt-wfi-cleanup.md](09-interrupt-wfi-cleanup.md) |
 | 计划十 | AIA 中断线路的按字摘要与 APLIC 的 EOI 内联 | 已回退到基线, 待重新评估, [10-aia-line-state-cache.md](10-aia-line-state-cache.md) |
 | 计划十一 | 扩展能力改为按 64 位分组的容量与载荷 | 待确认, [11-isa-ext-bitvector.md](11-isa-ext-bitvector.md) |

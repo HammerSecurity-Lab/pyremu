@@ -20,7 +20,8 @@ use std::thread::Thread;
 pub(crate) struct WakeTable {
 	threads: AtomicPtr<Thread>,
 	fds: *const i32,
-	num: u32,
+	/// 本批活动的 hart 数; 线程池扩容时由 ``set_wake_num`` 更新.
+	num: AtomicU32,
 }
 
 unsafe impl Send for WakeTable {}
@@ -29,6 +30,7 @@ unsafe impl Sync for WakeTable {}
 /// 当前一轮的唤醒目标表. 由 ``run_harts`` 持有, 在全部线程 join 之后清除;
 /// 其它线程只在本轮存续期间读取.
 static WAKE_TABLE: AtomicPtr<WakeTable> = AtomicPtr::new(std::ptr::null_mut());
+
 /// 看门狗线程的句柄, 停止与设备事件时一并唤醒.
 static KICK_WATCHDOG: Mutex<Option<Thread>> = Mutex::new(None);
 /// 系统时钟线程的句柄. 定时器比较值变化与停止请求时唤醒它重新计算截止.
@@ -40,10 +42,18 @@ pub(crate) fn publish_wake_table(fds: *const i32, num: u32) -> *mut WakeTable {
 	let table = Box::into_raw(Box::new(WakeTable {
 		threads: AtomicPtr::new(std::ptr::null_mut()),
 		fds,
-		num,
+		num: AtomicU32::new(num),
 	}));
 	WAKE_TABLE.store(table, Ordering::Release);
 	table
+}
+
+/// 登记本批活动的 hart 数; 扩容后由调用方在派发前更新.
+pub(crate) fn set_wake_num(table: *mut WakeTable, num: u32) {
+	if table.is_null() {
+		return;
+	}
+	unsafe { (*table).num.store(num, Ordering::Release) };
 }
 
 /// 在线程全部创建后登记线程句柄切片.
@@ -87,7 +97,7 @@ fn wake_table() -> Option<&'static WakeTable> {
 /// 返回指定 hart 的 eventfd; 编号越界或未登记时返回 None.
 fn wake_fd(hart: usize) -> Option<i32> {
 	let table = wake_table()?;
-	if hart >= table.num as usize || table.fds.is_null() {
+	if hart >= table.num.load(Ordering::Acquire) as usize || table.fds.is_null() {
 		return None;
 	}
 	let fd = unsafe { *table.fds.add(hart) };
@@ -118,11 +128,12 @@ pub(crate) fn kick_hart(hart: usize) {
 	let Some(table) = wake_table() else {
 		return;
 	};
+	let num = table.num.load(Ordering::Acquire) as usize;
 	let ptr = table.threads.load(Ordering::Acquire);
-	if ptr.is_null() || hart >= table.num as usize {
+	if ptr.is_null() || hart >= num {
 		return;
 	}
-	let slice = unsafe { std::slice::from_raw_parts(ptr, table.num as usize) };
+	let slice = unsafe { std::slice::from_raw_parts(ptr, num) };
 	slice[hart].unpark();
 }
 
@@ -162,7 +173,7 @@ fn wait_fd(fd: i32) {
 pub(crate) fn kick_all() {
 	if let Some(table) = wake_table() {
 		let ptr = table.threads.load(Ordering::Acquire);
-		let num = table.num as usize;
+		let num = table.num.load(Ordering::Acquire) as usize;
 		for hid in 0..num {
 			write_wake_fd(hid);
 			if !ptr.is_null() {

@@ -102,8 +102,8 @@ unsafe fn run_parallel_defaults(
 }
 
 /// 以单 hart 直接调用 ``run_harts``, 该 hart 的取指目标位于主存之外,
-/// 引擎以 NOT_MAINRAM 退出本轮. 返回本轮结束后线程句柄槽位是否为空.
-unsafe fn run_harts_until_not_mainram(ram: *mut u8) -> bool {
+/// 引擎以 NOT_MAINRAM 退出本轮. 返回本轮结束后线程句柄槽位的取值.
+unsafe fn run_harts_until_not_mainram(ram: *mut u8) -> usize {
 	let mut mtime_val: u64 = 0;
 	let mut mtimecmp_vec: Vec<u64> = vec![u64::MAX; 1];
 	let mut msip_vec: Vec<u8> = vec![0u8; 1];
@@ -168,16 +168,17 @@ unsafe fn run_harts_until_not_mainram(ram: *mut u8) -> bool {
 		&[],
 		0,
 	);
-	cc_clint.hart_threads.get().is_null()
+	cc_clint.hart_threads.get() as usize
 }
 
 #[test]
-fn hart_thread_slice_released_after_round() {
-	// 每轮结束后线程句柄切片必须被释放: 槽位恢复为空, 不遗留本轮创建的切片.
+fn hart_thread_slice_kept_by_pool() {
+	// 线程句柄切片由常驻线程池持有, 本轮结束后槽位仍指向有效切片, 供后续
+	// 轮次的 unpark 使用; 连续多轮不得出现悬垂指针.
 	let mut ram = vec![0u8; 256];
 	for _ in 0..8 {
-		let is_cleared = unsafe { run_harts_until_not_mainram(ram.as_mut_ptr()) };
-		assert!(is_cleared, "本轮结束后线程句柄槽位必须清空");
+		let slot = unsafe { run_harts_until_not_mainram(ram.as_mut_ptr()) };
+		assert_ne!(slot, 0, "线程池存在时线程句柄槽位应指向其切片");
 	}
 }
 
@@ -957,11 +958,12 @@ unsafe fn run_parallel_with_clint_timeout(
 		clint: &clint,
 		plic: std::ptr::null(),
 	};
+	let watchdog = FfiWatchdogCtx { timeout_ns };
 	let dev_ctx = FfiDevicesCtx {
 		dev: &dev,
 		uart: std::ptr::null(),
 		virtio: std::ptr::null(),
-		watchdog: std::ptr::null(),
+		watchdog: &watchdog,
 		aplic_base: 0,
 		aplic_eoi: std::ptr::null(),
 		aplic_num: 0,
@@ -1490,4 +1492,88 @@ fn pmp_concurrent_csrw_two_harts() {
 	assert_eq!(pmp_addr[65], 0xb000, "hart1 pmpaddr1 in flat buf");
 	// 预期以 WFI 退出
 	assert_eq!(instr_group.exit_reason, exit_reason::WFI_WAIT);
+}
+
+/// 复位一个 hart 的测试状态, 供不同 hart 数的连续批次复用.
+fn reset_hart_for_batch(state: &mut HartState, pc: u64) {
+	state.pc = pc;
+	state.mode = riscv_mode::M;
+	state.mie = 0;
+	state.mip.store(0, Ordering::Release);
+	state.waiting = 0;
+	state.halted = 0;
+	state.total_instrs = 0;
+}
+
+/// 线程池按需扩容; 较小批次不得让多余的 hart 线程执行.
+#[test]
+fn pool_expands_and_idles_extra_workers() {
+	let mut ram = vec![0u8; 256];
+	write_u32_le(&mut ram, 0, 0x1050_0073); // WFI
+	write_u32_le(&mut ram, 128, 0x1050_0073); // WFI
+
+	let mut states = [make_state(0, 0), make_state(128, 1)];
+	let mut group: InstrToBeExec = unsafe { mem::zeroed() };
+
+	// 单 hart 批次.
+	reset_hart_for_batch(&mut states[0], 0);
+	reset_hart_for_batch(&mut states[1], 128);
+	unsafe {
+		run_parallel_defaults(
+			states.as_mut_ptr(),
+			1,
+			ram.as_mut_ptr(),
+			ram.len() as u64,
+			0,
+			0,
+			0,
+			&mut group as *mut InstrToBeExec,
+		);
+	}
+	assert_eq!(group.exit_reason, exit_reason::WFI_WAIT);
+	assert_eq!(states[0].waiting, 1);
+	assert_eq!(states[1].waiting, 0, "单 hart 批次不得执行第二个 hart");
+	assert_eq!(states[1].pc, 128, "第二个 hart 的 PC 不应被推进");
+
+	// 两个 hart 的批次: 线程池扩容.
+	reset_hart_for_batch(&mut states[0], 0);
+	reset_hart_for_batch(&mut states[1], 128);
+	let mut group: InstrToBeExec = unsafe { mem::zeroed() };
+	unsafe {
+		run_parallel_defaults(
+			states.as_mut_ptr(),
+			2,
+			ram.as_mut_ptr(),
+			ram.len() as u64,
+			0,
+			0,
+			0,
+			&mut group as *mut InstrToBeExec,
+		);
+	}
+	assert_eq!(group.exit_reason, exit_reason::WFI_WAIT);
+	assert_eq!(states[0].waiting, 1);
+	assert_eq!(states[1].waiting, 1);
+
+	// 再回到单 hart: 已经扩容的线程进入等待, 不参与本批.
+	reset_hart_for_batch(&mut states[0], 0);
+	reset_hart_for_batch(&mut states[1], 128);
+	let mut group: InstrToBeExec = unsafe { mem::zeroed() };
+	unsafe {
+		run_parallel_defaults(
+			states.as_mut_ptr(),
+			1,
+			ram.as_mut_ptr(),
+			ram.len() as u64,
+			0,
+			0,
+			0,
+			&mut group as *mut InstrToBeExec,
+		);
+	}
+	assert_eq!(group.exit_reason, exit_reason::WFI_WAIT);
+	assert_eq!(states[0].waiting, 1);
+	assert_eq!(states[1].waiting, 0, "扩容后的空闲线程不得执行较小批次");
+	assert_eq!(states[1].pc, 128);
+	assert_eq!(states[1].total_instrs, 0);
 }

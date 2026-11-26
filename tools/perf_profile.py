@@ -69,7 +69,7 @@ OFFSET = re.compile(r"\+0x[0-9a-f]+$")
 
 @dataclass
 class Sample:
-    """一次采样: 线程标识与由叶到根的调用栈."""
+    """一次采样: 线程的调用栈."""
 
     comm: str
     pid: int
@@ -129,7 +129,7 @@ class Summary:
 
 
 def summarize(samples: Iterable[Sample]) -> Summary:
-    """把采样合并为折叠栈、线程占用与叶节点分布."""
+    """把采样合并为折叠栈、线程占用与各个占用的分布."""
     out = Summary()
     for s in samples:
         out.total += 1
@@ -226,12 +226,12 @@ def render_svg(path: Path, folded: Counter, title: str) -> None:
 
 
 def write_summary(path: Path, summary: Summary) -> str:
-    """写出并返回摘要文本: 共享对象、叶符号与线程占用."""
+    """写出并返回摘要文本: 共享对象、各函数与线程占用分布情况."""
     total = max(summary.total, 1)
-    lines = [f"样本总数: {summary.total}", "", "共享对象 (按叶节点):"]
+    lines = [f"样本总数: {summary.total}", "", "共享对象占用分布:"]
     for dso, n in summary.leaf_dso.most_common(10):
         lines.append(f"  {n / total * 100:6.2f}%  {n:6d}  {dso}")
-    lines += ["", "叶符号 (自身占用):"]
+    lines += ["", "自身占用分布:"]
     for sym, n in summary.leaf_symbol.most_common(SUMMARY_TOP):
         lines.append(f"  {n / total * 100:6.2f}%  {n:6d}  {sym}")
     lines += ["", f"线程占用 (共 {len(summary.per_tid)} 个线程):"]

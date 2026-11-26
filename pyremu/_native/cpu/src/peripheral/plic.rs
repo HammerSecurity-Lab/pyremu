@@ -15,7 +15,9 @@
 
 use crate::ffi::FfiPlicCtx;
 use crate::state::HartState;
-use std::sync::atomic::Ordering;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 // PLIC 地址空间常量
 pub(crate) const PLIC_PENDING_BASE: u64 = 0x001000;
@@ -25,6 +27,43 @@ pub(crate) const PLIC_CONTEXT_BASE: u64 = 0x200000;
 pub(crate) const PLIC_CONTEXT_STRIDE: u64 = 0x1000;
 pub(crate) const PLIC_CTX_THRESHOLD_OFF: u64 = 0x000;
 pub(crate) const PLIC_CTX_CLAIM_OFF: u64 = 0x004;
+
+/// PLIC 状态变更序号. 影响仲裁结果的写入、claim 与设备中断投递都使其加一.
+static PLIC_STATE_CHANGE: AtomicU64 = AtomicU64::new(0);
+
+/// 串行化同一 PLIC 的 claim、complete 与寄存器写入, 防止多个 hart 重复领走
+/// 同一个挂起源, 或丢失对使能位与 claimed 的并发更新.
+static PLIC_OP_LOCK: Mutex<()> = Mutex::new(());
+
+/// 每个 hart 线程持有的中断缓存状态: 上一次仲裁结果及其对应的 PLIC 状态
+/// 变更序号、PLIC 地址与 hart 编号. 三者任一不符时重新调用
+/// ``plic_pending_mip``.
+#[derive(Clone, Copy)]
+struct IrqCache {
+	change: u64,
+	plic: usize,
+	hart: u32,
+	mip: u64,
+}
+
+std::thread_local! {
+	static IRQ_CACHE: Cell<IrqCache> = const {
+		Cell::new(IrqCache {
+			change: u64::MAX,
+			plic: 0,
+			hart: u32::MAX,
+			mip: 0,
+		})
+	};
+}
+
+/// 使全部 hart 的中断缓存失效.
+///
+/// 在影响仲裁结果的写入、claim 与设备中断投递之后调用. 设备线程直接写入
+/// pending 与 level 后经 ``kick_harts`` 进入本函数.
+pub(crate) fn invalidate_irq_cache() {
+	PLIC_STATE_CHANGE.fetch_add(1, Ordering::AcqRel);
+}
 
 /// 返回该 context 中优先级最高的待投递中断源编号, 无符合条件者返回 0.
 ///
@@ -86,12 +125,31 @@ pub(crate) fn plic_pending_mip(plic: &FfiPlicCtx, hart_id: u32) -> u64 {
 }
 
 /// 未接入 IMSIC 时，将某 hart 的 mip.MEIP 与 mip.SEIP 位同步为就地 PLIC 仲裁的结果.
+///
+/// 仲裁结果按 hart 线程缓存: PLIC 状态变更序号、PLIC 地址与 hart 编号都与
+/// 缓存一致时直接复用, 否则重新调用 ``plic_pending_mip``.
 #[inline]
 fn plic_recompute_mip(state: &mut HartState, plic: &FfiPlicCtx) {
 	if state.imsic_m.present != 0 || state.imsic_s.present != 0 {
 		return;
 	}
-	let plic_mip = plic_pending_mip(plic, state.mhartid as u32);
+	let change = PLIC_STATE_CHANGE.load(Ordering::Acquire);
+	let addr = plic as *const FfiPlicCtx as usize;
+	let hart = state.mhartid as u32;
+	let plic_mip = IRQ_CACHE.with(|cell| {
+		let cached = cell.get();
+		if cached.change == change && cached.plic == addr && cached.hart == hart {
+			return cached.mip;
+		}
+		let mip = plic_pending_mip(plic, hart);
+		cell.set(IrqCache {
+			change,
+			plic: addr,
+			hart,
+			mip,
+		});
+		mip
+	});
 	let ext_mask: u64 = (1 << 11) | (1 << 9);
 	let cur = state.mip.load(Ordering::Acquire);
 	state
@@ -235,22 +293,35 @@ pub(crate) fn try_handle_plic_concurrent(
 	if offset >= top {
 		return None;
 	}
+	// claim 与写入在同一把锁内完成: 多个 hart 同时领走同一个挂起源会重复投递,
+	// 并丢失对 claimed 的更新. 设备线程只写 pending 与 level, 不计入该锁;
+	// 电平仍是 complete 时的复核依据, 因此不会丢失新到达的挂起.
 	if !is_write {
-		let val = plic_mmio_read(offset, plic);
-		// claim 清除 pending 后立即重算 mip 并尽早正确地清除 MEIP.
-		if offset % PLIC_CONTEXT_STRIDE == PLIC_CTX_CLAIM_OFF
-			&& offset >= PLIC_CONTEXT_BASE
-		{
+		let is_claim = offset >= PLIC_CONTEXT_BASE
+			&& (offset - PLIC_CONTEXT_BASE) % PLIC_CONTEXT_STRIDE
+				== PLIC_CTX_CLAIM_OFF;
+		if is_claim {
+			let context =
+				((offset - PLIC_CONTEXT_BASE) / PLIC_CONTEXT_STRIDE) as usize;
+			let val = {
+				let _guard = PLIC_OP_LOCK.lock().unwrap();
+				plic_do_claim(context, plic)
+			};
+			invalidate_irq_cache();
 			plic_recompute_mip(state, plic);
+			return Some(val as u64);
 		}
-		Some(val)
-	} else {
-		plic_mmio_write(offset, write_data, plic);
-		// 使能、阈值、优先级与 complete 都可能改变仲裁结果, 故立即重算 mip;
-		// 中断先挂起后使能时也能即时投递.
-		plic_recompute_mip(state, plic);
-		Some(0)
+		return Some(plic_mmio_read(offset, plic));
 	}
+	{
+		let _guard = PLIC_OP_LOCK.lock().unwrap();
+		plic_mmio_write(offset, write_data, plic);
+	}
+	invalidate_irq_cache();
+	// 使能、阈值、优先级与 complete 都可能改变仲裁结果, 故立即重算 mip;
+	// 中断先挂起后使能时也能即时投递.
+	plic_recompute_mip(state, plic);
+	Some(0)
 }
 
 fn plic_mmio_read(offset: u64, plic: &FfiPlicCtx) -> u64 {
@@ -523,6 +594,9 @@ mod tests {
 		assert_eq!(state.mip.load(Ordering::Acquire) & (1 << 11), 0);
 
 		pending[3] = 1;
+		// 设备线程直接写入 pending 后经 kick 使缓存失效; 本用例按同一路径
+		// 显式失效, 否则仲裁结果沿用 claim 之后的缓存.
+		invalidate_irq_cache();
 		state.mip.store(1 << 11, Ordering::Release);
 		assert!(plic_sync_mip_if_legacy(&mut state, plic_ptr(&mut plic)));
 		assert_ne!(state.mip.load(Ordering::Acquire) & (1 << 11), 0);

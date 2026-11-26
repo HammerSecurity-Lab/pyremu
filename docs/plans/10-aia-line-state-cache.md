@@ -7,7 +7,7 @@
 AIA 模式下的键盘回显延迟在 termio 改为 eventfd 通知后仍然存在, 同一负载在
 legacy PLIC 模式下没有该现象. 本计划从代码路径给出可核对的原因与修改方案,
 不依赖运行期采样. 运行期占用的测量方法见
-[09-host-cpu-profiling.md](09-host-cpu-profiling.md).
+[completed.md](completed.md).
 
 ## 已确认的代码事实
 

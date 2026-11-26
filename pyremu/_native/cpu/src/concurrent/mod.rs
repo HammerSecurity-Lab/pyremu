@@ -7,6 +7,10 @@ use std::sync::Mutex;
 /// 同一进程内只允许一轮加速执行使用全局线程表与时钟线程.
 pub(crate) static RUN_LOCK: Mutex<()> = Mutex::new(());
 
+/// 常驻工作线程池; hart 数变化时重建.
+static POOL: Mutex<Option<Pool>> = Mutex::new(None);
+
+mod pool;
 mod scheduler;
 
 #[cfg(test)]
@@ -17,14 +21,13 @@ use std::sync::{
 	Arc,
 };
 
-use scheduler::{clock_loop, unpark_all_harts, watchdog_loop};
+use pool::{Batch, Pool};
 
 use crate::ffi::{
 	FfiBpCtx, FfiClintCtx, FfiDevicesCtx, FfiExtIrqCtx, FfiHartCtx, FfiInterruptCtx,
 	FfiMemCtx, FfiPlicCtx, FfiTlbCtx, FfiUartCtx, FfiVirtIoCtx, InstrToBeExec,
 	EMPTY_UART,
 };
-use crate::hart_sched::hart_worker;
 use crate::shared::{
 	ConcurrentClintCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx,
 };
@@ -68,7 +71,7 @@ unsafe fn build_bps(bp: *const FfiBpCtx) -> &'static [u64] {
 	std::slice::from_raw_parts(bp.addrs, bp.count as usize)
 }
 
-/// 每个 hart 创建一个操作系统线程, 运行 ``hart_worker``, 并等待全部线程结束.
+/// 由常驻线程池执行本轮; hart 数变化时重建线程池, 等待全部线程返回.
 unsafe fn run_harts(
 	states: *mut HartState,
 	harts_num: u32,
@@ -84,117 +87,36 @@ unsafe fn run_harts(
 	timeout_ns: u64,
 ) {
 	let _run_guard = RUN_LOCK.lock().unwrap();
+	// 本批的 PLIC 状态由 Python 重新编组, 各 hart 线程沿用上一批的仲裁缓存
+	// 会读到旧结果.
+	crate::peripheral::plic::invalidate_irq_cache();
 
 	let uart_ref: &'static FfiUartCtx = if uart_ffi.is_null() {
 		&EMPTY_UART
 	} else {
 		std::mem::transmute(&*uart_ffi)
 	};
-
-	// 看门狗线程处理运行超时与停止请求, 由 kick 唤醒.
 	let clint_ptr: &'static ConcurrentClintCtx = std::mem::transmute(cc_clint);
-	let wd_module = Arc::clone(module);
-	let wd_stop_ptr = stop_flag as usize;
-	let wd_rx_ptr = uart_ref.rx_notify as usize;
-	let wd_handle = std::thread::spawn(move || {
-		watchdog_loop(
-			&wd_module,
-			clint_ptr,
-			wd_stop_ptr as *const u8,
-			wd_rx_ptr as *const u8,
-			timeout_ns,
-		);
+
+	let mut pool = POOL.lock().unwrap();
+	let pool = pool.get_or_insert_with(|| Pool::new(harts_num));
+	pool.ensure_capacity(harts_num);
+	cc_clint.hart_threads.set(pool.hart_threads.as_ptr());
+	pool.run(Batch {
+		harts_num,
+		states,
+		stop_flag,
+		ext_irq,
+		uart: uart_ref,
+		clint: clint_ptr,
+		mem: shared_mem,
+		pmp: shared_pmp,
+		dev: shared_dev,
+		module: Arc::clone(module),
+		breakpoints,
+		timeout_ns,
+		uart_rx_notify: uart_ref.rx_notify as *const u8,
 	});
-	let watchdog_thread = wd_handle.thread().clone();
-	crate::shared::set_kick_watchdog(watchdog_thread.clone());
-
-	// eventfd 必须在线程创建之前登记: hart 可能在登记之前就进入 WFI, 而
-	// 唤醒计数写入 eventfd 后保留, 先于等待到达也不会丢失.
-	let mut wake_fds: Vec<i32> = Vec::with_capacity(harts_num as usize);
-	for _ in 0..harts_num {
-		let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK) };
-		wake_fds.push(if fd >= 0 { fd } else { -1 });
-	}
-	let wake_table = crate::shared::publish_wake_table(wake_fds.as_ptr(), harts_num);
-
-	let mut handles = Vec::with_capacity(harts_num as usize);
-	let mut thread_refs: Vec<std::thread::Thread> =
-		Vec::with_capacity(harts_num as usize);
-	for hid in 0..harts_num {
-		let mref = Arc::clone(module);
-		let mem_send = shared_mem;
-		let pmp_send = if shared_pmp.num > 0 {
-			SharedPmpCtx {
-				cfg: shared_pmp.cfg.add(hid as usize * shared_pmp.num as usize),
-				addr: shared_pmp.addr.add(hid as usize * shared_pmp.num as usize),
-				num: shared_pmp.num,
-			}
-		} else {
-			shared_pmp
-		};
-		let dev_send = shared_dev;
-		let bp_send: &'static [u64] = std::mem::transmute(breakpoints);
-		let state_addr = states.add(hid as usize) as usize;
-		let uart_ptr = uart_ref;
-		let stop_ptr = stop_flag as usize;
-		let ext_irq_ptr = ext_irq as usize;
-		let wd_thread = watchdog_thread.clone();
-
-		let handle = std::thread::spawn(move || {
-			let state = &mut *(state_addr as *mut HartState);
-			hart_worker(
-				state,
-				hid as u8,
-				mem_send,
-				pmp_send,
-				dev_send,
-				clint_ptr,
-				uart_ptr,
-				&mref,
-				bp_send,
-				stop_ptr as *const u8,
-				ext_irq_ptr as *mut FfiExtIrqCtx,
-			);
-			// 完成信号: 唤醒其余处于 WFI 的 hart、时钟与看门狗.
-			let _ = mref.exited_harts.fetch_add(1, Ordering::AcqRel);
-			unpark_all_harts(clint_ptr);
-			crate::shared::kick_clock();
-			wd_thread.unpark();
-		});
-		thread_refs.push(handle.thread().clone());
-		handles.push(handle);
-	}
-
-	let thread_slice: Box<[std::thread::Thread]> = thread_refs.into_boxed_slice();
-	cc_clint.hart_threads.set(thread_slice.as_ptr());
-	crate::shared::set_wake_threads(wake_table, thread_slice.as_ptr());
-	let clock_handle = {
-		let module = Arc::clone(module);
-		let clint_ptr: &'static ConcurrentClintCtx = std::mem::transmute(cc_clint);
-		let stop_ptr = stop_flag as usize;
-		let h = std::thread::spawn(move || {
-			clock_loop(&module, clint_ptr, stop_ptr as *const u8);
-		});
-		crate::shared::set_clock_thread(h.thread().clone());
-		h
-	};
-
-	for h in handles {
-		let _ = h.join();
-	}
-	let _ = clock_handle.join();
-	let _ = wd_handle.join();
-
-	// 全部线程已结束, 槽位此后不再被读取. 清空槽位后由 thread_slice 的析构释放
-	// 该切片, 切片的存活期覆盖上面的 join.
-	cc_clint.hart_threads.set(std::ptr::null());
-	crate::shared::unpublish_wake_table(wake_table);
-	for fd in wake_fds.drain(..) {
-		if fd >= 0 {
-			unsafe { libc::close(fd) };
-		}
-	}
-	drop(thread_slice);
 }
 
 #[inline]
@@ -249,7 +171,6 @@ unsafe fn writeback_tlb_flush_cnt(
 unsafe fn writeback_mtime(clint_raw: &FfiClintCtx, cc_clint: &ConcurrentClintCtx) {
 	*clint_raw.mtime = (*cc_clint.mtime).load(Ordering::SeqCst);
 }
-//  FFI 入口
 
 #[no_mangle]
 #[allow(dead_code)]
@@ -402,5 +323,8 @@ pub unsafe extern "C" fn run_parallel(
 /// 唤醒本轮全部 hart 与看门狗线程. 供 Python 在设备中断注入后调用.
 #[no_mangle]
 pub extern "C" fn native_kick_harts() {
+	// 设备线程先写 pending 与 level 再调用本函数, 此时各 hart 的仲裁缓存
+	// 已经过期.
+	crate::peripheral::plic::invalidate_irq_cache();
 	crate::shared::kick_all();
 }

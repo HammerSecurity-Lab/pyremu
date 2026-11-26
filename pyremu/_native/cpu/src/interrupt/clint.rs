@@ -48,8 +48,9 @@ pub(crate) fn write_stimecmp(
 		state.stip_deadline = 0;
 		state.mip.fetch_or(1 << 5, Ordering::AcqRel);
 	} else {
-		state.stip_deadline =
+		let deadline =
 			timer_deadline_own(state.total_instrs, now_mtime, val, timebase_hz);
+		state.stip_deadline = deadline;
 		state.mip.fetch_and(!(1 << 5), Ordering::AcqRel);
 	}
 }

@@ -1,7 +1,15 @@
 # 已完成的计划
 
 已完成的计划不再占用编号, 只按完成时间记一条结果; 细节见当年变更记录与提交。
+条目数量继续增长时, 可按 changelogs 与 known_issues 的方式按时间归档为多个文件。
 
+- 运行期宿主侧 CPU 占用率的成因调查 — 已完成 2026-11-27, 启动、空闲与单/多
+  hart 已有线程级数据; 客机空闲忙态定位为传统 PLIC 模式下的 WFI 幻影唤醒并
+  已修复, 用户于 2026-11-26 提出。
+- 加速执行引擎的常驻工作线程与批次开销 — 已完成 2026-11-26, 线程与 eventfd
+  跨批复用, 按 hart 缓存 PLIC 仲裁结果并串行化 claim 与寄存器写入; `clone3`
+  与 `eventfd2` 不再随批次数增长, 启动到 shell 由 41.5 秒降到 27.7 秒, 用户于
+  2026-11-26 提出。
 - `debug/cli.py` 按职责拆为 `pyremu/debug/cli/` 包 (`args`/`platform`/`images`/`boot`/`context`) — 已完成 2026-11-26, 入口只保留装配流程, 用户于 2026-11-26 提出。
 - 加速执行入口的参数分组重构 — 已完成 2026-11-26, `RunConfig` 拆为 hart、内存、设备与中断四组, 编组产物的生命周期由分组持有, 用户于 2026-11-26 提出。
 - rvdb 多来源调试符号: 目录列举、选择加载、部署地址与内存校验 — 已完成 (b91ad46), 用户于 2026-10-22 提出。
@@ -94,3 +102,42 @@ restart 一致性:
   `decode_fields()` 与 `Emulator(PlatformConfig.basic_machine())` 均正常。
   纯 Python 轮子解包后 `native_available()` 为假, 同一组调用正常。
 - 未采纳: 为各平台交叉构建的 CI, 以及随 sdist 分发 vendor 目录。
+
+## 加速执行常驻线程池的实施结果 (2026-11-26)
+
+- [concurrent/pool.rs](../../pyremu/_native/cpu/src/concurrent/pool.rs)：hart
+  线程、看门狗线程、时钟线程与 eventfd 在首次 `run_parallel` 时创建并跨批复用；
+  每批只发布批次快照并用条件变量唤醒，批首清除遗留的唤醒计数。线程与 eventfd
+  按需扩容，不再随 hart 数变化重建：上限为 256 个 hart 工作线程，池内另有
+  看门狗与时钟两个线程，termio 守护线程不计入该上限。线程句柄与 eventfd 的
+  缓冲区按上限预留容量，唤醒目标表只登记一次。
+- [peripheral/plic.rs](../../pyremu/_native/cpu/src/peripheral/plic.rs)：每个
+  hart 线程缓存 `plic_pending_mip` 的结果，缓存记录 PLIC 状态变更序号、PLIC
+  地址与 hart 编号，三者任一不符才重新仲裁；claim、complete 与寄存器写入由
+  `PLIC_OP_LOCK` 串行化。
+- 同一 legacy 启动条件 (3 hart, 3 GiB)：5 秒窗口的 `clone3` 由 31,529 次降到
+  9 次，`eventfd2` 由 18,919 次降到 7 次；启动到 shell 由 41.5 秒降到 27.7
+  秒；shell 后 5 秒的 CPU 增量为 0.02 核，启动期间约 2 核。
+- 扩容后的等待语义：新线程可能在两批之间开始等待，此时批次槽为空而序号仍是
+  上一批的取值，必须继续等待而不是视为关闭。该路径由
+  `concurrent::pool::tests::next_batch_waits_while_no_job_is_published`
+  与 `pool_expands_and_idles_extra_workers` 覆盖。
+- 回归：512 个 Rust 用例与 1509 个相关 Python 用例通过，组合套件连续三轮通过。
+- 未完成：启动 CPU 与未启用线程池构建的对照。`perf` 对短命线程的估计与
+  常驻线程不可比，需要重建未启用线程池的构建并用 `rusage` 测量；本轮未做。
+
+## 运行期宿主侧 CPU 占用率的调查结果 (2026-11-27)
+
+- 启动负载: legacy 与 AIA 各 30 秒采样, 采样窗口内进程 CPU 约 27.8 秒与
+  26.7 秒; 线程池修复后启动到 shell 由 41.5 秒降到 27.7 秒。
+- 线程级: 启动阶段三个 hart 线程各占约 30% 至 40% 的样本, 主线程约三分之一;
+  修复前进入 shell 约 12 秒后, 三个 hart 线程各约 100%, 合计约 302% 的 hart
+  占用; Ctrl+Q 暂停后为 0%。
+- 函数级: Rust 侧自身占用最高为 `hart_worker` 约 30%、`pmp_check` 约 21%、
+  `translate_va` 约 4%; Python 侧编组、写回与退出处理合计约占主线程样本的
+  85%。
+- 客机空闲忙态: 传统 PLIC 模式下 `ext_irq.pending` 被当作 WFI 唤醒条件,
+  PLIC 无挂起源时 WFI 立即返回; 修复后空闲占用由 302% 降到 1%, 详见
+  [known_issues/2026-11.md](../known_issues/2026-11.md) 的 2026-11-27 条目。
+- 未完成: 未启用线程池构建的启动 CPU 对照; 输入输出负载因上述空闲忙态无法稳定
+  执行。
