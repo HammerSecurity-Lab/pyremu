@@ -19,11 +19,11 @@ from typing import TYPE_CHECKING
 
 import libfdt
 
+from pyremu.basic_types import Counter
 from pyremu.check_configs import check_reserved_ranges
 from pyremu.configs_gen import PYREMU_AIA, TIMER_FREQ
 from pyremu.peripheral.power_ctrl import PowerCtrl, PowerRequest, REG_CTRL
 from pyremu.platform import InterruptMode, PlatformConfig
-from pyremu.utils.counter import Counter
 from pyremu.utils.isa import isa_ext_list
 from pyremu.utils.mask import mask32
 
@@ -155,7 +155,7 @@ def _dtb_cpus(
     )
 
     cpu_phandles: list[int] = []
-    for i in range(cfg.num_harts):
+    for i in range(cfg.harts_num):
         sw.begin_node(f"cpu@{i}")
         sw.property_string("device_type", "cpu")
         sw.property_u32("reg", i)
@@ -542,7 +542,7 @@ def _dtb_watchdog(
     sw.property_string("status", "okay")
     sw.property("reg", _encode_reg_4mib(base, watchdog.size))
     sw.property_u32("clock-frequency", TIMER_FREQ)
-    sw.property_u32("pyremu,num-harts", watchdog.num_harts)
+    sw.property_u32("pyremu,num-harts", watchdog.harts_num)
     # APLIC 取 <中断源编号 flags> 两格, PLIC 取 <中断源编号> 一格.
     if is_aia:
         sw.property(
@@ -664,7 +664,7 @@ def _dtb_soc(
     is_aia: bool,
 ) -> None:
     """生成 /soc 节点: 分配 intc phandle 并挂载全部 MMIO 外设."""
-    # phandle 分配: CPU intc 占 [1..num_harts].
+    # phandle 分配: CPU intc 占 [1..harts_num].
     # 随后 AIA 模式下 IMSIC_M、IMSIC_S、APLIC 各分配一个;
     # legacy 模式下分配 PLIC.
     next_phandle = Counter(len(cpu_phandles) + 1)
@@ -731,15 +731,15 @@ def _dtb_imsic_nodes(
     m_base = cfg.periph.imsic_m_base
     # OpenSBI imsic_data_check 要求 reg size 对齐到
     # 2^hart_index_bits * PAGE_SIZE.  hart_index_bits =
-    # ceil(log2(num_harts)), 即 (num_harts-1).bit_length().
+    # ceil(log2(harts_num)), 即 (harts_num-1).bit_length().
     # 非 2 的幂 hart 数, 如 3、5、6、7, 若不补齐,
     # 则 OpenSBI imsic_cold_irqchip_init 失败, irqchip 未注册,
     # 此后 sbi_irqchip_process 返回 SBI_ENODEV, 即 -1000.
-    if cfg.num_harts > 1:
-        hart_index_bits = (cfg.num_harts - 1).bit_length()
+    if cfg.harts_num > 1:
+        hart_index_bits = (cfg.harts_num - 1).bit_length()
     else:
         hart_index_bits = 0
-    padded_count = 1 << hart_index_bits  # >= num_harts 的 2 的幂
+    padded_count = 1 << hart_index_bits  # >= harts_num 的 2 的幂
     m_size = padded_count * page_stride
     # M 节点: M-files 范围, MEIP(11) 专用.
     _dtb_imsic_file(

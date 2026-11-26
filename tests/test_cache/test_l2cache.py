@@ -314,7 +314,6 @@ class TestL2FlushAll:
         for e in l2._entries:
             if e.valid:
                 assert e.mesi == MESIState.EXCLUSIVE
-                assert not e.dirty
 
     def test_flush_all_multiple_dirty_lines(self, l2):
         """多条脏行全部回写."""
@@ -481,7 +480,7 @@ class TestL2SizeZero:
     def test_l2_size_zero_emulator_runs(self):
         """l2_size=0 的 Emulator 可正常执行指令, 不触发 IndexError."""
         cfg = PlatformConfig.basic_machine()
-        cfg.num_harts = 1
+        cfg.harts_num = 1
         cfg.l2_size = 0
         cfg.ram_base = 0x80000000
         emu = Emulator(config=cfg)

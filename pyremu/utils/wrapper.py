@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 # Created at 2026/06/05 星期五 13:17:20
 # Last modified at 2026/06/05 星期五 15:19:09
+from collections.abc import Iterator
+from contextlib import contextmanager
 import sys
 from traceback import format_exc
 from typing import Any, Callable, NoReturn, Union
@@ -118,3 +120,19 @@ def print_exc_on_err(fn):
             return None
 
     return wrapper
+
+
+@contextmanager
+def raise_as(
+    exc_types: type[BaseException] | tuple[type[BaseException], ...],
+    replacement: BaseException,
+) -> Iterator[None]:
+    """上下文管理器: 捕获 exc_types 并改为抛出 replacement.
+
+    replacement 在进入 with 语句时构造, 每次执行该语句都得到新实例;
+    被捕获的异常保留为 replacement 的 __cause__.
+    """
+    try:
+        yield
+    except exc_types as exc:
+        raise replacement from exc

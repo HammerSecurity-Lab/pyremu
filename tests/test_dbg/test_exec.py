@@ -78,9 +78,9 @@ class _TestExecDbg(DbgTestBase, ExecutionOps):
             return None
 
 
-def _make_edbg(num_harts=1, ram_size=0x10000):
+def _make_edbg(harts_num=1, ram_size=0x10000):
     emu = Emulator(
-        num_harts=num_harts,
+        harts_num=harts_num,
         ram_size=ram_size,
         prog_cnt=0x8000_0000,
         periph=PeripheralConfig(power_base=0x0010_0000),
@@ -342,9 +342,9 @@ class TestCmdRestart:
         edbg._load_offset = 0
         edbg._bins_images = {}
         _request_shutdown(emu)
-        assert emu.power_request is PowerRequest.SHUTDOWN
+        assert emu.power_ctrl.request is PowerRequest.SHUTDOWN
         edbg.cmd_restart()
-        assert emu.power_request is None
+        assert emu.power_ctrl.request is None
         pc_before = edbg.hart.pc
         assert emu.step() == 1
         assert edbg.hart.pc == pc_before + 4
@@ -425,7 +425,7 @@ class TestCmdRestart:
         edbg.cmd_restart()
         assert len(l2) == 0
 
-    def test_restart_clears_plic_pending(self):
+    def test_restart_clears_plic_pending(self, legacy_plic):
         """重启清空 PLIC 的挂起位与使能位."""
         emu = make_test_emu()
         edbg = _TestExecDbg(emu)

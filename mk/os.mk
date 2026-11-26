@@ -33,7 +33,7 @@ init           ?= /bin/zsh
 bootargs_extra ?=
 # norandmaps
 # nokaslr norandmaps
-_bootargs   = earlycon=sbi console=ttySIF0
+_bootargs   = earlycon=sbi console=ttySIF0 irqaffinity=0
 # _bootargs  += dyndbg="$(dyndbg)"
 _bootargs  += root=/dev/vda rw
 # 终端类型须与 termio 发给受调试程序的按键编码一致: Home 与 End 取 xterm

@@ -25,8 +25,8 @@ from pyremu.debug.utils import (
     read_va_bytes,
 )
 from pyremu.disasm import disasm
-from pyremu.generic_ops import decode_fields
 from pyremu.memory.mmu import PTE_R, PTE_U, PTE_W, PTE_X, sv39_walk
+from pyremu.nexus import decode_fields
 from pyremu.utils.mask import mask64
 from pyremu.utils.str_aux import dye_hexdump, hex_addr
 from pyremu.utils.wrapper import seize_val_err

@@ -16,11 +16,13 @@
 | 编号 | 计划 | 当前状态 |
 |------|------|---------|
 | 计划一 | 代码内使用者可见字符串的国际化 | 搁置, [01-internationalization.md](01-internationalization.md) |
-| 计划二 | `pyremu/_native` 内与项目规范相悖的注释重写 | 待确认, [02-native-comment-rewrite.md](02-native-comment-rewrite.md) |
-| 计划三 | 依芯片设备树配置模拟器、总线补充与客机输出串行化 | 实现中, [03-chip-dts-platform.md](03-chip-dts-platform.md) |
-| 计划四 | 看门狗改为时钟计数并经 PLIC/APLIC 投递中断 | 待确认, [04-watchdog-clock-interrupt.md](04-watchdog-clock-interrupt.md) |
-| 计划五 | 设备树未配置块设备时取默认镜像, 镜像缺失则报错终止 | 待确认, [05-default-disk-image.md](05-default-disk-image.md) |
-| 计划六 | 以 hart 为首个参数的独立函数改为 hart 的方法 | 待确认, [06-hart-methods.md](06-hart-methods.md) |
-| 计划七 | 以 `--chip-dts` 启动时飞地无法运行 | 待复现, [07-chip-dts-enclave.md](07-chip-dts-enclave.md) |
-| 计划八 | H 扩展与两阶段地址翻译 | 待确认, [08-hypervisor-extension.md](08-hypervisor-extension.md) |
-| 计划十 | 多串口支持 | 待确认, [10-multi-uart.md](10-multi-uart.md) |
+| 计划二 | `pyremu/_native` 内与项目规范相悖的注释重写 | 实现中, 第一批已改, [02-native-comment-rewrite.md](02-native-comment-rewrite.md) |
+| 计划三 | 依芯片设备树配置模拟器、总线补充与客机输出串行化 | 实现中, 待手工复核, [03-chip-dts-platform.md](03-chip-dts-platform.md) |
+| 计划四 | H 扩展与两阶段地址翻译 | 待确认, [04-hypervisor-extension.md](04-hypervisor-extension.md) |
+| 计划五 | 远程调试 | 实现中, crypto 与 sock 帧/安全已实现, [05-remote-debugging.md](05-remote-debugging.md) |
+| 计划六 | 多串口支持 | 待确认, [06-multi-uart.md](06-multi-uart.md) |
+| 计划七 | 生物特征设备的驱动与用户态接口 | 待确认, [07-biometric-devices.md](07-biometric-devices.md) |
+| 计划八 | 人机交互设备的通用驱动 | 搁置, [08-hmi-devices.md](08-hmi-devices.md) |
+| 计划九 | 运行期宿主侧 CPU 占用率的成因调查 | 待确认, [09-host-cpu-profiling.md](09-host-cpu-profiling.md) |
+| 计划十 | AIA 中断线路的按字摘要与 APLIC 的 EOI 内联 | 已回退到基线, 待重新评估, [10-aia-line-state-cache.md](10-aia-line-state-cache.md) |
+| 计划十一 | 扩展能力改为按 64 位分组的容量与载荷 | 待确认, [11-isa-ext-bitvector.md](11-isa-ext-bitvector.md) |

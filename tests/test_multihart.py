@@ -18,7 +18,7 @@ from pyremu.utils.parse_bin import parse_firmware
 def multi_hart_emu():
     """2-hart emulator with kernel loaded."""
     cfg = PlatformConfig.basic_machine()
-    cfg.num_harts = 2
+    cfg.harts_num = 2
     # 时钟源取固定值, 使 mtime 的推进量与项目的编译选项无关.
     cfg.timebase_freq = 10_000_000
     emu = Emulator(cfg)

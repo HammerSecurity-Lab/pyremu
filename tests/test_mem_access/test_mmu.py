@@ -1109,7 +1109,7 @@ class TestSatpIsolation:
 
     def test_satp_independent_per_hart(self):
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 
@@ -1121,9 +1121,9 @@ class TestSatpIsolation:
         assert h1._mmu_mode == 0, f"H1 _mmu_mode={h1._mmu_mode}, 应为 0"
 
     def test_satp_native_roundtrip(self):
-        """Rust batch marshal/unmarshal 后 satp 不串扰."""
+        """Rust batch marshall/unmarshall 后 satp 不串扰."""
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=128 * 1024 * 1024,
         )
@@ -1135,7 +1135,7 @@ class TestSatpIsolation:
 
     def test_mmu_mode_cache_independent(self):
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 

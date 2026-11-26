@@ -11,7 +11,7 @@ import pytest
 
 from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator
-from pyremu.generic_ops import decode_fields
+from pyremu.nexus import decode_fields
 from pyremu.platform import PlatformConfig
 
 # 执行路径上被递增或递减的内存初值
@@ -62,7 +62,7 @@ class TestAmoaddWFunct5:
 @pytest.fixture
 def _m_mode_hart():
     cfg = PlatformConfig(
-        num_harts=1, ram_base=0x80000000, ram_size=64 * 1024 * 1024
+        harts_num=1, ram_base=0x80000000, ram_size=64 * 1024 * 1024
     )
     emu = Emulator(cfg, bootargs="")
     hart = emu.harts[0]

@@ -62,9 +62,6 @@ VIRTIO_NET_F_MAC = 1 << 5
 _DEVICE_FEATURES = VIRTIO_F_VERSION_1 | VIRTIO_NET_F_MAC
 
 
-#  队列
-
-
 # 队列 0 接收驱动提供的空缓冲区, 队列 1 接收驱动填入的待发帧
 VIRTIO_NET_RX_QUEUE = 0
 VIRTIO_NET_TX_QUEUE = 1
@@ -83,8 +80,6 @@ VIRTIO_NET_RX_QUEUE_LIMIT = 64
 
 
 #  virtio_net_config 配置空间 (offset 0x100+)
-
-
 VIRTIO_NET_CFG_MAC = 0x00  # u8 mac[6]
 VIRTIO_NET_CFG_STATUS = 0x06  # __virtio16 status
 VIRTIO_NET_CFG_MAX_VQ_PAIRS = 0x08  # __virtio16 max_virtqueue_pairs
@@ -98,8 +93,6 @@ VIRTIO_NET_S_LINK_UP = 1
 
 
 #  以太网与 virtio 首部
-
-
 # 以太帧首部长度: 目的 MAC (6) + 源 MAC (6) + 类型 (2)
 ETHERNET_HEADER_SIZE = 14
 
@@ -119,8 +112,6 @@ VIRTIO_NET_HDR_SIZE = 10
 
 
 #  中断源编号
-
-
 # S 模式一侧实例的中断源编号。既有取值是 VIRTIO_BLK_IRQ = 1 与 UART_IRQ = 10,
 # 故 2 空闲。
 VIRTIO_NET_S_IRQ = 2
@@ -132,8 +123,6 @@ VIRTIO_NET_M_IRQ = 3
 
 
 #  默认 MAC 地址
-
-
 # 首字节的 bit0 为 0 表示单播, bit1 为 1 表示本地管理地址, 故 0x02 开头的地址
 # 不会与任何厂商分配的地址冲突。两个实例取不同值, 回环时可用源地址区分。
 DEFAULT_VIRTIO_NET_S_MAC = b"\x02\x00\x00\x00\x00\x01"
@@ -250,8 +239,6 @@ class VirtIONet(Device):
             )
         )
 
-    # ---- Device 接口 ----
-
     def read(self, offset: int, size: int) -> bytes:
         return self.mmio.read(offset, size)
 
@@ -267,8 +254,6 @@ class VirtIONet(Device):
         return self.mmio.process_queue(
             index, self._handle_request, max_descriptors
         )
-
-    # ---- 后端接入 ----
 
     def reset(self) -> None:
         """重置 virtqueue、待收帧与设备状态."""
@@ -308,8 +293,6 @@ class VirtIONet(Device):
         self._rx_frames.append(bytes(frame))
         self._fill_rx_buffers()
 
-    # ---- 中断 ----
-
     def raise_irq(self) -> None:
         """拉高本设备中断源."""
         self.mmio.raise_irq()
@@ -317,8 +300,6 @@ class VirtIONet(Device):
     def lower_irq_if_idle(self) -> None:
         """中断已被确认且无残留状态位时, 拉低中断源."""
         self.mmio.lower_irq_if_idle()
-
-    # ---- 配置空间 ----
 
     def _build_config_space(self) -> bytearray:
         """按当前的 MAC 与链路状态构造配置空间的字节映像."""
@@ -337,8 +318,6 @@ class VirtIONet(Device):
             ETHERNET_MTU.to_bytes(2, "little")
         )
         return cfg
-
-    # ---- 队列处理 ----
 
     def _notify_queue(self, index: int) -> None:
         """队列通知的入口. 队列存在且已就绪时按队列方向分派.

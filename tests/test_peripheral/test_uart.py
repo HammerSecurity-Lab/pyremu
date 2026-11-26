@@ -3,13 +3,12 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""UART 多 hart 行缓冲 + 每 hart 日志文件 + 控制台回显所有权测试.
+"""UART 控制台输出与每 hart 日志文件测试.
 
 锁定:
-- 加速执行引擎多核并发写 UART 时, 输出需按 hart 归入各自行缓冲以消除交错乱码,
-  并可定向到 <log_dir>/hart<N>.log。
-- 控制台输出的唯一所有者与 QEMU chardev 模型一致: Rust termio 线程运行期间
-  console_echo 取 False, 此时 Python 行缓冲不重复回显控制台, 仅归档日志。
+- 标准输出只有一个写者: 引擎只写发送环形缓冲区, Python 的 UART 待发送队列
+  非阻塞提交; 对端不可写时保留字节, 达到重试上限后丢弃并计数。
+- 按 hart 的输出可定向到 <log_dir>/hart<N>.log, 与标准输出是否可写无关。
 - TX 环形缓冲的日志消费者 tx_log_rd 与 termio 线程的读出索引 tx_drain
   相互独立, Python 不写 tx_drain。
 """
@@ -31,8 +30,10 @@ from pyremu.peripheral.uart import (
     IP_TXWM,
     REG_RXDATA,
     RX_FIFO_SIZE,
+    TX_RETRY_LIMIT,
     UART,
 )
+from pyremu.termio.bridge import RX_CAP, TX_CAP
 from tests.conftest import make_test_emu
 
 TXDATA = 0x00
@@ -49,7 +50,7 @@ def _write_bytes(uart: UART, text: str) -> None:
 
 
 def _write_hart_log(uart: UART, hart_id: int, text: str) -> None:
-    """直接写 hart 日志文件, 不经 UART 行缓冲."""
+    """直接写 hart 日志文件, 不经 UART 输出路径."""
     log_f = uart._hart_log_file(hart_id)
     if log_f is not None:
         log_f.write(text)
@@ -145,6 +146,62 @@ class TestPerHartLogFiles:
         assert "two" in "".join(sink)
 
 
+class TestTxPendingQueue:
+    """待发送队列的非阻塞提交、重试与丢弃计数."""
+
+    def test_partial_write_retries_remainder(self, monkeypatch):
+        """一次写只接受部分字节时, 剩余字节在同一轮内继续写出."""
+        uart = UART(base=0x1000_0000)
+        written: list[bytes] = []
+        calls = {"n": 0}
+
+        def _write(fd: int, data) -> int:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                written.append(bytes(data[:1]))
+                return 1
+            written.append(bytes(data))
+            return len(data)
+
+        monkeypatch.setattr("pyremu.peripheral.uart.os.write", _write)
+        for byte in b"abc":
+            uart.write(TXDATA, bytes([byte]))
+        assert b"".join(written) == b"abc"
+        assert uart.tx_dropped_bytes == 0
+
+    def test_unwritable_keeps_bytes_until_next_flush(self, monkeypatch):
+        """标准输出不可写时保留字节, 下一次提交时按原顺序写出."""
+        uart = UART(base=0x1000_0000)
+        state = {"writable": False, "written": []}
+
+        def _write(fd: int, data) -> int:
+            if not state["writable"]:
+                raise BlockingIOError
+            state["written"].append(bytes(data))
+            return len(data)
+
+        monkeypatch.setattr("pyremu.peripheral.uart.os.write", _write)
+        for byte in b"hi":
+            uart.write(TXDATA, bytes([byte]))
+        assert uart.tx_dropped_bytes == 0
+        state["writable"] = True
+        uart.flush_tx_pending()
+        assert b"".join(state["written"]) == b"hi"
+
+    def test_drops_after_retry_limit_and_counts(self, monkeypatch):
+        """连续不可写达到重试上限时丢弃剩余字节并计数."""
+        uart = UART(base=0x1000_0000)
+
+        def _write(fd: int, data) -> int:
+            raise BlockingIOError
+
+        monkeypatch.setattr("pyremu.peripheral.uart.os.write", _write)
+        uart.write(TXDATA, b"X")
+        for _ in range(TX_RETRY_LIMIT - 1):
+            uart.flush_tx_pending()
+        assert uart.tx_dropped_bytes == len(b"X")
+
+
 class TestConsoleEchoOwnership:
     """单一输出 owner: console_echo=False 时 _tx_callback 不触发,
     os.write 不受约束 (UART 始终自动输出)."""
@@ -202,7 +259,7 @@ class TestNativeUartPairRouting:
     """
 
     def _make_uart_emu(self, tmp_path) -> Emulator:
-        emu = make_test_emu(num_harts=2, ram_size=8 * 1024 * 1024)
+        emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
         if emu._termio is None:
             pytest.skip("TerminalIO not available (非交互式 TTY 环境)")
         uart = emu.uart
@@ -214,7 +271,7 @@ class TestNativeUartPairRouting:
         termio = emu._termio
         if termio is None:
             pytest.skip("TerminalIO not available (非交互式环境)")
-        ecap = termio.TX_CAP // 2
+        ecap = TX_CAP // 2
         e = termio.tx_wr.value
         termio.tx_buf[2 * (e % ecap)] = hid
         termio.tx_buf[2 * (e % ecap) + 1] = byte
@@ -265,7 +322,7 @@ class TestNativeUartPairRouting:
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
-        ecap = termio.TX_CAP // 2
+        ecap = TX_CAP // 2
         start = 0xFFFF_FFFE
         termio._tx_log_rd = start
         termio.tx_wr.value = start
@@ -286,7 +343,7 @@ class TestNativeUartPairRouting:
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
-        ecap = termio.TX_CAP // 2
+        ecap = TX_CAP // 2
         # 伪造超圈: 写索引领先读索引 ecap + 4 个条目
         termio._tx_log_rd = 0
         termio.tx_wr.value = ecap + 4
@@ -297,15 +354,11 @@ class TestNativeUartPairRouting:
         # 读索引应追平写索引 (只消费最后 ecap 个条目, 未卡死/未重复)
         assert termio.tx_log_rd == ecap + 4
 
-    def test_archive_only_no_stdout_reemit(self, tmp_path, monkeypatch):
-        """回归 (make emu-linux-sh): native 模式 stop()/flush 走 archive-only,
-        不得把 TX ring 重放到 stdout.
+    def test_drain_is_single_stdout_writer(self, tmp_path, monkeypatch):
+        """native 模式下 Python 的待发送队列是唯一的标准输出写者.
 
-        修复前 stop() 调 drain_tx_logs -> uart.write -> _write_reg(TXDATA),
-        _console_echo=False (native) 时直接 os.write(1, ...) — REPL 返回时把
-        ring 积压整段重放到控制台, 且与 CPU 引擎内联 try_write_fd 双写 stdout.
-        archive-only 只 record_tx_byte 回填行缓冲, tx_data() 与 hart 日志完整,
-        但 os.write(1) 一次也不得触发 (对照组 drain_tx_logs 必须触发).
+        引擎侧 no_stdout 取 1, 只写发送环形缓冲区; drain_tx_logs 消费条目,
+        记入 hart 日志并提交一次, 再次排空不得重复写出.
         """
         emu = self._make_uart_emu(tmp_path)
         uart = emu.uart
@@ -315,43 +368,32 @@ class TestNativeUartPairRouting:
         written: list[bytes] = []
         monkeypatch.setattr(
             "pyremu.peripheral.uart.os.write",
-            lambda fd, b: written.append(b),
+            lambda fd, b: written.append(b) or len(b),
         )
-        uart.set_console_echo(False)  # native 模式配置 (Rust 引擎负责即时输出)
+        uart.set_console_echo(False)
         for b in b"hi\n":
             self._push_pair(emu, 0, b)
 
-        termio.drain_tx_logs_archive_only()
+        termio.drain_tx_logs()
 
-        assert written == []  # 未重放 stdout
-        assert uart.tx_data() == b"hi\n"  # 行缓冲回填完整
+        assert b"".join(written) == b"hi\n"
+        assert uart.tx_data() == b"hi\n"
         uart.close_logs()
         assert (tmp_path / "hart0.log").read_text() == "hi\n"
 
-        # 对照组: 普通 drain_tx_logs (旧 stop() 路径) 会重放 stdout
-        uart.tx_clear()
-        for b in b"YO":
-            self._push_pair(emu, 0, b)
         termio.drain_tx_logs()
-        # 对照组完整重放 "YO"; 此前 "hi\n" 已被 archive-only 消费且未写 stdout
-        assert written == [b"Y", b"O"]
+        assert b"".join(written) == b"hi\n"
 
 
-class TestTxArchiveDaemonPollFallback:
-    """TX 归档守护线程在 0.2s 轮询超时后仍归档 TX 条目.
+class TestTxArchiveDaemon:
+    """TX 归档守护线程在 eventfd 收到计数后归档 TX 条目.
 
-    修复前 ``_tx_archive_loop`` 在 select 超时 0.2s 后无条件落入阻塞的
-    ``os.read(notify_r, 256)``。而通知管道只有 Rust 引擎写 ``tx_notify_fd`` 后
-    才可读, 该字段在 state.rs 中恒为 -1, Rust 从不写, 故管道实际恒为空, 守护线程
-    永久阻塞在空管道读, 环形缓冲区永不归档; 仅剩 ``stop_tx_archive_thread``
-    终止前读出的一小段, hart 日志与启动输出严重不符。
-
-    本测试验证: 通知管道为空而 Rust 不写通知时, 守护线程仍靠 0.2s 轮询在
-    ``stop`` 之前把新 TX 条目归档到 hart 日志文件, 修复前该日志为空。
+    引擎每写入一个条目就增加发送通知 eventfd 的计数; 守护线程被唤醒后读出
+    环形缓冲区, 把条目交给 UART 写入 hart 日志.
     """
 
     def _make_uart_emu(self, tmp_path) -> Emulator:
-        emu = make_test_emu(num_harts=2, ram_size=8 * 1024 * 1024)
+        emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
         if emu._termio is None:
             pytest.skip("TerminalIO not available (非交互式 TTY 环境)")
         uart = emu.uart
@@ -367,7 +409,7 @@ class TestTxArchiveDaemonPollFallback:
     ) -> bool:
         """日志内容与读索引都已追平时返回 True.
 
-        守护线程先写日志 (行缓冲在换行处落盘), 再推进 ``tx_log_rd``. 只读文件
+        守护线程先写日志, 再推进 ``tx_log_rd``. 只读文件
         内容会在两步之间提前返回, 故以读索引追平写索引作为同一条件判断.
         """
         if termio.tx_log_rd != termio.tx_wr.value:
@@ -381,13 +423,13 @@ class TestTxArchiveDaemonPollFallback:
         termio = emu._termio
         if termio is None:
             pytest.skip("TerminalIO not available (非交互式环境)")
-        ecap = termio.TX_CAP // 2
+        ecap = TX_CAP // 2
         e = termio.tx_wr.value
         termio.tx_buf[2 * (e % ecap)] = hid
         termio.tx_buf[2 * (e % ecap) + 1] = byte
         termio.tx_wr.value = (e + 1) & 0xFFFF_FFFF
 
-    def test_archive_daemon_drains_without_notify_pipe(self, tmp_path):
+    def test_archive_daemon_drains_on_notify(self, tmp_path):
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
@@ -395,13 +437,12 @@ class TestTxArchiveDaemonPollFallback:
         assert uart is not None
         try:
             termio.start_tx_archive_thread()
-            # 推入 "hi\\n" 到 ring buffer — 无任何通知管道写入 (模拟 Rust 从不
-            # 写 tx_notify_fd 的真实场景). 行缓冲: 收到 \\n 时整段落盘.
+            # 推入 "hi\\n" 到 ring buffer, 与引擎一样在写入后增加 eventfd 计数.
             self._push_pair(emu, 0, ord("h"))
             self._push_pair(emu, 0, ord("i"))
             self._push_pair(emu, 0, ord("\n"))
+            termio._notify_eventfd(termio._tx_notify_fd)
 
-            # 轮询等待 daemon 在 stop 之前归档 (0.2s 周期, 最多等 3s)
             log_path = tmp_path / "hart0.log"
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline:
@@ -415,12 +456,11 @@ class TestTxArchiveDaemonPollFallback:
                     content = log_path.read_text(errors="replace")
                 nfds = len(os.listdir("/proc/self/fd"))
                 pytest.fail(
-                    "归档 daemon 未在轮询周期内将 TX 条目写入 hart 日志 — "
-                    "修复前阻塞在空通知管道读, ring buffer 永不归档"
+                    "归档 daemon 未将 TX 条目写入 hart 日志"
                     f"[diag: thread_alive={thr is not None and thr.is_alive()} "
                     f"tx_log_rd={termio.tx_log_rd} tx_wr={termio.tx_wr.value} "
                     f"log_exists={log_path.exists()} log_content={content!r} "
-                    f"open_fds={nfds} notify_r_fd={termio._tx_notify_r}]"
+                    f"open_fds={nfds} notify_fd={termio._tx_notify_fd}]"
                 )
             # 日志读索引已追平写索引, 全部条目在 stop 的最终读出之前已被消费
             assert termio.tx_log_rd == termio.tx_wr.value
@@ -429,14 +469,10 @@ class TestTxArchiveDaemonPollFallback:
             uart.close_logs()
 
     def test_archive_daemon_survives_high_fd_notify(self, tmp_path):
-        """select->poll 回归: 通知 fd >= 1024 时 select() 抛 ValueError 杀死
-        daemon (fd 泄漏场景下通知管道可升至 3k+), poll() 无此上限。
+        """通知 eventfd 的编号不小于 1024 时, 归档 daemon 照常工作.
 
-        修复前 ``_tx_archive_loop`` 用 ``select.select([notify_r], ...)``, 而
-        select(2) 的 fd_set 位掩码只有 FD_SETSIZE=1024 位, fd >= 1024 直接抛
-        ``ValueError: filedescriptor out of range``, 被 ``except ... break``
-        吞掉后 daemon 静默死亡。本测试用 dup2 把通知读端强制推到 fd 1024,
-        修复前第一次 select 调用即退出, 日志永不归档; poll 版照常工作。
+        poll() 不依赖 FD_SETSIZE 位掩码; 本测试用 dup2 把通知 eventfd 推到
+        fd 1024, 验证归档 daemon 仍能读出条目并写入 hart 日志.
         """
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
@@ -444,16 +480,17 @@ class TestTxArchiveDaemonPollFallback:
         uart = emu.uart
         assert uart is not None
         high_fd = 1024
-        orig_r = termio._tx_notify_r
-        assert orig_r < high_fd, "测试环境 fd 已被占用, 无法 dup2 到 1024"
+        orig_fd = termio._tx_notify_fd
+        assert orig_fd < high_fd, "测试环境 fd 已被占用, 无法 dup2 到 1024"
         try:
-            # 把通知读端 dup2 到 fd 1024 — 模拟长进程 fd 增长后的高位通知管道
-            os.dup2(orig_r, high_fd)
-            termio._tx_notify_r = high_fd
+            # 把通知 eventfd 复制到 fd 1024, 模拟长进程 fd 增长后的高位编号
+            os.dup2(orig_fd, high_fd)
+            termio._tx_notify_fd = high_fd
             termio.start_tx_archive_thread()
             self._push_pair(emu, 0, ord("h"))
             self._push_pair(emu, 0, ord("i"))
             self._push_pair(emu, 0, ord("\n"))
+            termio._notify_eventfd(termio._tx_notify_fd)
 
             log_path = tmp_path / "hart0.log"
             deadline = time.monotonic() + 3.0
@@ -464,28 +501,25 @@ class TestTxArchiveDaemonPollFallback:
             else:
                 thr = termio._tx_archive_thread
                 pytest.fail(
-                    "高 fd 通知管道下归档 daemon 未工作 — "
-                    "修复前 select() 对 fd>=1024 抛 ValueError 静默退出"
+                    "高编号通知 eventfd 下归档 daemon 未工作"
                     f"[diag: thread_alive={thr is not None and thr.is_alive()} "
-                    f"notify_r_fd={termio._tx_notify_r}]"
+                    f"notify_fd={termio._tx_notify_fd}]"
                 )
             assert termio.tx_log_rd == termio.tx_wr.value
         finally:
             termio.stop_tx_archive_thread()
-            termio._tx_notify_r = orig_r
+            termio._tx_notify_fd = orig_fd
             try:
                 os.close(high_fd)
             except OSError:
                 pass
             uart.close_logs()
 
-    def test_termio_stop_closes_pipe_fds(self, tmp_path):
-        """fd 泄漏回归: stop() 显式关闭 __init__ 创建的 6 个管道 fd.
+    def test_termio_stop_closes_eventfds(self, tmp_path):
+        """stop() 关闭 __init__ 创建的三个 eventfd, 全部 fd 属性置 -1.
 
-        修复前 3 个管道 (tx_notify / rx_notify / rx_drain) 从不关闭, 每实例
-        泄漏 6 个 fd; 全量测试套件下累积到 3k+ 触发 select() fd>=1024 上限
-        (见 test_archive_daemon_survives_high_fd_notify)。stop 后 fd 必须真正
-        释放 (os.fstat 抛 OSError) 且属性置 -1 (幂等)。
+        stop() 之后 fd 必须真正释放, 由 os.fstat 抛 OSError 确认; 再次 stop()
+        不抛异常.
         """
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
@@ -497,6 +531,7 @@ class TestTxArchiveDaemonPollFallback:
             "_rx_notify_w",
             "_rx_drain_r",
             "_rx_drain_w",
+            "_tx_stdout_fd",
         )
         saved = {n: getattr(termio, n) for n in fd_names}
         assert all(fd >= 0 for fd in saved.values())
@@ -513,48 +548,47 @@ class TestTxArchiveDaemonPollFallback:
         for name in fd_names:
             assert getattr(termio, name) == -1
 
-    def test_start_after_stop_recreates_pipes(self, tmp_path):
-        """调试器 REPL 与运行模式往返时, stop 之后 start 必须重建管道.
+    def test_start_after_stop_recreates_eventfds(self, tmp_path):
+        """stop() 之后 start() 重建 eventfd, 守护线程不接触 fd=-1.
 
-        调试器执行 ``continue`` 时 ``_tx_archive_loop`` 与 ``_rx_daemon_loop``
-        均崩溃:
-        ``ValueError: file descriptor cannot be a negative integer (-1)``。
-        根因: ``_enter_repl_mode`` 调 ``termio.stop()`` 关闭全部管道并把读端 fd
-        置为 -1, 随后 ``continue`` 的 ``_enter_run_mode`` 调 ``termio.start()``,
-        而 start() 不重建管道, 守护线程捕获 fd=-1 后在 ``poll.register(-1)``
-        崩溃。
-        修复后 start() 先重建管道, 全部读端 fd 恢复有效。
+        调试器在 REPL 与运行模式之间往返时, stop() 关闭全部 eventfd 并把
+        读端属性置为 -1, 随后的 start() 必须重建, 否则守护线程在
+        ``poll.register(-1)`` 抛 ValueError.
         """
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
 
         termio.stop()
-        for name in ("_tx_notify_r", "_rx_notify_r", "_rx_drain_r"):
-            assert getattr(termio, name) == -1, "stop() 后读端 fd 应置 -1"
+        for name in (
+            "_tx_notify_r",
+            "_rx_notify_r",
+            "_rx_drain_r",
+            "_tx_stdout_fd",
+        ):
+            assert getattr(termio, name) == -1, "stop() 后 fd 应置 -1"
 
         try:
-            # 修复前: start() 不重建管道, 则以下两行在 stop() 清理后即见
-            # daemon 线程 (Thread-1/Thread-2) 崩溃; 修复后 fd 全部恢复有效.
+            # start() 重建 eventfd, 读端属性恢复为有效 fd.
             termio.start()
             assert termio._tx_notify_r >= 0
             assert termio._rx_notify_r >= 0
             assert termio._rx_drain_r >= 0
+            assert termio._tx_stdout_fd >= 0
         finally:
             termio.stop()
 
     def test_daemon_entries_guard_closed_notify_fd(self, tmp_path):
-        """回归: 通知管道已关闭 (fd=-1) 时 daemon 入口不得抛 ValueError.
+        """eventfd 已关闭 (fd=-1) 时 daemon 入口不得抛 ValueError.
 
-        ``stop()`` 把读端 fd 置 -1 后, 若 daemon 线程仍在线程入口执行
-        ``poll.register(-1, POLLIN)`` 会抛未捕获 ValueError (用户报告的两个
-        线程双双崩溃)。修复后三个 daemon 入口与 start 方法在 fd<0 时直接返回,
-        不注册 poll、不启动线程。
+        ``stop()`` 把读端 fd 置 -1 后, daemon 线程入口不得执行
+        ``poll.register(-1, POLLIN)``. 三个 daemon 入口与 start 方法在 fd<0
+        时直接返回, 不注册 poll、不启动线程.
         """
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
-        termio.stop()  # 关闭全部管道, fd 置 -1
+        termio.stop()  # 关闭全部 eventfd, fd 置 -1
 
         # start 方法: fd<0 时不启动线程, 也不改动 running 标志
         termio.start_tx_archive_thread()
@@ -567,8 +601,8 @@ class TestTxArchiveDaemonPollFallback:
         assert termio._rx_daemon_thread is None
         assert termio._rx_daemon_running is False
 
-        # daemon 入口直接调用 (同步): 修复前在 poll.register(-1) 抛 ValueError
-        # (本测试即失败), 修复后经 fd 守卫直接返回.
+        # daemon 入口直接调用 (同步): fd<0 时经守卫直接返回,
+        # 不执行 poll.register(-1).
         termio._tx_archive_running = True
         termio._tx_drain_running = True
         termio._rx_daemon_running = True
@@ -577,10 +611,10 @@ class TestTxArchiveDaemonPollFallback:
         termio._rx_daemon_loop()
 
     def test_emulator_close_releases_termio_fds(self, tmp_path):
-        """Emulator 生命周期结束 (close) 释放 termio 管道 fd.
+        """Emulator 生命周期结束 (close) 释放 termio 的 eventfd.
 
         使用 Emulator 的调用方 (调试器退出 / 测试 teardown) 只需调一次
-        ``emu.close()`` 即释放 6 个管道 fd; 未显式 close 的实例由 __del__ 释放.
+        ``emu.close()`` 即释放三个 eventfd; 未显式 close 的实例由 __del__ 释放.
         """
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
@@ -592,6 +626,7 @@ class TestTxArchiveDaemonPollFallback:
             termio._rx_notify_w,
             termio._rx_drain_r,
             termio._rx_drain_w,
+            termio._tx_stdout_fd,
         )
         assert all(fd >= 0 for fd in saved)
 
@@ -609,7 +644,7 @@ class _RxRingHarness:
     """接收环形缓冲区测试夹具: 构建 Emulator, 并直接写入接收环形缓冲区."""
 
     def _make_uart_emu(self, tmp_path) -> Emulator:
-        emu = make_test_emu(num_harts=2, ram_size=8 * 1024 * 1024)
+        emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
         if emu._termio is None:
             pytest.skip("TerminalIO not available (非交互式 TTY 环境)")
         uart = emu.uart
@@ -618,44 +653,41 @@ class _RxRingHarness:
         return emu
 
     def _push_rx_ring(self, emu: Emulator, data: bytes) -> None:
-        """直接写入接收环形缓冲区, 绕过 Rust termio 线程, 不写通知管道."""
+        """直接写入接收环形缓冲区, 绕过 Rust termio 线程,
+        不增加通知 eventfd 的计数."""
         termio = emu._termio
         if termio is None:
             pytest.skip("TerminalIO not available")
         for b in data:
             idx = termio._rx_wr.value
-            termio._rx_buf[idx % termio.RX_CAP] = b
+            termio._rx_buf[idx % RX_CAP] = b
             termio._rx_wr.value = (idx + 1) & 0xFFFF_FFFF
 
 
-class TestRxDaemonLostNotifyFallback(_RxRingHarness):
-    """通知字节丢失时仍读出接收环形缓冲区 — 快速输入下回显停滞的回归测试.
+class TestRxDaemonDrainsWithoutReady(_RxRingHarness):
+    """eventfd 未就绪时仍读出接收环形缓冲区.
 
-    Rust termio 线程写入接收环形缓冲区后, 再向通知管道写入 1 个字节以唤醒
-    守护线程. 该管道的写端为非阻塞, 突发输入时管道已满, 这次写入因 EAGAIN
-    失败, 通知字节丢失. 此时守护线程若在 poll 超时后跳过读出, 已到达的字节
-    就要等主线程碰巧读出才进入 UART FIFO, 表现为快速输入下的回显停滞.
+    数据先写入接收环形缓冲区, eventfd 的计数随后增加. 守卫线程在两者之间被
+    唤醒时 poll 尚未就绪, 该次迭代仍须把已到达的字节写入 UART FIFO.
 
-    本测试令通知管道为空而接收环形缓冲区已有数据, 验证 ``_rx_daemon_tick``
-    走 poll 超时路径仍把字节写入 UART FIFO.
+    本测试令 eventfd 为空而接收环形缓冲区已有数据, 验证 ``_rx_daemon_tick``
+    在 poll 未就绪时仍把字节写入 UART FIFO.
     """
 
-    def test_rx_daemon_drains_on_timeout_without_notify(self, tmp_path):
-        """通知字节丢失时, 超时路径仍读出接收环形缓冲区;
-        修复前该路径跳过读出."""
+    def test_rx_daemon_drains_without_ready(self, tmp_path):
+        """eventfd 无计数时, 本次迭代仍读出接收环形缓冲区."""
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
         uart = emu.uart
         assert uart is not None
         try:
-            # 接收环形缓冲区已有数据, 但通知管道为空, 即通知字节丢失.
+            # 接收环形缓冲区已有数据, 但 eventfd 无计数.
             self._push_rx_ring(emu, b"hi")
             assert termio._rx_wr.value != termio._rx_rd.value
             poll = select.poll()
             poll.register(termio._rx_notify_r, select.POLLIN)
-            # 管道为空, poll 走 1ms 超时路径;
-            # 修复前该分支跳过读出, 数据留在缓冲区.
+            # eventfd 未就绪, poll 走 1ms 超时路径.
             assert termio._rx_daemon_tick(
                 termio._rx_notify_r, poll, timeout_ms=1
             )
@@ -667,27 +699,24 @@ class TestRxDaemonLostNotifyFallback(_RxRingHarness):
 
 
 class TestRxDaemonStopNotify(_RxRingHarness):
-    """Ctrl+Q 的通知字节必须置位唤醒事件.
+    """Ctrl+Q 的事件通知必须置位唤醒事件.
 
-    Rust termio 线程识别 Ctrl+Q 后直接置位 CPU 引擎的停止标志, 并向接收通知管道
-    写 1 字节; 该路径不向接收环形缓冲区写入字节, ``drain_rx`` 因而不置位
-    ``Emulator._wake_event``. 全部 hart 处于 WFI 时引擎不执行指令,
+    Rust termio 线程识别 Ctrl+Q 后直接置位 CPU 引擎的停止标志, 并向接收通知
+    eventfd 增加 1 个计数; 该路径不向接收环形缓冲区写入字节, ``drain_rx``
+    因而不置位 ``Emulator._wake_event``. 全部 hart 处于 WFI 时引擎不执行指令,
     主线程阻塞在该事件上, 停止标志没有别的送达途径.
-
-    修复前守护线程只经 ``drain_rx`` 置位该事件, 停顿时按 Ctrl+Q 无法让受调试程序
-    回到调试器.
     """
 
     def test_stop_notify_sets_wake_event(self, tmp_path):
-        """通知管道收到字节而接收环形缓冲区为空时, 唤醒事件仍被置位."""
+        """eventfd 有计数而接收环形缓冲区为空时, 唤醒事件仍被置位."""
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
         try:
             emu._wake_event.clear()
-            # 接收环形缓冲区为空: 该字节不计入任何输入.
+            # 接收环形缓冲区为空: 该计数不计入任何输入.
             assert termio._rx_wr.value == termio._rx_rd.value
-            os.write(termio._rx_notify_w, b"\x01")
+            os.write(termio._rx_notify_w, (1).to_bytes(8, "little"))
             poll = select.poll()
             poll.register(termio._rx_notify_r, select.POLLIN)
             assert termio._rx_daemon_tick(
@@ -750,7 +779,7 @@ class TestRxRoomRefill(_RxRingHarness):
             uart.preload(b"f" * RX_FIFO_SIZE)  # FIFO 填满
             self._push_rx_ring(
                 emu, b"tail"
-            )  # 4 字节留在接收环形缓冲区, 不写通知管道
+            )  # 4 字节留在接收环形缓冲区, 不增加通知 eventfd 的计数
             assert len(uart._rx_fifo) == RX_FIFO_SIZE
             assert uart.read(REG_RXDATA, 1) == b"f"
             # 读出 1 个字节后立即由接收环形缓冲区续写 1 个字节,
@@ -820,7 +849,7 @@ class TestTxWatermarkInterrupt:
     def test_ie_txwm_raises_plic_line(self):
         """IE.txwm 使能且比较条件成立时, PLIC 中断线拉高; 旧行为是从不拉高."""
 
-        plic = PLIC(base_addr=0x0C00_0000, num_sources=4, num_contexts=2)
+        plic = PLIC(base_addr=0x0C00_0000, irqs_num=4, num_contexts=2)
         uart = UART(base=0x1000_0000, plic=plic, irq=1)
         uart.write(self.REG_TXCTRL, (0x1 | (1 << 16)).to_bytes(4, "little"))
         assert not plic.pending[1], "IE 未使能时不应挂起"
@@ -880,7 +909,7 @@ class TestRxWatermarkInterrupt:
 
         锁定冻结场景: 最后一个字节留在 FIFO 且 PLIC 不挂起, 受调试程序永不读取.
         """
-        plic = PLIC(base_addr=0x0C00_0000, num_sources=4, num_contexts=2)
+        plic = PLIC(base_addr=0x0C00_0000, irqs_num=4, num_contexts=2)
         uart = UART(base=0x1000_0000, plic=plic, irq=1)
         uart.write(self.REG_RXCTRL, self.RXEN.to_bytes(4, "little"))
         uart.write(self.REG_IE, (0x2).to_bytes(4, "little"))  # IE.rxwm
@@ -903,7 +932,7 @@ class TestRxWatermarkInterrupt:
 
         旧实现 RXCTRL 写路径不调用 _publish_state, 中断线状态滞后。
         """
-        plic = PLIC(base_addr=0x0C00_0000, num_sources=4, num_contexts=2)
+        plic = PLIC(base_addr=0x0C00_0000, irqs_num=4, num_contexts=2)
         uart = UART(base=0x1000_0000, plic=plic, irq=1)
         uart.write(
             self.REG_RXCTRL, (self.RXEN | (1 << 16)).to_bytes(4, "little")
@@ -920,12 +949,12 @@ class TestUartNativeRegsPublish:
     """UART 寄存器字段与加速执行侧持久上下文的同步.
 
     加速执行期间 Rust 内联应答受调试程序的 IP/IE 读, 数据源是持久上下文而非
-    每轮 marshal 的快照; 设备侧状态变化必须即时同步, 否则 batch 内新到的
+    每轮 marshall 的快照; 设备侧状态变化必须即时同步, 否则 batch 内新到的
     RX 数据对受调试程序不可见, 其中断服务程序读 IP 得 rxwm=0 而不读 RXDATA。
     """
 
     def test_register_fields_follow_device_state(self):
-        """无需重新 marshal, 寄存器字段随设备状态变化即时更新."""
+        """无需重新 marshall, 寄存器字段随设备状态变化即时更新."""
         ctx = FfiUartCtx()
         uart = UART(base=0x1000_0000)
         uart._ffi_ctx = ctx
@@ -983,7 +1012,7 @@ class TestUartFlush:
 
     def test_txdata_triggers_immediate_callback(self):
         """TXDATA 写入立即触发 _tx_callback (字节级, 无行缓冲)."""
-        emu = Emulator(num_harts=1, ram_size=128 * 1024 * 1024)
+        emu = Emulator(harts_num=1, ram_size=128 * 1024 * 1024)
         captured: list[str] = []
 
         def cap(text: str) -> None:
@@ -1007,7 +1036,7 @@ class TestUartFlush:
 
     def test_multiple_bytes_each_trigger_callback(self):
         """多个 TXDATA 写入各自独立触发回调."""
-        emu = Emulator(num_harts=1, ram_size=128 * 1024 * 1024)
+        emu = Emulator(harts_num=1, ram_size=128 * 1024 * 1024)
         captured: list[str] = []
 
         def cap(text: str) -> None:
@@ -1039,7 +1068,7 @@ class TestUartFlush:
 
     def test_bus_write_to_uart_triggers_output(self):
         """总线写 UART 地址直接输出, 无 set_writer 依赖."""
-        emu = Emulator(num_harts=2, ram_size=128 * 1024 * 1024)
+        emu = Emulator(harts_num=2, ram_size=128 * 1024 * 1024)
         assert emu.uart is not None
         captured: list[str] = []
 

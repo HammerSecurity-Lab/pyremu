@@ -12,14 +12,23 @@ from loguru import logger
 import pytest
 
 from pyremu import configs_gen
-from pyremu.debug import cli, Debugger
+from pyremu.basic_types import AddrRange
+from pyremu.debug import Debugger
+from pyremu.debug.cli import args, boot, debugger, images, platform
 from pyremu.debug.types import ImageKind
 from pyremu.emulator import Emulator
 from pyremu.interrupt.plic import PLIC_PENDING_BASE
 from pyremu.peripheral.uart import IP_RXWM, REG_IE, UART_IRQ
 from pyremu.peripheral.virtio_mmio import VIRTIO_MMIO_SIZE
 from pyremu.peripheral.watchdog import WATCHDOG_IRQ
-from pyremu.platform import periph_from_chip, PlatformConfig
+from pyremu.platform import (
+    periph_from_chip,
+    PlatformConfig,
+    PlatformParams,
+)
+from pyremu.platform.assembly import enable_missing_block_device
+from pyremu.platform.specs import UnsupportedDevice
+from pyremu.utils import dev_tree
 from pyremu.utils.isa import isa_ext_list
 from pyremu.utils.parse_bin import FirmwareImage, FirmwareSegment
 from tests.conftest import (
@@ -174,7 +183,7 @@ class _FakeEmu:
         self.initrd_calls: list[tuple[str, int]] = []
         self.bus = _FakeBus()
         self.config = types.SimpleNamespace(
-            num_harts=1,
+            harts_num=1,
             ram_base=0x8000_0000,
             ram_size=0x2000_0000,
             reserved_memory_ranges=[(0x8300_0000, 0x1000)],
@@ -203,20 +212,18 @@ class _FakeEmu:
 
 def _ns(**kwargs) -> argparse.Namespace:
     """按解析器的默认值建立命名空间, 再用 *kwargs* 覆盖."""
-    ns = cli._build_arg_parser().parse_args(["fw.bin"])
+    ns = args.build_arg_parser().parse_args(["fw.bin"])
     for key, val in kwargs.items():
         setattr(ns, key, val)
     return ns
 
 
-def _platform(ram_size: int = RAM_SIZE) -> cli.PlatformParams:
+def _platform(ram_size: int = RAM_SIZE) -> PlatformParams:
     """按测试常量建立平台参数, 其余字段取占位值."""
-    return cli.PlatformParams(
-        num_harts=1,
-        ram_base=RAM_BASE,
-        ram_size=ram_size,
-        rom_base=0x4000_0000,
-        rom_size=0x2_0000,
+    return PlatformParams(
+        harts_num=1,
+        ram=AddrRange(RAM_BASE, ram_size),
+        rom=AddrRange(0x4000_0000, 0x2_0000),
         timebase_freq=1_000_000,
         pmp_entries=16,
         isa=configs_gen.ISA,
@@ -243,7 +250,7 @@ def _restore_logger():
 
 class TestBuildArgParser:
     def test_defaults(self):
-        ns = cli._build_arg_parser().parse_args(["fw.bin"])
+        ns = args.build_arg_parser().parse_args(["fw.bin"])
         assert ns.firmware == "fw.bin"
         assert ns.base_addr == RAM_BASE and ns.prog_cnt is None
         assert ns.ram_base is None and ns.fdt == -1
@@ -255,7 +262,7 @@ class TestBuildArgParser:
         assert ns.hart_logs is None
 
     def test_numeric_options_accept_hex(self):
-        ns = cli._build_arg_parser().parse_args(
+        ns = args.build_arg_parser().parse_args(
             [
                 "fw.bin",
                 "--base-addr",
@@ -280,25 +287,25 @@ class TestBuildArgParser:
         assert ns.initrd_addr == 0x2000
 
     def test_fdt_flag_without_value_is_minus_one(self):
-        ns = cli._build_arg_parser().parse_args(["fw.bin", "--fdt"])
+        ns = args.build_arg_parser().parse_args(["fw.bin", "--fdt"])
         assert ns.fdt == -1
 
     def test_fdt_flag_with_value_is_parsed(self):
-        ns = cli._build_arg_parser().parse_args(["fw.bin", "--fdt", "0x1000"])
+        ns = args.build_arg_parser().parse_args(["fw.bin", "--fdt", "0x1000"])
         assert ns.fdt == 0x1000
 
     def test_fdt_flag_with_empty_value_is_none(self):
-        ns = cli._build_arg_parser().parse_args(["fw.bin", "--fdt", ""])
+        ns = args.build_arg_parser().parse_args(["fw.bin", "--fdt", ""])
         assert ns.fdt is None
 
     def test_fdt_file_keeps_path_and_address(self):
-        ns = cli._build_arg_parser().parse_args(
+        ns = args.build_arg_parser().parse_args(
             ["fw.bin", "--fdt-file", "/tmp/a.dtb:0x40"]
         )
         assert ns.fdt_file == "/tmp/a.dtb:0x40"
 
     def test_boolean_and_text_options(self):
-        ns = cli._build_arg_parser().parse_args(
+        ns = args.build_arg_parser().parse_args(
             [
                 "fw.bin",
                 "--no-fdt",
@@ -338,7 +345,7 @@ class TestBuildArgParser:
 
     def test_unknown_log_level_is_rejected(self, capsys):
         with pytest.raises(SystemExit) as exc_info:
-            cli._build_arg_parser().parse_args(
+            args.build_arg_parser().parse_args(
                 ["fw.bin", "--log-level", "VERBOSE"]
             )
         assert exc_info.value.code == 2
@@ -352,7 +359,7 @@ class TestBuildArgParser:
 
 class TestSetupLogger:
     def test_level_gates_messages(self, capsys):
-        cli._setup_logger("DEBUG")
+        args.setup_logger("DEBUG")
         logger.debug("调试可见")
         logger.info("信息可见")
         out = capsys.readouterr().out
@@ -360,7 +367,7 @@ class TestSetupLogger:
         assert "信息可见" in out
 
     def test_higher_level_suppresses_debug(self, capsys):
-        cli._setup_logger("WARNING")
+        args.setup_logger("WARNING")
         logger.info("信息不可见")
         logger.warning("告警可见")
         out = capsys.readouterr().out
@@ -376,19 +383,21 @@ class TestSetupLogger:
 class TestLoadFirmwareImage:
     def test_missing_file_exits(self, tmp_path):
         with pytest.raises(SystemExit) as exc_info:
-            cli._load_firmware_image(str(tmp_path / "none.bin"), 0, RAM_BASE)
+            images.load_firmware_image(str(tmp_path / "none.bin"), 0, RAM_BASE)
         assert exc_info.value.code == 1
 
     def test_unparsable_file_exits(self, tmp_path, monkeypatch):
         path = _raw_firmware(tmp_path)
-        monkeypatch.setattr(cli, "parse_firmware", lambda *a, **k: None)
+        monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: None)
         with pytest.raises(SystemExit) as exc_info:
-            cli._load_firmware_image(path, 0, RAM_BASE)
+            images.load_firmware_image(path, 0, RAM_BASE)
         assert exc_info.value.code == 1
 
     def test_raw_binary_keeps_zero_offset(self, tmp_path):
         path = _raw_firmware(tmp_path, b"\x13\x00\x00\x00")
-        image, load_offset = cli._load_firmware_image(path, RAM_BASE, RAM_BASE)
+        image, load_offset = images.load_firmware_image(
+            path, RAM_BASE, RAM_BASE
+        )
         assert image.format == "raw"
         assert image.entry_point == RAM_BASE
         assert load_offset == 0
@@ -402,8 +411,8 @@ class TestLoadFirmwareImage:
             ],
             format="elf",
         )
-        monkeypatch.setattr(cli, "parse_firmware", lambda *a, **k: image)
-        _, load_offset = cli._load_firmware_image(path, 0, RAM_BASE)
+        monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: image)
+        _, load_offset = images.load_firmware_image(path, 0, RAM_BASE)
         assert load_offset == 0
 
     def test_elf_below_ram_base_shifts_by_ram_base(self, tmp_path, monkeypatch):
@@ -417,8 +426,8 @@ class TestLoadFirmwareImage:
             ],
             format="elf",
         )
-        monkeypatch.setattr(cli, "parse_firmware", lambda *a, **k: image)
-        _, load_offset = cli._load_firmware_image(path, 0, RAM_BASE)
+        monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: image)
+        _, load_offset = images.load_firmware_image(path, 0, RAM_BASE)
         assert load_offset == RAM_BASE
 
     def test_pe_format_keeps_zero_offset(self, tmp_path, monkeypatch):
@@ -428,8 +437,8 @@ class TestLoadFirmwareImage:
             segments=[FirmwareSegment(vaddr=0x1000, data=b"\x13", memsz=4)],
             format="pe",
         )
-        monkeypatch.setattr(cli, "parse_firmware", lambda *a, **k: image)
-        _, load_offset = cli._load_firmware_image(path, 0, RAM_BASE)
+        monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: image)
+        _, load_offset = images.load_firmware_image(path, 0, RAM_BASE)
         assert load_offset == 0
 
 
@@ -452,7 +461,7 @@ class TestDefaultFdtAddr:
         ids=["no_rom", "rom"],
     )
     def test_addr_follows_boot_path(self, is_rom_boot, expected):
-        addr = cli._default_fdt_addr(
+        addr = boot.default_fdt_addr(
             RAM_BASE, RAM_SIZE, self.ROM_BASE, is_rom_boot
         )
         assert addr == expected
@@ -479,19 +488,19 @@ class TestFdtLoadAddr:
         ],
     )
     def test_addr_is_resolved(self, kwargs, expected):
-        assert cli._fdt_load_addr(_ns(**kwargs), DEFAULT_FDT_ADDR) == expected
+        assert boot.fdt_load_addr(_ns(**kwargs), DEFAULT_FDT_ADDR) == expected
 
 
 class TestLoadFdt:
     def test_none_address_loads_nothing(self):
         emu = _FakeEmu()
-        cli._load_fdt(emu, _ns(fdt=None), None)
+        boot.load_fdt(emu, _ns(fdt=None), None)
         assert emu.dtb_calls == []
         assert emu.dtb_file_calls == []
 
     def test_default_tree_is_loaded_at_address(self):
         emu = _FakeEmu()
-        cli._load_fdt(emu, _ns(fdt=0x9000_0000), 0x9000_0000)
+        boot.load_fdt(emu, _ns(fdt=0x9000_0000), 0x9000_0000)
         assert emu.dtb_calls == [0x9000_0000]
 
     @pytest.mark.parametrize(
@@ -503,20 +512,20 @@ class TestLoadFdt:
     )
     def test_prebuilt_file_is_loaded_at_address(self, fdt_file, addr, expected):
         emu = _FakeEmu()
-        cli._load_fdt(emu, _ns(fdt_file=fdt_file), addr)
+        boot.load_fdt(emu, _ns(fdt_file=fdt_file), addr)
         assert emu.dtb_file_calls == [expected]
 
 
 @pytest.fixture
-def chip_dtb_calls(monkeypatch) -> list[cli.dev_tree.DeliveredTree]:
+def chip_dtb_calls(monkeypatch) -> list[dev_tree.DeliveredTree]:
     """把 chip_dt_to_dtb 换成记录交付内容的替身."""
-    calls: list[cli.dev_tree.DeliveredTree] = []
+    calls: list[dev_tree.DeliveredTree] = []
 
     def fake_chip_dt_to_dtb(chip, delivered=None, report=None):
         calls.append(delivered)
         return b"CHIP"
 
-    monkeypatch.setattr(cli.dev_tree, "chip_dt_to_dtb", fake_chip_dt_to_dtb)
+    monkeypatch.setattr(dev_tree, "chip_dt_to_dtb", fake_chip_dt_to_dtb)
     return calls
 
 
@@ -530,21 +539,21 @@ def _chip(virtio_blk=None) -> types.SimpleNamespace:
 class TestLoadChipFdt:
     def test_none_address_loads_nothing(self, chip_dtb_calls):
         emu = _FakeEmu()
-        cli._load_chip_fdt(emu, _chip(), None)
+        boot.load_chip_fdt(emu, _chip(), None)
         assert emu.dtb_blob_calls == []
         assert chip_dtb_calls == []
 
     def test_blob_is_written_at_address(self, chip_dtb_calls):
         emu = _FakeEmu()
-        cli._load_chip_fdt(emu, _chip(), 0x87FF_0000)
+        boot.load_chip_fdt(emu, _chip(), 0x87FF_0000)
         assert emu.dtb_blob_calls == [(0x87FF_0000, b"CHIP")]
 
     def test_platform_facts_are_passed_to_blob(self, chip_dtb_calls):
         """平台自定的 RAM 窗口、保留区间、命令行与 initramfs 一并写入该 blob."""
         emu = _FakeEmu()
-        cli._load_chip_fdt(emu, _chip(), 0x87FF_0000)
+        boot.load_chip_fdt(emu, _chip(), 0x87FF_0000)
         delivered = chip_dtb_calls[0]
-        assert delivered.ram == cli.dev_tree.DtRegion(0x8000_0000, 0x2000_0000)
+        assert delivered.ram == dev_tree.DtRegion(0x8000_0000, 0x2000_0000)
         assert delivered.bootargs == "console=ttySIF0"
         assert delivered.initrd == (0x8800_0000, 0x8810_0000)
         assert delivered.reserved_ranges == [(0x8300_0000, 0x1000)]
@@ -552,108 +561,108 @@ class TestLoadChipFdt:
     def test_absent_initrd_is_passed_as_none(self, chip_dtb_calls):
         emu = _FakeEmu()
         emu.initrd = None
-        cli._load_chip_fdt(emu, _chip(), 0x87FF_0000)
+        boot.load_chip_fdt(emu, _chip(), 0x87FF_0000)
         assert chip_dtb_calls[0].initrd is None
 
     def test_assembled_hart_count_is_passed_to_blob(self, chip_dtb_calls):
         """交付的 hart 数决定处理器编号与中断控制器的 hart 列表."""
         emu = _FakeEmu()
-        emu.config.num_harts = 3
+        emu.config.harts_num = 3
 
-        cli._load_chip_fdt(emu, _chip(), 0x87FF_0000)
+        boot.load_chip_fdt(emu, _chip(), 0x87FF_0000)
 
-        assert chip_dtb_calls[0].num_harts == 3
+        assert chip_dtb_calls[0].harts_num == 3
 
 
 class TestSupplementDevices:
     """芯片树没有块设备节点时补充 virtio-mmio 节点."""
 
     def test_missing_node_is_added(self):
-        devices = cli._supplement_devices(_FakeEmu().config, _chip())
+        devices = boot.supplement_devices(_FakeEmu().config, _chip())
         assert len(devices) == 1
         assert devices[0].compatible == "virtio,mmio"
-        assert devices[0].region == cli.dev_tree.DtRegion(
+        assert devices[0].region == dev_tree.DtRegion(
             0x1000_1000, VIRTIO_MMIO_SIZE
         )
         assert devices[0].irq == 1
 
     def test_declared_node_is_kept(self):
-        chip = _chip(cli.dev_tree.DtRegion(0x1000, VIRTIO_MMIO_SIZE))
-        assert cli._supplement_devices(_FakeEmu().config, chip) == ()
+        chip = _chip(dev_tree.DtRegion(0x1000, VIRTIO_MMIO_SIZE))
+        assert boot.supplement_devices(_FakeEmu().config, chip) == ()
 
     def test_disabled_block_device_adds_nothing(self):
         cfg = _FakeEmu().config
         cfg.periph.virtio_blk_base = 0
-        assert cli._supplement_devices(cfg, _chip()) == ()
+        assert boot.supplement_devices(cfg, _chip()) == ()
 
     def test_absent_disk_image_adds_nothing(self):
         cfg = _FakeEmu().config
         cfg.disk_image = None
-        assert cli._supplement_devices(cfg, _chip()) == ()
+        assert boot.supplement_devices(cfg, _chip()) == ()
 
 
 class TestResolveDiskImage:
     def test_without_chip_tree_only_disk_option_applies(self):
         assert (
-            cli._resolve_disk_image(_ns(disk="/tmp/a.img"), None)
+            images.resolve_disk_image(_ns(disk="/tmp/a.img"), None)
             == "/tmp/a.img"
         )
-        assert cli._resolve_disk_image(_ns(disk=None), None) is None
+        assert images.resolve_disk_image(_ns(disk=None), None) is None
 
     def test_chip_tree_without_disk_takes_default_image(
         self, tmp_path, monkeypatch
     ):
         default = tmp_path / "riscv-sd.ext4"
         default.write_bytes(b"\x00")
-        monkeypatch.setattr(cli, "DEFAULT_DISK_IMAGE", default)
-        assert cli._resolve_disk_image(_ns(disk=None), _chip()) == str(default)
+        monkeypatch.setattr(images, "DEFAULT_DISK_IMAGE", default)
+        assert images.resolve_disk_image(_ns(disk=None), _chip()) == str(
+            default
+        )
 
     def test_disk_path_wins_over_default_image(self, tmp_path, monkeypatch):
         default = tmp_path / "riscv-sd.ext4"
         default.write_bytes(b"\x00")
-        monkeypatch.setattr(cli, "DEFAULT_DISK_IMAGE", default)
+        monkeypatch.setattr(images, "DEFAULT_DISK_IMAGE", default)
         explicit = tmp_path / "other.img"
         explicit.write_bytes(b"\x00")
-        assert cli._resolve_disk_image(_ns(disk=str(explicit)), _chip()) == str(
-            explicit
-        )
+        assert images.resolve_disk_image(
+            _ns(disk=str(explicit)), _chip()
+        ) == str(explicit)
 
     def test_missing_default_image_terminates(self, tmp_path, monkeypatch):
         missing = tmp_path / "absent.ext4"
-        monkeypatch.setattr(cli, "DEFAULT_DISK_IMAGE", missing)
+        monkeypatch.setattr(images, "DEFAULT_DISK_IMAGE", missing)
         with pytest.raises(SystemExit) as exc_info:
-            cli._resolve_disk_image(_ns(disk=None), _chip())
+            images.resolve_disk_image(_ns(disk=None), _chip())
         assert exc_info.value.code == 1
 
 
 class TestEnableChipBlockDevice:
     """芯片树缺少块设备时按通用规则选定区间与中断源编号."""
 
-    PLATFORM = cli.PlatformParams(
-        num_harts=1,
-        ram_base=RAM_BASE,
-        ram_size=0x2000_0000,
-        rom_base=0,
-        rom_size=0,
+    PLATFORM = PlatformParams(
+        harts_num=1,
+        ram=AddrRange(RAM_BASE, 0x2000_0000),
+        rom=AddrRange(0, 0),
         timebase_freq=1_000_000,
         pmp_entries=16,
         isa=configs_gen.ISA,
     )
 
     def test_free_window_and_irq_are_assigned(self):
-        chip = cli.dev_tree.parse_chip_dts_text(CHIP_DTS)
+        chip = dev_tree.parse_chip_dts_text(CHIP_DTS)
         periph = periph_from_chip(chip)
         assert periph.virtio_blk_base == 0
-        cli._enable_chip_block_device(periph, chip, self.PLATFORM)
+        enable_missing_block_device(periph, chip, self.PLATFORM)
         # 树中没有 CLINT 节点, 模拟的 CLINT 占 [0x1000, 0xd000);
         # 串口占用中断源 1, 块设备取下一段空闲区间与下一个编号.
         assert periph.virtio_blk_base == 0xD000
         assert periph.virtio_blk_irq == 2
 
     def test_declared_node_is_not_overridden(self):
-        chip = cli.dev_tree.parse_chip_dts_text(CHIP_DTS_WITH_BLK)
+        chip = dev_tree.parse_chip_dts_text(CHIP_DTS_WITH_BLK)
         periph = periph_from_chip(chip)
-        cli._enable_chip_block_device(periph, chip, self.PLATFORM)
+        enable_missing_block_device(periph, chip, self.PLATFORM)
         assert periph.virtio_blk_base == 0x1000
         assert periph.virtio_blk_irq == 5
 
@@ -670,12 +679,14 @@ class TestUnsupportedChipDevices:
             "\t\t};\n"
             "\t\tinterrupt-controller@c000000 {",
         )
-        chip = cli.dev_tree.parse_chip_dts_text(tree)
+        chip = dev_tree.parse_chip_dts_text(tree)
 
         periph = periph_from_chip(chip)
 
         assert periph.unsupported_devices == (
-            ("/soc/foo@1c000000", "vendor,foo", 0x1C000000, 0x1000),
+            UnsupportedDevice(
+                "/soc/foo@1c000000", "vendor,foo", 0x1C000000, 0x1000
+            ),
         )
 
 
@@ -704,7 +715,7 @@ class TestAiaChipControllers:
     """AIA 模式不放置 PLIC, 缺失的 CLINT 仍以空闲区间补齐."""
 
     def test_plic_is_not_placed_in_aia_mode(self):
-        chip = cli.dev_tree.parse_chip_dts_text(_NO_PLIC_TREE)
+        chip = dev_tree.parse_chip_dts_text(_NO_PLIC_TREE)
 
         periph = periph_from_chip(chip, is_aia=True)
 
@@ -712,7 +723,7 @@ class TestAiaChipControllers:
         assert periph.plic_base == 0
 
     def test_plic_is_placed_in_legacy_mode(self):
-        chip = cli.dev_tree.parse_chip_dts_text(_NO_PLIC_TREE)
+        chip = dev_tree.parse_chip_dts_text(_NO_PLIC_TREE)
 
         periph = periph_from_chip(chip, is_aia=False)
 
@@ -720,7 +731,7 @@ class TestAiaChipControllers:
         assert periph.plic_base == 0x1000
 
     def test_missing_clint_is_placed_in_aia_mode(self):
-        chip = cli.dev_tree.parse_chip_dts_text(CHIP_DTS)
+        chip = dev_tree.parse_chip_dts_text(CHIP_DTS)
 
         periph = periph_from_chip(chip, is_aia=True)
 
@@ -733,7 +744,7 @@ class TestPeriphIrqFromChip:
     """外设配置中的中断源编号取芯片设备树声明的取值."""
 
     def test_declared_sources_are_used(self):
-        chip = cli.dev_tree.parse_chip_dts_text(CHIP_DTS_WITH_BLK)
+        chip = dev_tree.parse_chip_dts_text(CHIP_DTS_WITH_BLK)
 
         periph = periph_from_chip(chip)
 
@@ -744,7 +755,7 @@ class TestPeriphIrqFromChip:
 
     def test_absent_interrupts_keeps_default(self):
         tree = CHIP_DTS.replace("\t\t\tinterrupts = <1>;\n", "")
-        chip = cli.dev_tree.parse_chip_dts_text(tree)
+        chip = dev_tree.parse_chip_dts_text(tree)
 
         periph = periph_from_chip(chip)
 
@@ -754,9 +765,9 @@ class TestPeriphIrqFromChip:
 class TestUartIrqWiring:
     """串口与 PLIC 使用同一个中断源编号, 该编号取芯片设备树声明的取值."""
 
-    def test_declared_source_reaches_plic(self):
-        chip = cli.dev_tree.parse_chip_dts_text(CHIP_DTS_WITH_CLINT)
-        cfg = PlatformConfig(num_harts=1, ram_size=0x40000, ram_base=RAM_BASE)
+    def test_declared_source_reaches_plic(self, legacy_plic):
+        chip = dev_tree.parse_chip_dts_text(CHIP_DTS_WITH_CLINT)
+        cfg = PlatformConfig(harts_num=1, ram_size=0x40000, ram_base=RAM_BASE)
         cfg.periph = periph_from_chip(chip)
         emu = Emulator(cfg)
         emu._termio = None
@@ -778,23 +789,23 @@ class TestPmpEntryCount:
     """
 
     def test_tree_value_below_config_yields_config(self):
-        chip = cli.dev_tree.parse_chip_dts_text(_chip_dts_cpus(1, 16))
-        platform = cli._resolve_platform(_ns(), chip)
+        chip = dev_tree.parse_chip_dts_text(_chip_dts_cpus(1, 16))
+        params = platform.resolve_platform(_ns(), chip)
         assert chip.pmp_entries == 16
-        assert platform.pmp_entries == max(16, configs_gen.PMP_ENTRIES)
+        assert params.pmp_entries == max(16, configs_gen.PMP_ENTRIES)
 
     def test_tree_value_above_config_terminates(self):
         """设备树声明的条目数超过模拟器实现的数目时终止模拟."""
         declared = configs_gen.PMP_ENTRIES + 8
-        chip = cli.dev_tree.parse_chip_dts_text(_chip_dts_cpus(1, declared))
+        chip = dev_tree.parse_chip_dts_text(_chip_dts_cpus(1, declared))
         with pytest.raises(SystemExit):
-            cli._resolve_platform(_ns(), chip)
+            platform.resolve_platform(_ns(), chip)
 
     def test_absent_tree_value_yields_config(self):
-        chip = cli.dev_tree.parse_chip_dts_text(CHIP_DTS)
-        platform = cli._resolve_platform(_ns(), chip)
+        chip = dev_tree.parse_chip_dts_text(CHIP_DTS)
+        params = platform.resolve_platform(_ns(), chip)
         assert chip.pmp_entries is None
-        assert platform.pmp_entries == configs_gen.PMP_ENTRIES
+        assert params.pmp_entries == configs_gen.PMP_ENTRIES
 
 
 class TestPerHartDifference:
@@ -805,21 +816,19 @@ class TestPerHartDifference:
 
     def test_differing_pmp_entries_terminate(self):
         low = max(1, configs_gen.PMP_ENTRIES // 2)
-        chip = cli.dev_tree.parse_chip_dts_text(
+        chip = dev_tree.parse_chip_dts_text(
             _chip_dts_cpus(2, [low, configs_gen.PMP_ENTRIES])
         )
         assert set(chip.differing_attrs()) == {"riscv,pmpregions"}
         with pytest.raises(SystemExit):
-            cli._resolve_platform(_ns(), chip)
+            platform.resolve_platform(_ns(), chip)
 
     def test_identical_pmp_entries_are_accepted(self):
         value = configs_gen.PMP_ENTRIES
-        chip = cli.dev_tree.parse_chip_dts_text(
-            _chip_dts_cpus(2, [value, value])
-        )
+        chip = dev_tree.parse_chip_dts_text(_chip_dts_cpus(2, [value, value]))
         assert chip.differing_attrs() == {}
-        platform = cli._resolve_platform(_ns(), chip)
-        assert platform.pmp_entries == configs_gen.PMP_ENTRIES
+        params = platform.resolve_platform(_ns(), chip)
+        assert params.pmp_entries == configs_gen.PMP_ENTRIES
 
 
 class TestHartCount:
@@ -830,26 +839,26 @@ class TestHartCount:
     """
 
     def test_tree_caps_requested_harts(self):
-        chip = cli.dev_tree.parse_chip_dts_text(_chip_dts_cpus(1))
-        assert cli._resolve_platform(_ns(harts=3), chip).num_harts == 1
+        chip = dev_tree.parse_chip_dts_text(_chip_dts_cpus(1))
+        assert platform.resolve_platform(_ns(harts=3), chip).harts_num == 1
 
     def test_requested_below_tree_is_kept(self):
-        chip = cli.dev_tree.parse_chip_dts_text(_chip_dts_cpus(4))
-        assert cli._resolve_platform(_ns(harts=3), chip).num_harts == 3
+        chip = dev_tree.parse_chip_dts_text(_chip_dts_cpus(4))
+        assert platform.resolve_platform(_ns(harts=3), chip).harts_num == 3
 
     def test_tree_value_used_when_cli_absent(self):
-        chip = cli.dev_tree.parse_chip_dts_text(_chip_dts_cpus(4))
-        assert cli._resolve_platform(_ns(), chip).num_harts == 4
+        chip = dev_tree.parse_chip_dts_text(_chip_dts_cpus(4))
+        assert platform.resolve_platform(_ns(), chip).harts_num == 4
 
     def test_tree_without_cpu_nodes_caps_at_one(self):
-        chip = cli.dev_tree.parse_chip_dts_text(CHIP_DTS)
-        assert cli._resolve_platform(_ns(harts=3), chip).num_harts == 1
+        chip = dev_tree.parse_chip_dts_text(CHIP_DTS)
+        assert platform.resolve_platform(_ns(harts=3), chip).harts_num == 1
 
     def test_absent_chip_tree_uses_requested(self):
-        assert cli._resolve_platform(_ns(harts=3), None).num_harts == 3
+        assert platform.resolve_platform(_ns(harts=3), None).harts_num == 3
 
     def test_zero_requested_clamped_to_one(self):
-        assert cli._resolve_platform(_ns(harts=0), None).num_harts == 1
+        assert platform.resolve_platform(_ns(harts=0), None).harts_num == 1
 
 
 class TestPlatformIsa:
@@ -859,29 +868,29 @@ class TestPlatformIsa:
     """
 
     def test_legacy_isa_string_used(self):
-        chip = cli.dev_tree.parse_chip_dts_text(
+        chip = dev_tree.parse_chip_dts_text(
             _chip_dts_isa('riscv,isa = "rv64imac_zicsr_zifencei";')
         )
-        platform = cli._resolve_platform(_ns(), chip)
-        assert platform.isa == "rv64imac_zicsr_zifencei"
-        assert "sstc" not in isa_ext_list(platform.isa)
+        params = platform.resolve_platform(_ns(), chip)
+        assert params.isa == "rv64imac_zicsr_zifencei"
+        assert "sstc" not in isa_ext_list(params.isa)
 
     def test_extension_list_used(self):
-        chip = cli.dev_tree.parse_chip_dts_text(
+        chip = dev_tree.parse_chip_dts_text(
             _chip_dts_isa('riscv,isa-extensions = "i", "m", "a", "c", "zicsr";')
         )
-        platform = cli._resolve_platform(_ns(), chip)
-        assert isa_ext_list(platform.isa) == ["i", "m", "a", "c", "zicsr"]
+        params = platform.resolve_platform(_ns(), chip)
+        assert isa_ext_list(params.isa) == ["i", "m", "a", "c", "zicsr"]
 
     def test_both_declarations_merged(self):
-        chip = cli.dev_tree.parse_chip_dts_text(
+        chip = dev_tree.parse_chip_dts_text(
             _chip_dts_isa(
                 'riscv,isa = "rv64imac";\n'
                 'riscv,isa-extensions = "zicsr", "zifencei", "sstc";'
             )
         )
-        platform = cli._resolve_platform(_ns(), chip)
-        assert isa_ext_list(platform.isa) == [
+        params = platform.resolve_platform(_ns(), chip)
+        assert isa_ext_list(params.isa) == [
             "i",
             "m",
             "a",
@@ -892,11 +901,11 @@ class TestPlatformIsa:
         ]
 
     def test_absent_isa_falls_back_to_config(self):
-        chip = cli.dev_tree.parse_chip_dts_text(CHIP_DTS)
-        assert cli._resolve_platform(_ns(), chip).isa == configs_gen.ISA
+        chip = dev_tree.parse_chip_dts_text(CHIP_DTS)
+        assert platform.resolve_platform(_ns(), chip).isa == configs_gen.ISA
 
     def test_differing_isa_terminates(self):
-        chip = cli.dev_tree.parse_chip_dts_text(
+        chip = dev_tree.parse_chip_dts_text(
             _chip_dts_isa(
                 'riscv,isa = "rv64imac";',
                 'riscv,isa = "rv64imafdc";',
@@ -904,7 +913,7 @@ class TestPlatformIsa:
         )
         assert set(chip.differing_attrs()) == {"riscv,isa"}
         with pytest.raises(SystemExit):
-            cli._resolve_platform(_ns(), chip)
+            platform.resolve_platform(_ns(), chip)
 
 
 # ============================================================
@@ -915,14 +924,14 @@ class TestPlatformIsa:
 class TestSetupPreload:
     def test_absent_preload_returns_none(self):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
-        assert cli._setup_preload(emu, _ns(preload=None)) is None
+        assert boot.setup_preload(emu, _ns(preload=None)) is None
 
     def test_payload_is_injected_and_misa_set(self, tmp_path):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         code = b"\x13\x00\x00\x00" * 4
         src = tmp_path / "crt0.bin"
         src.write_bytes(code)
-        entry, size = cli._setup_preload(emu, _ns(preload=str(src)))
+        entry, size = boot.setup_preload(emu, _ns(preload=str(src)))
         default = RAM_BASE + emu.bus.ram_size - configs_gen.RAM_PRELOAD_OFFSET
         assert entry == default & ~0xF
         assert size == len(code)
@@ -936,7 +945,7 @@ class TestSetupPreload:
         src = tmp_path / "crt0.bin"
         src.write_bytes(b"\x13\x00\x00\x00")
         addr = RAM_BASE + 0x1000
-        entry, _ = cli._setup_preload(
+        entry, _ = boot.setup_preload(
             emu, _ns(preload=str(src), preload_addr=addr)
         )
         assert entry == addr
@@ -945,7 +954,7 @@ class TestSetupPreload:
     def test_missing_payload_propagates(self, tmp_path):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         with pytest.raises(FileNotFoundError):
-            cli._setup_preload(emu, _ns(preload=str(tmp_path / "none.bin")))
+            boot.setup_preload(emu, _ns(preload=str(tmp_path / "none.bin")))
 
     def test_preload_leaves_dtb_and_a1_unchanged(self, tmp_path, monkeypatch):
         """预加载不写设备树副本, 也不改写 a1; 固件按 a1 自行搬迁设备树."""
@@ -958,7 +967,7 @@ class TestSetupPreload:
             emu, "load_dtb_blob", lambda addr, blob: blobs.append((addr, blob))
         )
         emu.harts[0].write_gpr(11, 0x87FF0000)
-        cli._setup_preload(emu, _ns(preload=str(src)))
+        boot.setup_preload(emu, _ns(preload=str(src)))
         assert blobs == []
         assert emu.harts[0].gprs[11] == 0x87FF0000
 
@@ -974,14 +983,14 @@ class TestSetupEntrySymbol:
 
     def test_symbol_address_is_written_to_a0(self):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
-        target = cli._setup_entry_symbol(emu, self._image(), "main")
+        target = boot.setup_entry_symbol(emu, self._image(), "main")
         assert target == 0x2000
         assert emu.harts[0].gprs[10] == 0x2000
 
     def test_missing_symbol_exits(self):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         with pytest.raises(SystemExit) as exc_info:
-            cli._setup_entry_symbol(emu, self._image(), "no_such_symbol")
+            boot.setup_entry_symbol(emu, self._image(), "no_such_symbol")
         assert exc_info.value.code == 1
 
 
@@ -996,7 +1005,7 @@ class TestInitrdDefaultAddr:
     def test_default_top_sits_below_preload_default(self, tmp_path):
         size = 0x300000
         path = self._write(tmp_path, size)
-        addr = cli._initrd_default_addr(path, _platform(), None, None)
+        addr = images.initrd_default_addr(path, _platform(), None, None)
         assert addr == (self.TOP - size) & ~0x1FFFFF
         assert addr % 0x200000 == 0
 
@@ -1005,7 +1014,7 @@ class TestInitrdDefaultAddr:
         size = 0x1000
         path = self._write(tmp_path, size)
         fdt_addr = RAM_BASE + 0x300000
-        addr = cli._initrd_default_addr(path, _platform(), fdt_addr, None)
+        addr = images.initrd_default_addr(path, _platform(), fdt_addr, None)
         assert addr == (fdt_addr - size) & ~0x1FFFFF
 
     @pytest.mark.parametrize(
@@ -1020,28 +1029,28 @@ class TestInitrdDefaultAddr:
         """设备树的装载地址高于默认上界或不在 RAM 内时, 上界不变."""
         size = 0x1000
         path = self._write(tmp_path, size)
-        addr = cli._initrd_default_addr(path, _platform(), fdt_addr, None)
+        addr = images.initrd_default_addr(path, _platform(), fdt_addr, None)
         assert addr == (self.TOP - size) & ~0x1FFFFF
 
     def test_lower_preload_address_lowers_top(self, tmp_path):
         size = 0x1000
         path = self._write(tmp_path, size)
         preload_addr = RAM_BASE + 0x400000
-        addr = cli._initrd_default_addr(path, _platform(), None, preload_addr)
+        addr = images.initrd_default_addr(path, _platform(), None, preload_addr)
         assert addr == (preload_addr - size) & ~0x1FFFFF
 
 
 class TestLoadKernelImage:
     def test_absent_kernel_returns_none(self):
         emu = _FakeEmu()
-        assert cli._load_kernel_image(emu, None, None, 0x8100_0000) is None
+        assert images.load_kernel_image(emu, None, None, 0x8100_0000) is None
         assert emu.bus.direct_writes == []
 
     def test_default_address_is_used(self, tmp_path):
         emu = _FakeEmu()
         src = tmp_path / "Image"
         src.write_bytes(b"KERNEL")
-        result = cli._load_kernel_image(emu, str(src), None, 0x8100_0000)
+        result = images.load_kernel_image(emu, str(src), None, 0x8100_0000)
         assert result == (str(src), 0x8100_0000, len(b"KERNEL"))
         assert emu.bus.direct_writes == [(0x8100_0000, b"KERNEL")]
 
@@ -1049,7 +1058,9 @@ class TestLoadKernelImage:
         emu = _FakeEmu()
         src = tmp_path / "Image"
         src.write_bytes(b"KERNEL")
-        result = cli._load_kernel_image(emu, str(src), 0x8200_0000, 0x8100_0000)
+        result = images.load_kernel_image(
+            emu, str(src), 0x8200_0000, 0x8100_0000
+        )
         assert result == (str(src), 0x8200_0000, len(b"KERNEL"))
 
 
@@ -1073,11 +1084,9 @@ def repl_capture(monkeypatch):
 class TestDebuggerEntry:
     def test_raw_firmware_starts_at_entry(self, tmp_path, repl_capture):
         fw = _raw_firmware(tmp_path)
-        cli.debugger(
-            [fw, "--ram", "4M", "--no-fdt", "--base-addr", hex(RAM_BASE)]
-        )
+        debugger([fw, "--ram", "4M", "--no-fdt", "--base-addr", hex(RAM_BASE)])
         dbg = repl_capture["dbg"]
-        assert dbg._emu.num_harts == 1
+        assert dbg._emu.harts_num == 1
         assert dbg.hart.pc == RAM_BASE
         assert dbg._fdt_addr is None
         assert dbg._load_offset == 0
@@ -1085,7 +1094,7 @@ class TestDebuggerEntry:
 
     def test_prog_cnt_overrides_entry(self, tmp_path, repl_capture):
         fw = _raw_firmware(tmp_path)
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1101,7 +1110,7 @@ class TestDebuggerEntry:
 
     def test_multiple_harts_share_prog_cnt(self, tmp_path, repl_capture):
         fw = _raw_firmware(tmp_path)
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1114,7 +1123,7 @@ class TestDebuggerEntry:
             ]
         )
         emu = repl_capture["dbg"]._emu
-        assert emu.num_harts == 3
+        assert emu.harts_num == 3
         assert [h.pc for h in emu.harts] == [RAM_BASE] * 3
 
     def test_default_fdt_address_is_recorded(
@@ -1124,7 +1133,7 @@ class TestDebuggerEntry:
         monkeypatch.setattr("pyremu.configs_gen.RESERVED_MEM_BASE", 0x8000_0000)
         monkeypatch.setattr("pyremu.configs_gen.RESERVED_MEM_SIZE", 0x1000)
         fw = _raw_firmware(tmp_path)
-        cli.debugger([fw, "--ram", "4M", "--base-addr", hex(RAM_BASE), "--fdt"])
+        debugger([fw, "--ram", "4M", "--base-addr", hex(RAM_BASE), "--fdt"])
         dbg = repl_capture["dbg"]
         assert dbg._fdt_addr == RAM_BASE + RAM_SIZE - 0x10000
         assert dbg._emu.harts[0].gprs[11] == dbg._fdt_addr
@@ -1136,7 +1145,7 @@ class TestDebuggerEntry:
         src = tmp_path / "crt0.bin"
         src.write_bytes(b"\x13\x00\x00\x00")
         addr = RAM_BASE + 0x1000
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1159,9 +1168,7 @@ class TestDebuggerEntry:
         未给 --chip-dts 时不注册.
         """
         fw = _raw_firmware(tmp_path)
-        cli.debugger(
-            [fw, "--ram", "4M", "--no-fdt", "--base-addr", hex(RAM_BASE)]
-        )
+        debugger([fw, "--ram", "4M", "--no-fdt", "--base-addr", hex(RAM_BASE)])
         emu = repl_capture["dbg"]._emu
         assert emu.virtio_net_s is None
         assert emu.virtio_net_m is None
@@ -1173,7 +1180,7 @@ class TestDebuggerEntry:
         fw = _raw_firmware(tmp_path)
         disk = tmp_path / "root.img"
         disk.write_bytes(b"\x00" * 512)
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1194,7 +1201,7 @@ class TestDebuggerEntry:
         fw = _raw_firmware(tmp_path)
         disk = tmp_path / "root.img"
         disk.write_bytes(b"\x00" * 512)
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1213,7 +1220,7 @@ class TestDebuggerEntry:
     def test_hart_logs_directory_is_installed(self, tmp_path, repl_capture):
         fw = _raw_firmware(tmp_path)
         log_dir = tmp_path / "logs"
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1235,7 +1242,7 @@ class TestDebuggerEntry:
         fw = _raw_firmware(tmp_path)
         kernel = tmp_path / "Image"
         kernel.write_bytes(b"KERNEL")
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1251,7 +1258,7 @@ class TestDebuggerEntry:
         kernel_image = dbg._bins_images[ImageKind.KERNEL]
         assert kernel_image.path == str(kernel)
         assert kernel_image.start == (
-            RAM_BASE + cli.configs_gen.FW_RESERVED_MEM_SIZE
+            RAM_BASE + configs_gen.FW_RESERVED_MEM_SIZE
         )
 
     def test_kernel_explicit_address(self, tmp_path, repl_capture):
@@ -1259,7 +1266,7 @@ class TestDebuggerEntry:
         kernel = tmp_path / "Image"
         kernel.write_bytes(b"KERNEL")
         addr = RAM_BASE + 0x200000
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1279,7 +1286,7 @@ class TestDebuggerEntry:
     def test_missing_entry_symbol_exits(self, tmp_path, repl_capture):
         fw = _raw_firmware(tmp_path)
         with pytest.raises(SystemExit) as exc_info:
-            cli.debugger(
+            debugger(
                 [
                     fw,
                     "--ram",
@@ -1309,8 +1316,8 @@ class TestDebuggerEntry:
             format="raw",
             symbols={"main": target},
         )
-        monkeypatch.setattr(cli, "parse_firmware", lambda *a, **k: image)
-        cli.debugger(
+        monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: image)
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1328,16 +1335,14 @@ class TestDebuggerEntry:
 
     def test_missing_firmware_exits(self, tmp_path, repl_capture):
         with pytest.raises(SystemExit) as exc_info:
-            cli.debugger(
-                [str(tmp_path / "none.bin"), "--ram", "4M", "--no-fdt"]
-            )
+            debugger([str(tmp_path / "none.bin"), "--ram", "4M", "--no-fdt"])
         assert exc_info.value.code == 1
 
     def test_sym_dir_sets_candidate_directory(self, tmp_path, repl_capture):
         """--sym-dir 只记录候选目录, 不访问文件系统, 也不加载符号."""
         fw = _raw_firmware(tmp_path)
         symbols = tmp_path / "not-created"
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1361,7 +1366,7 @@ class TestDebuggerEntry:
         work = tmp_path / "work"
         work.mkdir()
         monkeypatch.chdir(work)
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1386,7 +1391,7 @@ class TestDebuggerEntry:
         fw = _raw_firmware(tmp_path)
         initrd = tmp_path / "initrd.cpio"
         initrd.write_bytes(b"\x00" * 0x1000)
-        cli.debugger(
+        debugger(
             [
                 fw,
                 "--ram",
@@ -1413,7 +1418,7 @@ class TestDebuggerEntry:
 class TestCliConsoleOutput:
     def test_help_lists_examples(self, capsys):
         with pytest.raises(SystemExit) as exc_info:
-            cli._build_arg_parser().parse_args(["--help"])
+            args.build_arg_parser().parse_args(["--help"])
         assert exc_info.value.code == 0
         out = capsys.readouterr().out
         assert "--entry-symbol" in out
@@ -1538,7 +1543,7 @@ class TestDispatch:
         assert dbg._dispatch(["sym"]) is True
 
     def test_hart_dispatches(self):
-        emu = make_test_emu(num_harts=4, prog_cnt=0x1000)
+        emu = make_test_emu(harts_num=4, prog_cnt=0x1000)
         emu.load_code(0x1000, b"\x13\x00\x00\x00")
         dbg = Debugger(emulator=emu)
         assert dbg._dispatch(["hart", "2"]) is True
@@ -1603,7 +1608,7 @@ class TestDebuggerIntegration:
 
     def test_hart_switch_preserves_state(self):
         """hart 切换后各 hart 状态独立."""
-        emu = make_test_emu(num_harts=2, prog_cnt=0x1000)
+        emu = make_test_emu(harts_num=2, prog_cnt=0x1000)
         nops = b"\x13\x00\x00\x00" * 4
         emu.load_code(0x1000, nops)
         emu.harts[0].gprs[10] = 0xAAAA

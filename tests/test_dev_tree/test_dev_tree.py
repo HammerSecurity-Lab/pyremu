@@ -429,34 +429,34 @@ class TestPerHartAttrs:
 
 
 class TestCpus:
-    """delivered.num_harts 给出的处理器编号与中断控制器的 hart 列表.
+    """delivered.harts_num 给出的处理器编号与中断控制器的 hart 列表.
 
     OpenSBI 依 interrupts-extended 为各 hart 配置 MSIP、定时器与 PLIC 上下文.
     只列出部分 hart 时, 其余 hart 收不到 IPI, 多 hart 启动停在等待 ALIVE 状态.
     """
 
     def test_matching_hart_ids_are_not_reported(self):
-        _, messages = _blob_with_report(TREE_SMP, num_harts=3)
+        _, messages = _blob_with_report(TREE_SMP, harts_num=3)
 
         assert not [item for item in messages if "CPU 节点" in item]
 
     def test_mismatched_hart_id_is_reported_and_rewritten(self):
         text = TREE_SMP.replace("reg = <1>;", "reg = <7>;")
 
-        blob, messages = _blob_with_report(text, num_harts=3)
+        blob, messages = _blob_with_report(text, harts_num=3)
 
         assert _cells(blob, "/cpus/cpu@1", "reg") == [1]
         assert [item for item in messages if "CPU 节点 cpu@1" in item]
 
     def test_extra_cpu_node_is_disabled(self):
-        blob, messages = _blob_with_report(TREE_SMP, num_harts=2)
+        blob, messages = _blob_with_report(TREE_SMP, harts_num=2)
 
         assert _prop(blob, "/cpus/cpu@2", "status").as_str() == "disabled"
         assert [item for item in messages if "超出装配的 hart 数 2" in item]
 
     def test_clint_lists_every_assembled_hart(self):
         """只列出 hart 0 的 CLINT 补全为全部 hart, 各 hart 的中断号序列不变."""
-        blob, messages = _blob_with_report(TREE_SMP, num_harts=3)
+        blob, messages = _blob_with_report(TREE_SMP, harts_num=3)
 
         assert _cells(blob, "/soc/clint@2000000", "interrupts-extended") == [
             1,
@@ -475,7 +475,7 @@ class TestCpus:
         assert [item for item in messages if "clint@2000000" in item]
 
     def test_plic_lists_every_assembled_hart(self):
-        blob, messages = _blob_with_report(TREE_SMP, num_harts=3)
+        blob, messages = _blob_with_report(TREE_SMP, harts_num=3)
 
         assert _cells(
             blob, "/soc/interrupt-controller@c000000", "interrupts-extended"
@@ -498,7 +498,7 @@ class TestCpus:
         ]
 
     def test_hart_list_follows_assembled_count(self):
-        blob, _ = _blob_with_report(TREE_SMP, num_harts=2)
+        blob, _ = _blob_with_report(TREE_SMP, harts_num=2)
 
         assert _cells(blob, "/soc/clint@2000000", "interrupts-extended") == [
             1,
@@ -513,7 +513,7 @@ class TestCpus:
 
     def test_device_interrupts_extended_is_kept(self):
         """设备节点指向 PLIC 的 interrupts-extended 不属于 hart 列表."""
-        blob, messages = _blob_with_report(TREE_SMP, num_harts=3)
+        blob, messages = _blob_with_report(TREE_SMP, harts_num=3)
 
         assert _cells(blob, "/soc/virtio@1000", "interrupts-extended") == [6, 2]
         assert not [item for item in messages if "virtio@1000" in item]
@@ -522,7 +522,7 @@ class TestCpus:
         clint = "interrupts-extended = <1 3 1 7 2 3 2 7 3 3 3 7>;"
         text = TREE_SMP.replace("interrupts-extended = <1 3 1 7>;", clint)
 
-        blob, messages = _blob_with_report(text, num_harts=3)
+        blob, messages = _blob_with_report(text, harts_num=3)
 
         assert _cells(blob, "/soc/clint@2000000", "interrupts-extended") == [
             1,
@@ -552,7 +552,7 @@ class TestCpus:
         )
 
         try:
-            _blob_with_report(text, num_harts=3)
+            _blob_with_report(text, harts_num=3)
         except ValueError:
             return
         raise AssertionError("处理器节点没有中断控制器时必须报告原因")
@@ -565,14 +565,14 @@ class TestCpus:
         )
 
         try:
-            _blob_with_report(text, num_harts=3)
+            _blob_with_report(text, harts_num=3)
         except ValueError:
             return
         raise AssertionError("装配范围内的处理器节点未启用时必须报告原因")
 
     def test_fewer_cpu_nodes_than_harts_raises(self):
         try:
-            _blob_with_report(TREE_SMP, num_harts=4)
+            _blob_with_report(TREE_SMP, harts_num=4)
         except ValueError:
             return
         raise AssertionError("处理器节点少于装配的 hart 数时必须报告原因")

@@ -93,9 +93,6 @@ def trap_cause_name(mcause_val: int) -> str:
     return trap_def.trap_cause_name(mcause_val)
 
 
-#  虚拟地址读取
-
-
 def read_pa_bytes(
     bus: Bus,
     pa: int,

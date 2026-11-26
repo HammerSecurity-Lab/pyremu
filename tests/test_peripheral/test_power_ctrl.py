@@ -151,7 +151,7 @@ class TestPostPowerRequestExecution:
         emu.bus.write(POWER_BASE, _ctrl_val(PowerRequest.SHUTDOWN))
         assert emu.step() == 0
         emu.power_ctrl.clear_request()
-        assert emu.power_request is None
+        assert emu.power_ctrl.request is None
         assert emu.step() == 1
 
 

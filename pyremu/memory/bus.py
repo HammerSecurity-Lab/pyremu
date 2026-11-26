@@ -36,14 +36,15 @@ from abc import ABC, abstractmethod
 from functools import partialmethod
 import sys
 
+from pyremu.basic_types import AddrRange
 from pyremu.configs_gen import PYREMU_NO_L2
-from pyremu.generic_ops.engine import TlbFlushCounter
-from pyremu.generic_ops.mem import RamView
+from pyremu.nexus.engine import TlbFlushCounter
+from pyremu.nexus.mem import RamView
 
 NO_L2 = PYREMU_NO_L2 == 1
 
 
-class Device(ABC):
+class Device(AddrRange, ABC):
     """内存映射设备基类.
 
     子类: CLINT, IMSIC, UART, PLIC 等.
@@ -51,9 +52,6 @@ class Device(ABC):
     设备地址范围 [base_addr, base_addr + size) 内的所有读写都直通设备,
     不经过任何缓存.
     """
-
-    base_addr: int = 0
-    size: int = 0
 
     @abstractmethod
     def read(self, offset: int, size: int) -> bytes:
@@ -109,6 +107,11 @@ class BootRom(Device):
     def __init__(self, size: int) -> None:
         self.size = size
         self._data = bytearray(size)
+
+    @property
+    def data(self) -> bytearray:
+        """引导 ROM 的内容."""
+        return self._data
 
     def contains(self, addr: int) -> bool:
         """判定 addr 是否属于本设备的地址范围."""

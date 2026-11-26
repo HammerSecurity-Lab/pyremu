@@ -20,7 +20,7 @@ def _make_kernel_emu(*procs: str):
     kernel = parse_firmware(str(examed_elf_dir("kernel.elf")))
     assert kernel is not None, "KERNEL_ELF 解析失败"
     emu = make_test_emu(
-        num_harts=configs_gen.NUM_HARTS,
+        harts_num=configs_gen.NUM_HARTS,
         ram_size=configs_gen.RAM_SIZE,
     )
     emu.load_firmware(kernel)

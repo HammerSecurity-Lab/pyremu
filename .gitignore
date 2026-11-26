@@ -16,7 +16,7 @@
 **/build/
 # Generated config
 **/configs_gen.*
-**/dist/
+**/dist*/
 **/target/
 **/*node_modules
 **/__pycache__/

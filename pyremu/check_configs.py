@@ -75,7 +75,7 @@ def check_limits(
     *,
     ram_size: int,
     pmp_entries: int,
-    num_harts: int,
+    harts_num: int,
     memory_limit: int | None = None,
 ) -> None:
     """检查与地址布局无关的配置取值.
@@ -83,8 +83,8 @@ def check_limits(
     *memory_limit* 给出可用的内存上界; 省略时按 :func:`host_memory_limit` 取.
     任一项不合法时抛出 ``SystemExit``, 消息指出不合法项与允许范围.
     """
-    if num_harts < 1:
-        raise SystemExit(f"NUM_HARTS={num_harts} 须大于等于 1")
+    if harts_num < 1:
+        raise SystemExit(f"NUM_HARTS={harts_num} 须大于等于 1")
     if not 0 <= pmp_entries <= MAX_PMP_ENTRIES:
         raise SystemExit(
             f"PMP_ENTRIES={pmp_entries} 超出允许范围 0..{MAX_PMP_ENTRIES}"

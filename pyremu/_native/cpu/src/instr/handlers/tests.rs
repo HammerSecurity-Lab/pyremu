@@ -42,7 +42,7 @@ fn try_handle_clint_msip_write_direct() {
 		mtimecmp: mtimecmp.as_mut_ptr(),
 		msip: msip.as_mut_ptr(),
 		states: states.as_mut_ptr(),
-		num_harts: 2,
+		harts_num: 2,
 		timebase_hz: 0, // 单元测试: 时钟源不推进, mtime 保持不变
 		yield_for_ipi: Cell::new(false),
 		ipi_sender_hart: Cell::new(0),
@@ -56,7 +56,9 @@ fn try_handle_clint_msip_write_direct() {
 	let access = MemAccess::write(0x200_0004, 4, 1);
 	let result = try_handle_clint(&access, &states[0], &ctx);
 	assert_eq!(result, Some(0));
-	assert_eq!(msip[1], 1, "direct: MSIP[1] must be 1");
+	// 字节编码为 level | (edge << 1): 电平由 0 变 1 时边沿计数加一.
+	assert_eq!(msip[1] & 1, 1, "direct: MSIP[1] level must be 1");
+	assert_eq!(msip[1] >> 1, 1, "direct: MSIP[1] must record one edge");
 	assert!(
 		(states[1].mip.load(Ordering::Acquire) & (1 << 3)) != 0,
 		"direct: hart 1 mip must have MSIP"
@@ -82,7 +84,12 @@ fn try_handle_clint_msip_write_direct() {
 	let access_self = MemAccess::write(0x200_0000, 4, 1);
 	let result2 = try_handle_clint(&access_self, &states[0], &ctx);
 	assert_eq!(result2, Some(0));
-	assert_eq!(msip[0], 1, "direct: MSIP[0] must be 1 after self-IPI");
+	assert_eq!(
+		msip[0] & 1,
+		1,
+		"direct: MSIP[0] level must be 1 after self-IPI"
+	);
+	assert_eq!(msip[0] >> 1, 1, "direct: MSIP[0] must record one edge");
 	assert!(
 		!ctx.yield_for_ipi.get(),
 		"direct: self-IPI must NOT set yield flag"
@@ -112,7 +119,7 @@ fn try_handle_clint_msip_clear_updates_mip() {
 		mtimecmp: mtimecmp.as_mut_ptr(),
 		msip: msip.as_mut_ptr(),
 		states: states.as_mut_ptr(),
-		num_harts: 2,
+		harts_num: 2,
 		timebase_hz: 0, // 单元测试: 时钟源不推进, mtime 保持不变
 		yield_for_ipi: Cell::new(false),
 		ipi_sender_hart: Cell::new(0),
@@ -190,7 +197,7 @@ fn semihosting_writec_outputs_char() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let result = try_semihosting(&mut state, &ctx, ebreak_pc);
@@ -236,7 +243,7 @@ fn semihosting_write_outputs_buffer() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let result = try_semihosting(&mut state, &ctx, ebreak_pc);
@@ -266,7 +273,7 @@ fn semihosting_regular_ebreak_not_handled() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let result = try_semihosting(&mut state, &ctx, ebr_addr);
@@ -274,21 +281,27 @@ fn semihosting_regular_ebreak_not_handled() {
 }
 
 fn make_dev_ctx(bases: &[u64], ends: &[u64]) -> DevCtx {
+	let addrs: Vec<crate::ffi::DevAddrInfo> = bases
+		.iter()
+		.zip(ends.iter())
+		.map(|(&b, &e)| crate::ffi::DevAddrInfo {
+			base: b,
+			end: e,
+			attr: 3,
+			data_len: 0,
+			data: std::ptr::null(),
+		})
+		.collect();
+	let addrs = Box::leak(addrs.into_boxed_slice());
 	DevCtx {
-		bases: if bases.is_empty() {
-			std::ptr::null()
-		} else {
-			bases.as_ptr()
-		},
-		ends: if ends.is_empty() {
-			std::ptr::null()
-		} else {
-			ends.as_ptr()
-		},
-		num: bases.len() as u8,
+		addrs: addrs.as_ptr(),
+		num: addrs.len() as u64,
 		virtio_base: 0,
 		virtio_raw: std::ptr::null_mut(),
 		plic: std::ptr::null_mut(),
+		aplic_base: 0,
+		aplic_eoi: std::ptr::null(),
+		aplic_num: 0,
 	}
 }
 
@@ -314,7 +327,7 @@ fn make_test_clint(
 		mtimecmp: mtimecmp.as_mut_ptr(),
 		msip: msip.as_mut_ptr(),
 		states: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 		timebase_hz: 0,
 		yield_for_ipi: Cell::new(false),
 		ipi_sender_hart: Cell::new(0),
@@ -346,7 +359,7 @@ fn compressed_load_all_ones_from_ram_is_not_exit() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 	let mut cfg = [0u8; 64];
 	let mut addr = [0u64; 64];
@@ -403,7 +416,7 @@ fn compressed_device_access_exits_with_mmio_reason() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 	let mut cfg = [0u8; 64];
 	let mut addr = [0u64; 64];
@@ -459,7 +472,7 @@ fn compressed_load_fault_leaves_destination_unchanged() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 	let mut cfg = [0u8; 64];
 	let mut addr = [0u64; 64];
@@ -512,7 +525,7 @@ fn compressed_store_outside_ram_raises_access_fault() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 	let mut cfg = [0u8; 64];
 	let mut addr = [0u64; 64];

@@ -786,7 +786,7 @@ class TestCmdBreakpoint:
 
     def test_cond_bp_respects_bp_mode_async(self):
         """async 模式: 条件断点命中时设置 _hart_paused."""
-        dbg = make_test_dbg(num_harts=2)
+        dbg = make_test_dbg(harts_num=2)
         dbg._bp_mode = "async"
         dbg._dispatch(["bp", "if", "csr", "mtvec", "==", "0"])
         dbg.hart.pc = 0x1000

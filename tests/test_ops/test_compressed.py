@@ -13,33 +13,31 @@ import pytest
 from pyremu._native import native_available
 from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator
-from pyremu.generic_ops import decode_compressed, run_parallel
+from pyremu.nexus import decode_compressed, run_parallel
 from tests.conftest import make_test_config
 
 
 class TestCompressedDecode:
     """压缩指令的立即数位段与 RISC-V 编码一致。"""
 
-    def test_lwsp_offset_bits(self, pure_python):
-        """C.LWSP 的 uimm[7:6] 取 bits[3:2]、uimm[4:2] 取 bits[6:4]。
-
-        0x4522 的偏移为 8 (改前取 bits[5:4] 与 bits[4:2], 得 64)。
-        """
-        assert decode_compressed(0x4522).imm == 8
-        assert decode_compressed(0x5522).imm == 40
-
-    def test_ldsp_and_fldsp_share_uimm(self, pure_python):
-        """C.FLDSP 与 C.LDSP 共用 uimm[5|4:3|8:6]: 0x2006 与 0x6006 均为 64。"""
-        assert decode_compressed(0x2006).imm == 64
-        assert decode_compressed(0x6006).imm == 64
-
-    def test_c0_floating_load_store_uimm(self, pure_python):
-        """C.FLD 与 C.FSD 与 C.LD / C.SD 共用 uimm[5:3|6|7]。
-
-        0x2020 (funct3=1) 与 0xA020 (funct3=5) 均为 64 (改前返回 0)。
-        """
-        assert decode_compressed(0x2020).imm == 64
-        assert decode_compressed(0xA020).imm == 64
+    @pytest.mark.parametrize(
+        "instr_val, val",
+        [
+            # C.LWSP 的 uimm[7:6] 取 bits[3:2]、uimm[4:2] 取 bits[6:4]
+            # 0x4522 的偏移为 8 (改前取 bits[5:4] 与 bits[4:2], 得 64)
+            (0x4522, 8),
+            (0x5522, 40),
+            # C.FLDSP 与 C.LDSP 共用 uimm[5|4:3|8:6]: 0x2006 与 0x6006 均为 64
+            (0x2006, 64),
+            (0x6006, 64),
+            # C.FLD 与 C.FSD 与 C.LD / C.SD 共用 uimm[5:3|6|7]
+            # 0x2020 (funct3=1) 与 0xA020 (funct3=5) 均为 64
+            (0x2020, 64),
+            (0xA020, 64),
+        ],
+    )
+    def test_comp_instr_decode_imm(self, instr_val: int, val: int):
+        assert decode_compressed(instr_val).imm == val
 
     def test_fsdsp_uimm2(self, pure_python):
         """C.FSDSP 与 C.SDSP 共用 uimm[5:3|8:6]: 0xA082 为 64 (改前返回 0)。"""

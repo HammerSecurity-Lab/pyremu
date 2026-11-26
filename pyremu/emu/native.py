@@ -17,10 +17,14 @@ from pyremu.core.mem_check_aux import MemoryAccessError
 from pyremu.core.trap_def import TrapType
 from pyremu.emu.hart import Hart
 from pyremu.emu.run import RunStopReason
-from pyremu.generic_ops import (
+from pyremu.nexus import (
     ClintInfo,
+    DeviceRunConfig,
     DevInfo,
+    HartRunConfig,
     InstrToBeExec,
+    InterruptRunConfig,
+    MemRunConfig,
     PlicInfo,
     PmpInfo,
     run_parallel,
@@ -28,7 +32,7 @@ from pyremu.generic_ops import (
     UartInfo,
     VirtIOInfo,
 )
-from pyremu.generic_ops.hart_ffi import (
+from pyremu.nexus.hart_ffi import (
     EXIT_BREAKPOINT,
     EXIT_EBREAK,
     EXIT_ECALL,
@@ -37,7 +41,6 @@ from pyremu.generic_ops.hart_ffi import (
     EXIT_TIMEOUT,
     EXIT_TRAP,
 )
-from pyremu.stat import recording
 from pyremu.utils.mask import mask64
 
 
@@ -96,7 +99,6 @@ class NativeOps:
         return self._handle_native_sys_exit(hart, instr)
 
     def _speedup_for_cmd_step(self, active: list[Hart]) -> int:
-        recording.begin_round()
         # 将 L2 缓存的脏行写回 bytearray, 使加速执行引擎直接读取 bytearray 中的
         # 指令与数据时, 能看到 Python 侧的全部写入.
         self.bus.flush_l2()
@@ -109,52 +111,58 @@ class NativeOps:
 
         # 全部 hart 的状态都要复制, 包括已停机的: Rust 侧统计 total_instrs 与
         # active_hart_num 时用得到每个 hart 的状态.
-        # 接收守护线程已在后台持续把输入写入 UART FIFO, 不消费 _rx_notify;
-        # _rx_notify 由加速执行引擎检测, 检出即退出本轮, 随后在空闲轮询中清零.
+        # 接收守护线程已在后台持续把输入写入 UART FIFO. _rx_notify 只用于唤醒
+        # WFI 等待的 hart, 本轮结束时清零.
         # 进入本轮前先把 PLIC 外部中断的 MEIP 与 SEIP 同步进各 hart 的 mip:
         # 加速执行引擎内部只同步 CLINT 的 MSIP 与 MTIP, 不感知 PLIC, 否则
         # virtio 等外设中断无法进入 hart.
         self._native_sync_plic_mip()
         for i, hart in enumerate(self.harts):
-            hart.marshal_to(self._speedup_hart_states[i])
+            hart.marshall_to(self._speedup_hart_states[i])
 
-        dev_info = self._native_marshal_dev()
-        pmp_info = self._native_marshal_pmp(active)
-        clint_info = self._native_marshal_clint()
-        uart_info = self._native_marshal_uart()
-        virtio_info = self._native_marshal_virtio()
-        plic_info = self._native_marshal_plic()
+        dev_info = self._native_marshall_dev()
+        pmp_info = self._native_marshall_pmp(active)
+        clint_info = self._native_marshall_clint()
+        uart_info = self._native_marshall_uart()
+        virtio_info = self._native_marshall_virtio()
+        plic_info = self._native_marshall_plic()
 
         # PIE 链接地址区间随本轮回传给加速执行引擎, 引擎按同一换算访问主存.
         pie_ofs_base, pie_ofs_size = self.bus.pie_ofs_pair()
 
-        recording.mark_phase("sync_before")
         # 各 hart 由一个线程执行, 统一经 run_parallel 调用.
         virtio_ffi = run_parallel(
             RunConfig(
-                states=self._speedup_hart_states,
-                num_harts=len(self.harts),
-                ram_ptr=self._native_ram_ptr,
-                ram_size=self.bus.ram_size,
-                ram_base=self.bus.ram_base,
-                shadow_base=pie_ofs_base,
-                shadow_size=pie_ofs_size,
-                result=self._speedup_instr_group,
-                pmp=pmp_info,
-                clint=clint_info,
-                dev=dev_info,
-                uart=uart_info,
-                virtio=virtio_info,
-                plic=plic_info,
-                watchdog_timeout_ns=self._watchdog_timeout_ns(),
-                bp_addrs=self._bp_addrs if self._bp_addrs else None,
-                stop_flag=self._native_stop_flag,
-                ext_irq=self._native_ext_irq,
-                flush_cnt=self.bus.tlb_flush_cnt.cell,
-                flush_cnt_per_hart=self._tlb_flush_cnt_per_hart,
+                hart=HartRunConfig(
+                    states=self._speedup_hart_states,
+                    harts_num=len(self.harts),
+                    result=self._speedup_instr_group,
+                    stop_flag=self._native_stop_flag,
+                    bp_addrs=self._bp_addrs if self._bp_addrs else None,
+                ),
+                mem=MemRunConfig(
+                    ram_ptr=self._native_ram_ptr,
+                    ram_size=self.bus.ram_size,
+                    ram_base=self.bus.ram_base,
+                    shadow_base=pie_ofs_base,
+                    shadow_size=pie_ofs_size,
+                    flush_cnt=self.bus.tlb_flush_cnt.cell,
+                    flush_cnt_per_hart=self._tlb_flush_cnt_per_hart,
+                    pmp=pmp_info,
+                ),
+                device=DeviceRunConfig(
+                    dev=dev_info,
+                    uart=uart_info,
+                    virtio=virtio_info,
+                    plic=plic_info,
+                    watchdog_timeout_ns=self._watchdog_timeout_ns(),
+                ),
+                interrupt=InterruptRunConfig(
+                    clint=clint_info,
+                    ext_irq=self._native_ext_irq,
+                ),
             )
         )
-        recording.mark_phase("engine")
 
         result = self._speedup_instr_group
         # 外部中断为电平触发: 环形缓冲区与 UART FIFO 均为空时才清零 ext_irq.
@@ -168,17 +176,14 @@ class NativeOps:
         fifo_empty = self.uart is not None and len(self.uart._rx_fifo) == 0
         if ring_empty and fifo_empty:
             self._native_ext_irq.pending = 0
-        # _rx_notify 的唯一作用是让引擎尽快退出本轮, 退出后 Python 才能把环形
-        # 缓冲区的字节写入 UART FIFO. 本轮既已结束, 通知即已兑现, 无条件清零:
-        # 若等环形缓冲区与 UART FIFO 皆空才清零, 在 UART FIFO 满或受调试程序
-        # 关中断时, 下一轮会在第一条指令之前立即退出, 受调试程序得不到
-        # 任何执行机会而活锁, 每轮指令数恒为 0.
+        # _rx_notify 只用于唤醒 WFI 等待的 hart. 本轮既已结束, 通知即已兑现,
+        # 无条件清零, 避免下一轮在第一条指令之前因陈旧通知再次唤醒;
         # 尚未写入 UART FIFO 的字节仍留在环形缓冲区, 由每轮 _feed_uart_stdin 与
         # 接收守护线程继续写入, 不丢失; termio 线程写入新字节时会重新置位.
         if self._termio is not None:
             self._termio._rx_notify.value = 0
         for hid in range(len(self.harts)):
-            self.harts[hid].unmarshal_from(self._speedup_hart_states[hid])
+            self.harts[hid].unmarshall_from(self._speedup_hart_states[hid])
 
         # 本轮引擎内可能执行了使翻译条目失效的动作: 受调试程序执行 SFENCE.VMA
         # 或改写 satp. 计数发生变化时把 Python 侧的两个 TLB 全部作废, 否则沿用
@@ -194,48 +199,37 @@ class NativeOps:
         # 强制 Python 侧后续读取从 bytearray 重新加载.
         self.bus.invalidate_l2()
 
-        self._native_unmarshal_pmp()
+        self._native_unmarshall_pmp()
         # 发送环形缓冲区的归档由 _tx_archive 守护线程异步处理,
         # 不在此处同步调用; UART 输入输出与单轮加速执行循环完全解耦.
-        self._native_unmarshal_clint(clint_info)
+        self._native_unmarshall_clint(clint_info)
 
         # mtime 已由加速执行引擎在执行期间按指令增量推进, 见
         # advance_clock_source, 此处不再重复推进; _cycle 记录时钟源流逝, 供
         # run() 返回值与 cycle 属性使用, 不写入 mcycle.
         self._advance_mcycle()
 
-        # CLINT._msip 的电平由 _native_unmarshal_clint 复制回来: 受调试程序的
+        # CLINT._msip 的电平由 _native_unmarshall_clint 复制回来: 受调试程序的
         # 陷态处理程序写 0 清除 MSIP 时, Rust 侧 clint_write_msip_concurrent
-        # 同步执行 fetch_and(0xFE) 清零 msip 数组的电平位, unmarshal 据此把
+        # 同步执行 fetch_and(0xFE) 清零 msip 数组的电平位, unmarshall 据此把
         # CLINT._msip 恢复为单轮加速执行结束时的真实电平, 取 0 表示已确认.
         #
         # 此处不得按本轮开始前的旧电平反向清除 CLINT._msip. 若本轮开始前 MSIP
         # 已挂起, 执行期间旧 IPI 的陷态处理程序写 0 清电平, 随后另一 hart 又
         # 写入新 IPI, 使电平重新置 1, 而目标 hart 的 sync_msip 尚未消费该电平,
-        # 即 mip.MSIP 为 0, 则 unmarshal 读到的电平 1 代表一个真实挂起、尚未
+        # 即 mip.MSIP 为 0, 则 unmarshall 读到的电平 1 代表一个真实挂起、尚未
         # 确认的 IPI, 必须保留到下一轮投递. 若按旧电平清除, 该新 IPI 被永久
         # 丢弃, 发送方永远自旋在 OpenSBI 的 tlb_sync 等待确认, 造成
         # TLB-shootdown 死锁.
 
-        self._native_unmarshal_virtio(virtio_ffi)
+        self._native_unmarshall_virtio(virtio_ffi)
 
         all_exec_cnt = self._native_handle_exit(result, result.total_instrs)
         # 重放至多执行一条指令, 记录随即失效, 后续命令单步不受影响
         if self.virtio_blk is not None:
             self.virtio_blk.clear_notify_served()
-        recording.mark_phase("sync_after")
-        # result.total_instrs 为各 hart 的累计值, 与上一轮累计值之差即本轮的
-        # 指令数. _native_finalize 会推进 _prev_all_exec_cnt, 故在它之前登记.
-        recording.end_round(
-            result.exit_reason,
-            all_exec_cnt - self._prev_all_exec_cnt,
-            result.exit_instr,
-            result.exit_pc,
-            result.exit_hart_id,
-        )
-        return self._native_finalize(all_exec_cnt)
 
-    # ---- _speedup_for_cmd_step: 进入前复制状态, 退出后同步结果并收尾 ----
+        return self._native_finalize(all_exec_cnt)
 
     def _native_sync_plic_mip(self) -> None:
         """把各 hart 的 PLIC 挂起外部中断合并进其 mip 的 MEIP 位与 SEIP 位.
@@ -258,7 +252,7 @@ class NativeOps:
             # 不涉及软件位 SEIP.
             hart.mip_raw_val = (hart.mip_raw_val & ~ext_mask) | ext_mip
 
-    def _native_marshal_plic(self) -> PlicInfo | None:
+    def _native_marshall_plic(self) -> PlicInfo | None:
         """构造 PlicInfo, 各数组即 PLIC 对象持有的 ctypes 数组, 不做复制.
 
         引擎与 Python 侧读写同一份存储: 优先级、使能位、阈值、已认领状态、
@@ -270,7 +264,7 @@ class NativeOps:
             return None
         return PlicInfo(
             base=plic.base_addr,
-            num_sources=plic.num_sources,
+            irqs_num=plic.irqs_num,
             num_contexts=plic.num_contexts,
             priority=plic.priority,
             pending=plic.pending,
@@ -280,7 +274,7 @@ class NativeOps:
             claimed=plic.claimed,
         )
 
-    def _native_marshal_dev(self) -> DevInfo:
+    def _native_marshall_dev(self) -> DevInfo:
         """把设备 MMIO 地址范围写入 DevInfo, 供 Rust 判定 MMIO 直通."""
         devices = self.bus.devices
         dev_bases = (ctypes.c_uint64 * 0)()
@@ -291,9 +285,42 @@ class NativeOps:
             for j, (base, dev) in enumerate(sorted(devices.items())):
                 dev_bases[j] = base
                 dev_ends[j] = base + dev.size
-        return DevInfo(bases=dev_bases, ends=dev_ends)
+        aplic = self.aplic
+        eoi = getattr(self, "_aplic_eoi", None)
+        rom_base = rom_size = 0
+        rom_data = None
+        rom = self.bus.boot_rom
+        if rom is not None and len(rom.data) != 0:
+            keep = getattr(self, "_rom_view", None)
+            if keep is None or keep[1] is not rom.data:
+                keep = (
+                    (ctypes.c_ubyte * len(rom.data)).from_buffer(rom.data),
+                    rom.data,
+                )
+                self._rom_view = keep
+            rom_base = rom.base_addr
+            rom_size = rom.size
+            rom_data = ctypes.addressof(keep[0])
+        if aplic is None or eoi is None:
+            return DevInfo(
+                bases=dev_bases,
+                ends=dev_ends,
+                rom_base=rom_base,
+                rom_size=rom_size,
+                rom_data=rom_data,
+            )
+        return DevInfo(
+            bases=dev_bases,
+            ends=dev_ends,
+            aplic_base=aplic.base_addr,
+            aplic_eoi=eoi.table,
+            aplic_num=aplic.irqs_num,
+            rom_base=rom_base,
+            rom_size=rom_size,
+            rom_data=rom_data,
+        )
 
-    def _native_marshal_pmp(self, active: list[Hart]) -> PmpInfo:
+    def _native_marshall_pmp(self, active: list[Hart]) -> PmpInfo:
         """按 hart 刷新 PMP 条目数组, 并把本轮开始时的数组内容记为快照.
 
         每个 hart 的 pmpcfg 与 pmpaddr 数组是共享缓冲区中的切片, 长度等于该 hart
@@ -312,7 +339,7 @@ class NativeOps:
             pmpsplit=active[0].pmpsplit_val if active else 0,
         )
 
-    def _native_unmarshal_pmp(self) -> None:
+    def _native_unmarshall_pmp(self) -> None:
         """把引擎改写过的条目切片对应的 CSR 同步为数组中的取值.
 
         引擎与各 hart 的 PMP 共用同一份数组, 数组内容与本轮开始时的快照相同即
@@ -345,7 +372,7 @@ class NativeOps:
                 continue
             hart.pmp.sync_from_flat()
 
-    def _native_marshal_clint(self) -> ClintInfo:
+    def _native_marshall_clint(self) -> ClintInfo:
         """构建 ClintInfo 数组, Rust 侧可直接更新其中的 MSIP 与 MTIMECMP.
 
         数组按全部 hart 而非仅运行中的 hart 分配: 某个 hart 可能写入已停机 hart
@@ -363,6 +390,8 @@ class NativeOps:
         total = len(self.harts)
         self._clint_mtimecmp_arr = (ctypes.c_uint64 * total)()
         self._clint_msip_arr = (ctypes.c_uint8 * total)()
+        if getattr(self, "_clint_edge_at_start", None) is None:
+            self._clint_edge_at_start = [0] * total
         if clint is None:
             return ClintInfo(
                 mtime=0,
@@ -370,6 +399,7 @@ class NativeOps:
                 msip=self._clint_msip_arr,
                 base=0,
                 timebase_hz=0,
+                frac=0,
             )
 
         # mtime 由 Rust 的 advance_clock_source 在加速执行期间按指令增量推进,
@@ -387,15 +417,17 @@ class NativeOps:
                 self._clint_msip_prev[hid] = level
                 edge = self._clint_msip_edge[hid]
                 self._clint_msip_arr[hid] = level | (edge << 1)
+                self._clint_edge_at_start[hid] = edge
         return ClintInfo(
             mtime=clint.get_mtime(),
             mtimecmp=self._clint_mtimecmp_arr,
             msip=self._clint_msip_arr,
             base=clint.base_addr,
             timebase_hz=self._cfg.timebase_freq,
+            frac=self._mtime_instr_frac,
         )
 
-    def _native_unmarshal_clint(self, clint_info: ClintInfo) -> None:
+    def _native_unmarshall_clint(self, clint_info: ClintInfo) -> None:
         """把 Rust 改写的数组同步回 Python 的 CLINT, 并对齐 Sstc 的 stimecmp.
 
         内核通过 Sstc 写 stimecmp 设定时器, stimecmp 即权威定时器值; 该值始终
@@ -412,21 +444,31 @@ class NativeOps:
                 clint._mtimecmp[hid] = self._clint_mtimecmp_arr[hid]
             if hid < len(clint._msip):
                 raw = self._clint_msip_arr[hid]
-                self._clint_msip_edge[hid] = (raw >> 1) & 0x7F
-                level = raw & 1
+                raw_edge = (raw >> 1) & 0x7F
+                # 本轮边沿未变化且 Python 侧已清电平, 说明清除发生在引擎之外,
+                # 不得用引擎中的陈旧电平覆盖它.
+                if (
+                    raw_edge == self._clint_edge_at_start[hid]
+                    and clint._msip[hid] == 0
+                ):
+                    level = 0
+                else:
+                    level = raw & 1
+                self._clint_msip_edge[hid] = raw_edge
                 clint._msip[hid] = level
                 # 下轮进入本步时不重复计数
                 self._clint_msip_prev[hid] = level
         clint._mtime = clint_info.mtime
+        self._mtime_instr_frac = clint_info.frac
 
-    def _native_marshal_uart(self) -> UartInfo:
+    def _native_marshall_uart(self) -> UartInfo:
         """构造 UartInfo, 使 Rust 直接处理 TXDATA 与 IE、IP、TXCTRL 寄存器访问.
 
-        发送环形缓冲区与写索引由 TerminalIO 提供. tx_notify_fd 为兼容性字段,
-        Rust 从不写入它: 归档线程按 poll 超时读出该缓冲区, 不依赖该通知.
-        no_stdout 保持 0, 由 Rust 即时输出到标准输出, 采用非阻塞写, 对端不可写时
-        丢弃该字节, 见 uart.rs 的 try_write_fd, 使 CPU 引擎线程不阻塞在控制台
-        输出上.
+        发送环形缓冲区与写索引由 TerminalIO 提供. 引擎每写入一个发送条目后
+        增加 tx_notify_fd 与 tx_stdout_fd 的计数: 前者唤醒 Python 的日志归档
+        线程, 后者唤醒 Rust 终端线程写入 stdout. no_stdout 取 1, 引擎不直接写
+        标准输出; 标准输出由 Rust 终端线程阻塞提交, Python 的 UART 待发送队列
+        在此期间只记日志.
         """
         if (
             self._termio is None
@@ -443,28 +485,29 @@ class NativeOps:
         ctx.tx_cap = len(self._termio.tx_buf)
         ctx.tx_wr = ctypes.addressof(self._termio.tx_wr)
         ctx.tx_notify_fd = self._termio.tx_notify_w
-        ctx.no_stdout = 0
+        ctx.tx_stdout_fd = self._termio.tx_stdout_fd
+        ctx.no_stdout = 1
         ctx.rx_notify = ctypes.addressof(self._termio.rx_notify)
         self.uart._publish_native_regs()
         return UartInfo(base=self.uart.base_addr, ffi=ctx)
 
     def _native_flush_uart(self) -> None:
-        """把发送环形缓冲区的内容归档到 hart 日志文件.
+        """消费发送环形缓冲区: 记入 hart 日志并提交到标准输出.
 
-        Rust 侧经 libc::write 已即时输出, 此处仅消费环形缓冲区防止溢出,
-        不触发 _tx_callback 向标准输出重复输出.
+        每个字节交给 UART 的待发送队列, 由它非阻塞提交; 环形缓冲区随之处
+        于空状态, 不会因归档滞后而溢出.
         """
         if self.uart is None or self._termio is None:
             return
-        self._termio.drain_tx_logs_archive_only()
+        self._termio.drain_tx_logs()
 
     # ---- virtio-blk 的状态复制与结果同步 ----
 
-    def _native_marshal_virtio(self) -> VirtIOInfo:
+    def _native_marshall_virtio(self) -> VirtIOInfo:
         """构造 VirtIOInfo, 内容为完整的运行时 MMIO 寄存器状态.
 
         Rust 在单轮加速执行内处理全部 virtio MMIO 读写, 单轮结束后由
-        _native_unmarshal_virtio 把 Rust 改动过的字段同步回 Python 的 vblk.
+        _native_unmarshall_virtio 把 Rust 改动过的字段同步回 Python 的 vblk.
         本函数必须在每轮加速执行前把当前 Python 状态完整复制给 Rust, 否则队列
         描述符、中断状态等动态寄存器会在跨轮时归零, 受调试程序看到的设备状态
         回退为未初始化.
@@ -491,7 +534,7 @@ class NativeOps:
             interrupt_status=mmio.interrupt_status,
         )
 
-    def _native_unmarshal_virtio(self, virtio_ffi) -> None:
+    def _native_unmarshall_virtio(self, virtio_ffi) -> None:
         """把 Rust 改动过的 virtio 状态同步回 Python 的 VirtIOBlock.
 
         Rust 在单轮加速执行内处理 MMIO 寄存器读写, 结束后按以下次序同步:
@@ -595,6 +638,16 @@ class NativeOps:
 
         self.sync_counters(max(0, instr_delta))
 
+        # 先清除唤醒事件, 再把接收环形缓冲区的字节搬入 UART FIFO: 搬运过程
+        # 置位的唤醒事件必须留到随后的空闲判定, 否则输入已进入 FIFO 而事件
+        # 被清除, 全部 hart 会睡到下一个定时器.
+        self._wake_event.clear()
+        if self._termio is not None:
+            # 每次回到 Python 都提交发送环形缓冲区, 使控制台输出不依赖
+            # 后台线程的调度; 长时间只执行指令的轮次仍由归档线程负责.
+            self._termio.drain_tx_logs()
+            self._termio.drain_rx()
+
         wfi_waiting = 0
         for hart in self.harts:
             if not hart._waiting or hart._halted:
@@ -606,24 +659,11 @@ class NativeOps:
 
         # 停机 hart 不计入等待判定, 否则全部存活 hart 等待时也永远不进入睡眠
         live_harts = [hart for hart in self.harts if not hart._halted]
-        self._wfi_sleep_if_idle(live_harts, wfi_waiting)
+        self._wfi_sleep_if_idle(live_harts, wfi_waiting, clear_event=False)
         self._native_sync_plic_mip()
-        _recheck = 0
-        for hart in self.harts:
-            if not hart._waiting or hart._halted:
-                continue
-            hart.sync_pending_interrupts()
-            if hart.wake_hart_from_wfi():
-                _recheck += 1
-        if _recheck:
-            wfi_waiting = max(0, wfi_waiting - _recheck)
-            self._wake_event.clear()
-
         for hart in self.harts:
             if not hart._waiting or hart._halted:
                 continue
             hart.sync_pending_interrupts()
             hart.wake_hart_from_wfi()
-            if not hart._waiting:
-                wfi_waiting = max(0, wfi_waiting - 1)
         return all_exec_cnt

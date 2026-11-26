@@ -9,7 +9,7 @@
 cfg 与 addr 按 hart_id 偏移 hid*64, 而非所有 hart 共享 hart0 的 PMP。
 
 修复前的错误行为:
-- ``_step_native`` 只 marshal ``active[0]._pmp``, 并在批次后把 hart0 的 PMP
+- ``_step_native`` 只 marshall ``active[0]._pmp``, 并在批次后把 hart0 的 PMP
   镜像到所有其它 hart。
 - ``run_parallel`` 将同一 ``SharedPmpCtx`` 交给每个 hart 线程。
 - 多 hart SMP 启动时各 hart 的 OpenSBI warm-boot 并发重写共享 PMP,
@@ -32,9 +32,9 @@ import pytest
 from pyremu._native import FfiPmpCtx, native_available
 from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator
-from pyremu.generic_ops import PmpInfo
 from pyremu.interrupt.clint import CLINT
 from pyremu.memory.bus import Bus
+from pyremu.nexus import PmpInfo
 from tests.conftest import make_test_emu
 from tests.hart_helpers import make_hart, make_pmp
 
@@ -73,7 +73,7 @@ def _set_pmpaddr(hart, idx: int, val: int) -> None:
 
 def test_per_hart_pmp_roundtrip_not_mirrored():
     """各 hart 的 PMP 经 native 批次后保持独立, 不被镜像成同一值."""
-    emu = make_test_emu(num_harts=2, ram_size=8 * 1024 * 1024, pmp_entries=16)
+    emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024, pmp_entries=16)
     # 两个 hart 执行 WFI (不触碰 PMP), 仅验证 PMP 往返隔离。
     emu.load_code(RAM_BASE, struct.pack("<I", WFI))
     for h in emu.harts:
@@ -92,7 +92,7 @@ def test_per_hart_pmp_roundtrip_not_mirrored():
 
 def test_per_hart_pmp_concurrent_write_isolated():
     """一个 hart 在批次内写 pmpaddr 不影响其它 hart."""
-    emu = make_test_emu(num_harts=2, ram_size=8 * 1024 * 1024, pmp_entries=16)
+    emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024, pmp_entries=16)
     prog = struct.pack("<II", CSRW_PMPADDR1_X5, WFI)
     emu.load_code(RAM_BASE, prog)
     for h in emu.harts:
@@ -110,7 +110,7 @@ def test_per_hart_pmp_concurrent_write_isolated():
 
 def test_four_hart_pmp_all_distinct():
     """4 hart 各持不同 PMP, 经 native 批次后互不干扰."""
-    emu = make_test_emu(num_harts=4, ram_size=8 * 1024 * 1024, pmp_entries=16)
+    emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024, pmp_entries=16)
     emu.load_code(RAM_BASE, struct.pack("<I", WFI))
     vals = [0x1000, 0x2000, 0x3000, 0x4000]
     for i, h in enumerate(emu.harts):
@@ -120,7 +120,7 @@ def test_four_hart_pmp_all_distinct():
 
     _run_wfi_firmware(emu)
 
-    # 修复前: 仅 hart0 的 PMP 被 marshal 并镜像到全部 hart,
+    # 修复前: 仅 hart0 的 PMP 被 marshall 并镜像到全部 hart,
     # 所有 hart 的 PMP 均为 0x1000。
     for i, h in enumerate(emu.harts):
         assert h.csrs["pmpaddr1"].val == vals[i], (
@@ -154,7 +154,7 @@ def test_pmpinfo_num_survives_u8_ffi_at_four_harts():
 class TestPmpEnclaveIsolation:
     def test_pmpsplit_per_hart(self):
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 
@@ -165,7 +165,7 @@ class TestPmpEnclaveIsolation:
 
     def test_mdid_per_hart(self):
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 

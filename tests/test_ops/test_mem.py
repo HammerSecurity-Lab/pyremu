@@ -11,7 +11,7 @@ import pytest
 
 from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator
-from pyremu.generic_ops import pte_parse, run_parallel
+from pyremu.nexus import pte_parse, run_parallel
 from tests.conftest import make_test_config
 from tests.instr_encode import (
     b_type,

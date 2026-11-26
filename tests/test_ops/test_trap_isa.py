@@ -13,7 +13,7 @@ from pyremu.core.hart import RatifiedHartAttrs
 from pyremu.disasm import Opc
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
-from pyremu.generic_ops import run_parallel
+from pyremu.nexus import run_parallel
 from pyremu.utils.isa import encode_misa, isa_ext_list
 from tests.conftest import make_test_config
 from tests.instr_encode import (

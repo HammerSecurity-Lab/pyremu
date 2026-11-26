@@ -39,7 +39,7 @@ from pyremu.memory.bus import Device
 from pyremu.utils.mask import mask32
 
 # 最大中断源数量 (source 0 保留, 有效源 1..N)
-_MAX_SOURCES = 64  # pyremu 规模 — 可扩展
+_MAX_SOURCES = 64
 _BITFIELD_WORDS = (_MAX_SOURCES + 31) // 32  # 2 words for 64 sources
 
 # 寄存器偏移
@@ -61,13 +61,9 @@ _SETIPNUM_LE = 0x2000
 _GENMSI = 0x3000
 _TARGET_BASE = 0x3004
 _IDC_BASE = 0x4000
-_REGION_SIZE = 0x6000  # 总 MMIO 覆盖 (含 IDC 区域)
-
-# ---- domaincfg 字段 ----
+_REGION_SIZE = 0x6000  # 含 IDC 区域, 总 MMIO 覆盖
 _DOMAINCFG_IE = 1 << 8  # interrupt enable
 _DOMAINCFG_DM = 1 << 2
-
-# ---- sourcecfg SM 触发类型 (bits[9:0]) ----
 _SM_INACTIVE = 0x0
 _SM_EDGE_RISE = 0x4
 _SM_EDGE_FALL = 0x5
@@ -75,7 +71,6 @@ _SM_LEVEL_HIGH = 0x6
 _SM_LEVEL_LOW = 0x7
 _SM_MASK = 0x7
 
-# ---- target 字段 ----
 _TARGET_HART_IDX_SHIFT = 18
 _TARGET_HART_IDX_MASK = 0x3FFF
 _TARGET_GUEST_IDX_SHIFT = 12
@@ -83,7 +78,7 @@ _TARGET_GUEST_IDX_MASK = 0x3F
 _TARGET_EIID_MASK = 0x7FF
 
 # 每源状态位
-_STATE_INPUT = 1 << 8  # 输入电平 (0=低, 1=高)
+_STATE_INPUT = 1 << 8  # 输入电平
 _STATE_ENABLED = 1 << 1
 _STATE_PENDING = 1 << 0
 
@@ -101,44 +96,103 @@ class APLIC(Device):
         self,
         imsic: IMSIC,
         base_addr: int = 0x0C00_0000,
-        num_sources: int = _MAX_SOURCES,
+        irqs_num: int = _MAX_SOURCES,
         is_mmode: bool = False,
     ) -> None:
         self._imsic: IMSIC = imsic
         self.base_addr = base_addr
-        self.num_sources = num_sources
+        self.irqs_num = irqs_num
         self.size = _REGION_SIZE
         # 真值把 MSI 投进 IMSIC 的 M 文件, 假值投进 S 文件
         self.is_mmode = is_mmode
 
         # sourcecfg[i]: SM 触发类型 (bits[9:0]).
-        self._sourcecfg: list[int] = [0] * (num_sources + 1)
+        self._sourcecfg: list[int] = [0] * (irqs_num + 1)
         # target[i]: (hart_idx << 18) | (guest_idx << 12) | eiid.
-        self._target: list[int] = [0] * (num_sources + 1)
+        self._target: list[int] = [0] * (irqs_num + 1)
         # state[i]: input(bit8) | enabled(bit1) | pending(bit0).
-        self._state: list[int] = [0] * (num_sources + 1)
+        self._state: list[int] = [0] * (irqs_num + 1)
 
         self._domaincfg: int = _DOMAINCFG_IE  # IE=1 (默认使能)
 
         # 并发安全: 外设线程经 set_irq 写 state, 主线程经 read/write 读/写
-        # sourcecfg/target/state — 共享状态访问需互斥. 锁顺序 APLIC -> IMSIC
-        # (set_irq -> _deliver_from_source -> imsic.set_ip_number), 不得反向.
+        # sourcecfg/target/state — 共享状态访问需互斥.
+        # 锁顺序 APLIC -> IMSIC, 不得反向.
         self._lock = threading.Lock()
+
+        # EOI 重投目标的观察者. 由 nexus 注入, 把纯 Python 计算的
+        # (源号, 编码目标) 发布到加速执行引擎读取的共享缓冲区.
+        self._eoi_observer = None
+        # 由引擎内联处理 EOI 的源号; 其余源仍在 Python 侧处理.
+        self._eoi_inline_sources: set[int] = set()
 
     @property
     def priv(self) -> str:
         """MSI 所投 IMSIC 文件所属的特权域."""
         return "M" if self.is_mmode else "S"
 
+    def set_eoi_observer(self, observer) -> None:
+        """
+        注入目标的EOI; None 取消.
+        观察者接收 (源号, 编码目标), 编码为
+        ``(hart << 32) | (M 文件 << 31) | eiid``,
+        取 0 表示该源不需要重投.
+        观察者由 nexus 提供, 负责发布到引擎读取的共享缓冲区.
+        """
+        self._eoi_observer = observer
+        if observer is not None:
+            self._refresh_all_eoi()
+
+    def set_eoi_inline_sources(self, sources: set[int]) -> None:
+        """指定由引擎内联处理 EOI 的源号; 其余源保留在 Python 处理.
+
+        内联源的表项带 bit63 标记, 即使无需重投, 引擎也直接吸收该写入;
+        非内联源的表项为 0, 引擎返回未处理, 由 Python 完成 APLIC 状态更新.
+        """
+        self._eoi_inline_sources = set(sources)
+        if self._eoi_observer is not None:
+            self._refresh_all_eoi()
+
+    def _refresh_eoi(self, src: int) -> None:
+        """重新计算源 ``src`` 的 EOI 重投目标并通知."""
+        observer = self._eoi_observer
+        if observer is None:
+            return
+        if src not in self._eoi_inline_sources:
+            observer(src, 0)
+            return
+        encoded = 1 << 63
+        sm = self._sourcecfg[src] & _SM_MASK
+        if (
+            sm in (_SM_LEVEL_HIGH, _SM_LEVEL_LOW)
+            and (self._state[src] & _STATE_ENABLED)
+            and (self._domaincfg & _DOMAINCFG_IE)
+            and self._input_active(src)
+        ):
+            target = self._target[src]
+            eiid = target & _TARGET_EIID_MASK
+            if eiid != 0:
+                hart = (target >> _TARGET_HART_IDX_SHIFT) & (
+                    _TARGET_HART_IDX_MASK
+                )
+                encoded |= (hart << 32) | (int(self.is_mmode) << 31) | eiid
+        observer(src, encoded)
+
+    def _refresh_all_eoi(self) -> None:
+        """重新计算全部源的 EOI 重投目标."""
+        for src in range(1, self.irqs_num + 1):
+            self._refresh_eoi(src)
+
     #  外设编程接口
     def reset(self) -> None:
         """恢复上电复位状态: 清空 sourcecfg、target 与输入状态."""
         with self._lock:
-            for i in range(self.num_sources + 1):
+            for i in range(self.irqs_num + 1):
                 self._sourcecfg[i] = 0
                 self._target[i] = 0
                 self._state[i] = 0
             self._domaincfg = _DOMAINCFG_IE
+            self._refresh_all_eoi()
 
     def set_irq(self, source_num: int, level: bool = True) -> None:
         """外设调用入口: 拉高/拉低指定 wired 中断源输入电平。
@@ -149,7 +203,7 @@ class APLIC(Device):
         - level=False -> 输入电平拉低 (设备撤除中断线)
         """
         with self._lock:
-            if not (0 < source_num <= self.num_sources):
+            if not (0 < source_num <= self.irqs_num):
                 return
 
             sm = self._sourcecfg[source_num] & _SM_MASK
@@ -191,24 +245,26 @@ class APLIC(Device):
                 self._state[source_num] |= _STATE_PENDING
                 update = True
 
+            self._refresh_eoi(source_num)
             if update:
                 self._deliver_from_source(source_num)
 
     def bind_source(self, source_num: int, hart_id: int, eiid: int) -> None:
-        """把一个源配成高电平触发并投递到 *hart_id* 的 *eiid*, 同时打开使能.
-
+        """
+        把一个源配成高电平触发并投递到hart_id的eiid, 同时打开使能.
         供没有软件写 MMIO 的域预置路由: 源停留在 inactive 时 set_irq 直接丢弃.
         """
         with self._lock:
-            if not (0 < source_num <= self.num_sources):
-                return
-            if not (0 <= hart_id <= _TARGET_HART_IDX_MASK):
+            if not (0 < source_num <= self.irqs_num) or not (
+                0 <= hart_id <= _TARGET_HART_IDX_MASK
+            ):
                 return
             self._sourcecfg[source_num] = _SM_LEVEL_HIGH
             self._target[source_num] = (hart_id << _TARGET_HART_IDX_SHIFT) | (
                 eiid & _TARGET_EIID_MASK
             )
             self._state[source_num] |= _STATE_ENABLED
+            self._refresh_eoi(source_num)
 
     #  Device 接口 (MMIO)
     def read(self, offset: int, size: int) -> bytes:
@@ -226,16 +282,16 @@ class APLIC(Device):
         if offset == _DOMAINCFG:
             return self._domaincfg
 
-        if _SOURCECFG_BASE <= offset < _SOURCECFG_BASE + self.num_sources * 4:
+        if _SOURCECFG_BASE <= offset < _SOURCECFG_BASE + self.irqs_num * 4:
             idx = (offset - _SOURCECFG_BASE) // 4 + 1
-            return self._sourcecfg[idx] if 1 <= idx <= self.num_sources else 0
+            return self._sourcecfg[idx] if 1 <= idx <= self.irqs_num else 0
 
-        if _TARGET_BASE <= offset < _TARGET_BASE + self.num_sources * 4:
+        if _TARGET_BASE <= offset < _TARGET_BASE + self.irqs_num * 4:
             idx = (offset - _TARGET_BASE) // 4 + 1
-            return self._target[idx] if 1 <= idx <= self.num_sources else 0
+            return self._target[idx] if 1 <= idx <= self.irqs_num else 0
 
         # setipnum/clripnum/setienum/clrienum/setipnum_le 与
-        # mmsicfgaddr/smsicfgaddr/genmsi/IDC 读零 (MSI 模式无硬件回报)
+        # mmsicfgaddr/smsicfgaddr/genmsi/IDC
         return self._read_bitfield_word(offset)
 
     def _read_bitfield_word(self, offset: int) -> int:
@@ -253,7 +309,7 @@ class APLIC(Device):
     def _mmio_write(self, offset: int, val: int) -> None:
         if offset == _DOMAINCFG:
             self._write_domaincfg(val)
-        elif _SOURCECFG_BASE <= offset < _SOURCECFG_BASE + self.num_sources * 4:
+        elif _SOURCECFG_BASE <= offset < _SOURCECFG_BASE + self.irqs_num * 4:
             self._write_sourcecfg(offset, val)
         elif _SETIP_BASE <= offset < _SETIP_BASE + _BITFIELD_WORDS * 4:
             self._write_word(
@@ -287,7 +343,7 @@ class APLIC(Device):
                 set_bit=False,
                 bit=_STATE_ENABLED,
             )
-        elif _TARGET_BASE <= offset < _TARGET_BASE + self.num_sources * 4:
+        elif _TARGET_BASE <= offset < _TARGET_BASE + self.irqs_num * 4:
             self._write_target(offset, val)
         else:
             # 按源号写入, 以及 genmsi/mmsicfgaddr/smsicfgaddr/IDC 的写入
@@ -300,18 +356,19 @@ class APLIC(Device):
         "unable to write 0x104 in domaincfg".
         """
         self._domaincfg = val & (_DOMAINCFG_IE | _DOMAINCFG_DM)
+        self._refresh_all_eoi()
         if not self._domaincfg & _DOMAINCFG_IE:
             return
         # IE 0->1: 投递所有已 pending 且 enabled 的源
-        for src in range(1, self.num_sources + 1):
+        for src in range(1, self.irqs_num + 1):
             self._deliver_from_source(src)
 
     def _write_sourcecfg(self, offset: int, val: int) -> None:
         """写入 sourcecfg: 仅保留 SM 触发类型 (bits[2:0])."""
         idx = (offset - _SOURCECFG_BASE) // 4 + 1
-        if not 1 <= idx <= self.num_sources:
+        if not 1 <= idx <= self.irqs_num:
             return
-        # 无子 APLIC 时清除 D (bit 10).
+        # 无 APLIC 时清除 D (bit 10).
         self._sourcecfg[idx] = val & _SM_MASK
         if (val & _SM_MASK) == _SM_INACTIVE:
             # 配成 INACTIVE 时清除 pending 与 enabled
@@ -319,19 +376,21 @@ class APLIC(Device):
         elif self._input_active(idx):
             # 配成活动类型且输入已有效: 重新置 pending
             self._state[idx] |= _STATE_PENDING
+        self._refresh_eoi(idx)
 
     def _write_target(self, offset: int, val: int) -> None:
         """写入 target: 源号超出范围时忽略."""
         idx = (offset - _TARGET_BASE) // 4 + 1
-        if 1 <= idx <= self.num_sources:
+        if 1 <= idx <= self.irqs_num:
             self._target[idx] = val
+            self._refresh_eoi(idx)
 
     def _write_numbered(self, offset: int, val: int) -> None:
         """按源号写入 setipnum/clripnum/setienum/clrienum/setipnum_le.
 
         genmsi/mmsicfgaddr/smsicfgaddr/IDC 接受写入但无副作用.
         """
-        if not 0 < val <= self.num_sources:
+        if not 0 < val <= self.irqs_num:
             return
         if _SETIPNUM <= offset < _SETIPNUM + 4:
             if self._set_pending(val, True):
@@ -340,9 +399,11 @@ class APLIC(Device):
             self._set_pending(val, False)
         elif _SETIENUM <= offset < _SETIENUM + 4:
             self._state[val] |= _STATE_ENABLED
+            self._refresh_eoi(val)
             self._deliver_from_source(val)
         elif _CLRIENUM <= offset < _CLRIENUM + 4:
             self._state[val] &= ~_STATE_ENABLED
+            self._refresh_eoi(val)
         elif _SETIPNUM_LE <= offset < _SETIPNUM_LE + 4:
             # 小端 setipnum — EOI retrigger (AIA §4.9.2): 仅源仍有效时置 pending
             if self._set_pending(val, True):
@@ -354,7 +415,7 @@ class APLIC(Device):
         result = 0
         for i in range(32):
             src = word * 32 + i
-            if 0 < src <= self.num_sources and (self._state[src] & bit):
+            if 0 < src <= self.irqs_num and (self._state[src] & bit):
                 result |= 1 << i
         return result
 
@@ -366,7 +427,7 @@ class APLIC(Device):
             if not (val & (1 << i)):
                 continue
             src = word * 32 + i
-            if not (0 < src <= self.num_sources):
+            if not (0 < src <= self.irqs_num):
                 continue
             if bit == _STATE_PENDING:
                 # pending 位图走电平感知写入, 避免电平触发源在输入已撤除时
@@ -378,10 +439,10 @@ class APLIC(Device):
                 self._state[src] |= bit
             else:
                 self._state[src] &= ~bit
+            if bit == _STATE_ENABLED:
+                self._refresh_eoi(src)
             # 置 enable 或置 pending 都可能使源变为可投递
             self._deliver_from_source(src)
-
-    #  pending 置位 / 有效输入电平
 
     def _input_active(self, src: int) -> bool:
         """源 ``src`` 的输入是否处于有效电平 (已应用低有效极性)。

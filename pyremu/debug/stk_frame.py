@@ -692,7 +692,7 @@ class StackWalkOps(SharedAttrs):
             tbl.add_row(f"{tag} {mode_tag}", where, regs)
 
         self._console.print(
-            f"[bold]执行栈帧[/] (深度 {len(self._stack_frames)})",
+            f"[bold]Backtrace[/] (depth {len(self._stack_frames)})",
             tbl,
         )
 
@@ -703,7 +703,7 @@ class StackWalkOps(SharedAttrs):
         # sp=0 帧 (边界帧/残留 sepc 帧) 无有效栈内存, 不尝试读取
         if cur.sp == 0:
             self._console.print(
-                f"[dim]帧 #{self._current_frame_idx + 1:02d} — "
+                f"[dim]frame #{self._current_frame_idx + 1:02d} — "
                 "无有效栈指针 (sp=0), 跳过栈内存显示[/]"
             )
             return

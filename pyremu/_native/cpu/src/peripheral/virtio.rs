@@ -201,12 +201,14 @@ mod tests {
 
 	fn make_dev(ctx: &mut FfiVirtIoCtx) -> DevCtx {
 		DevCtx {
-			bases: std::ptr::null(),
-			ends: std::ptr::null(),
+			addrs: std::ptr::null(),
 			num: 0,
 			virtio_base: 0x1000_8000,
 			virtio_raw: ctx as *mut FfiVirtIoCtx,
 			plic: std::ptr::null_mut(),
+			aplic_base: 0,
+			aplic_eoi: std::ptr::null(),
+			aplic_num: 0,
 		}
 	}
 

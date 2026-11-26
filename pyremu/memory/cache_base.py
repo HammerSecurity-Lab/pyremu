@@ -15,7 +15,7 @@ TLB 和一级指令缓存、一级数据缓存、共享 L2 缓存等在结构上
 - 刷新单个条目或全部条目
 
 本模块提供:
-- CacheLineBase:   缓存行基类 (tag, valid, dirty, last_access)
+- CacheLineBase:   缓存行基类 (tag, last_access, mdid)
 - CacheBase:       缓存抽象基类 (条目管理, 查找/分配/刷新/逐出框架)
 - ReplacementPolicy: 替换策略枚举
 
@@ -43,8 +43,6 @@ class CacheLineBase:
     """
 
     tag: int = 0
-    valid: bool = False
-    dirty: bool = False
     last_access: int = 0
     mdid: int = 0
 
@@ -98,6 +96,14 @@ class CacheBase(ABC):
     def _on_evict(self, entry: CacheLineBase) -> None:
         """逐出条目时的回调, 子类可选覆写, 如 L2 缓存脏行回写."""
 
+    def _is_valid(self, entry: CacheLineBase) -> bool:
+        """条目是否有效; 默认读子类的 valid 字段."""
+        return entry.valid  # type: ignore[attr-defined]
+
+    def _invalidate(self, entry: CacheLineBase) -> None:
+        """使条目失效; 默认清子类的 valid 字段."""
+        entry.valid = False  # type: ignore[attr-defined]
+
     # ----------------------------------------------------------
     #  查找
     # ----------------------------------------------------------
@@ -111,7 +117,7 @@ class CacheBase(ABC):
         idx = self._tag_to_idx.get(key)
         if idx is not None:
             entry = self._entries[idx]
-            if entry.valid and self._match(entry, key):
+            if self._is_valid(entry) and self._match(entry, key):
                 entry.last_access = self._clock
                 self._hits += 1
                 return idx
@@ -138,7 +144,7 @@ class CacheBase(ABC):
         if self._policy == ReplacementPolicy.LRU:
             # 优先选无效条目
             for i, entry in enumerate(self._entries):
-                if not entry.valid:
+                if not self._is_valid(entry):
                     return i
             # 全部有效 — 找最久未使用的
             oldest_idx = 0
@@ -169,11 +175,10 @@ class CacheBase(ABC):
         # 需要逐出
         idx = self._pick_victim()
         victim = self._entries[idx]
-        if victim.valid:
+        if self._is_valid(victim):
             self._tag_to_idx.pop(victim.tag, None)  # 清理旧 tag->index 映射
             self._on_evict(victim)
-        victim.valid = False
-        victim.dirty = False
+        self._invalidate(victim)
         victim.tag = tag
         victim.last_access = self._clock
         self._tag_to_idx[tag] = idx  # 注册新映射
@@ -196,20 +201,18 @@ class CacheBase(ABC):
         idx = self._tag_to_idx.pop(tag, None)
         if idx is not None:
             entry = self._entries[idx]
-            if entry.valid and self._match(entry, tag):
+            if self._is_valid(entry) and self._match(entry, tag):
                 self._on_evict(entry)
-                entry.valid = False
+                self._invalidate(entry)
                 entry.tag = 0
-                entry.dirty = False
 
     def flush_all(self) -> None:
         """刷新全部条目 (回写脏行 + 失效)."""
         for entry in self._entries:
-            if entry.valid:
+            if self._is_valid(entry):
                 self._on_evict(entry)
-            entry.valid = False
+            self._invalidate(entry)
             entry.tag = 0
-            entry.dirty = False
         self._tag_to_idx.clear()
 
     def flush_by_mdid(self, mdid: int) -> int:
@@ -221,13 +224,12 @@ class CacheBase(ABC):
         """
         count = 0
         for entry in self._entries:
-            if not (entry.valid and entry.mdid == mdid):
+            if not (self._is_valid(entry) and entry.mdid == mdid):
                 continue
             self._on_evict(entry)
             self._tag_to_idx.pop(entry.tag, None)
-            entry.valid = False
+            self._invalidate(entry)
             entry.tag = 0
-            entry.dirty = False
             count += 1
         return count
 
@@ -256,11 +258,11 @@ class CacheBase(ABC):
 
     def __len__(self) -> int:
         """返回当前有效条目数."""
-        return sum(1 for e in self._entries if e.valid)
+        return sum(1 for e in self._entries if self._is_valid(e))
 
     def __iter__(self):
         """迭代所有有效条目 (供调试/诊断)."""
-        return iter(e for e in self._entries if e.valid)
+        return iter(e for e in self._entries if self._is_valid(e))
 
     def __repr__(self) -> str:
         return (

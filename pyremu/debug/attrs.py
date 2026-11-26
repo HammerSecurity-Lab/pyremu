@@ -39,10 +39,6 @@ if TYPE_CHECKING:
 
 
 class SharedAttrs:
-    """声明所有跨操作类共享的属性; 跨类方法通过 __getattr__ 放行."""
-
-    # -- DebuggerBase 初始化 --
-    # (hart 为 @property, 不在类属性中声明 — __getattr__ 可解析)
     _emu: Emulator
     _hart_id: int
     _image: FirmwareImage | None
@@ -101,7 +97,6 @@ class SharedAttrs:
 
     _MODE_COLORS: dict[str, str]
 
-    # UART stdin 转发
     _stdin_forward: bool
     _stdin_fd: int
     _saved_term_attrs: Any

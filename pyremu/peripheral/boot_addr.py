@@ -25,17 +25,17 @@ class BootAddrReg(Device):
 
     def __init__(
         self,
-        num_harts: int,
+        harts_num: int,
         base: int = 0x1000,
         size: int = 0x1000,
     ) -> None:
-        assert num_harts > 0, f"num_harts={num_harts} 须大于 0"
-        assert size >= ENTRY_BYTES * num_harts, (
-            f"容量(0x{size:x})不足以容纳 {num_harts} 个 hart 的寄存器"
+        assert harts_num > 0, f"harts_num={harts_num} 须大于 0"
+        assert size >= ENTRY_BYTES * harts_num, (
+            f"容量(0x{size:x})不足以容纳 {harts_num} 个 hart 的寄存器"
         )
         self.base_addr = base
         self.size = size
-        self._entries = [0] * num_harts
+        self._entries = [0] * harts_num
 
     def entry(
         self,

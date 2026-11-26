@@ -82,16 +82,16 @@ class CLINT(InterruptController, Device):
     - Device:              Bus 用于内存映射读写
     """
 
-    def __init__(self, num_harts: int, base_addr: int = CLINT_BASE) -> None:
-        self._num_harts = num_harts
+    def __init__(self, harts_num: int, base_addr: int = CLINT_BASE) -> None:
+        self._harts_num = harts_num
         self.base_addr = base_addr
         self.size = CLINT_SIZE
 
         # 每个 hart 的 MSIP: bit 0 有效
-        self._msip = [0] * num_harts
+        self._msip = [0] * harts_num
 
         # 每个 hart 的 MTIMECMP: 64-bit, 上电默认 0 (未配置)
-        self._mtimecmp = [0] * num_harts
+        self._mtimecmp = [0] * harts_num
 
         # 全局 MTIME: 64-bit
         self._mtime = 0
@@ -135,12 +135,12 @@ class CLINT(InterruptController, Device):
 
     def send_ipi(self, target_hart_id: int) -> None:
         """向目标 hart 发送 IPI (置位 MSIP)."""
-        if 0 <= target_hart_id < self._num_harts:
+        if 0 <= target_hart_id < self._harts_num:
             self._msip[target_hart_id] |= 1
 
     def clear_ipi(self, hart_id: int) -> None:
         """清除 hart 的软件中断挂起位."""
-        if 0 <= hart_id < self._num_harts:
+        if 0 <= hart_id < self._harts_num:
             self._msip[hart_id] &= ~1
 
     def get_mtime(self) -> int:
@@ -149,13 +149,13 @@ class CLINT(InterruptController, Device):
 
     def get_mtimecmp(self, hart_id: int) -> int:
         """返回指定 hart 的 mtimecmp 值 (裸值, 不做 >0 过滤)."""
-        if not (0 <= hart_id < self._num_harts):
+        if not (0 <= hart_id < self._harts_num):
             return 0
         return self._mtimecmp[hart_id]
 
     def set_mtimecmp(self, hart_id: int, val: int) -> None:
         """设置指定 hart 的定时器比较值."""
-        if 0 <= hart_id < self._num_harts:
+        if 0 <= hart_id < self._harts_num:
             self._mtimecmp[hart_id] = mask64(val)
 
     def tick(self, cycles: int = 1) -> None:
@@ -175,7 +175,7 @@ class CLINT(InterruptController, Device):
         # MSIP 区域: offset 0x0000..0x3FFC
         if offset < MTIMECMP_OFFSET:
             hart_id = offset // 4
-            if 0 <= hart_id < self._num_harts:
+            if 0 <= hart_id < self._harts_num:
                 return _read_u64_bytes(
                     self._msip[hart_id] & 1, offset % 4, size
                 )
@@ -185,7 +185,7 @@ class CLINT(InterruptController, Device):
         if offset < MTIME_OFFSET:
             local_off = offset - MTIMECMP_OFFSET
             hart_id = local_off // 8
-            if 0 <= hart_id < self._num_harts:
+            if 0 <= hart_id < self._harts_num:
                 return _read_u64_bytes(
                     self._mtimecmp[hart_id], local_off % 8, size
                 )
@@ -208,7 +208,7 @@ class CLINT(InterruptController, Device):
         # MSIP 区域
         if offset < MTIMECMP_OFFSET:
             hart_id = offset // 4
-            if 0 <= hart_id < self._num_harts:
+            if 0 <= hart_id < self._harts_num:
                 self._msip[hart_id] = val & 1
                 return
 
@@ -216,7 +216,7 @@ class CLINT(InterruptController, Device):
         if offset < MTIME_OFFSET:
             local_off = offset - MTIMECMP_OFFSET
             hart_id = local_off // 8
-            if 0 <= hart_id < self._num_harts:
+            if 0 <= hart_id < self._harts_num:
                 merged = _write_u64_bytes(
                     self._mtimecmp[hart_id], local_off % 8, data
                 )
@@ -235,5 +235,5 @@ class CLINT(InterruptController, Device):
     # ----------------------------------------------------------
 
     @property
-    def num_harts(self) -> int:
-        return self._num_harts
+    def harts_num(self) -> int:
+        return self._harts_num

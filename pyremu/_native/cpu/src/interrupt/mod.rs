@@ -18,9 +18,10 @@ const MIE_MSIE: u64 = 1 << 3; // M 模式软件中断
 const MIE_SSIE: u64 = 1 << 1; // S 模式软件中断
 
 pub(crate) use imsic::{
-	decode_imsic_addr, imsic_reg_read, imsic_reg_write, imsic_topei_claim_iid,
-	imsic_topei_peek, sync_imsic, sync_imsic_one, try_handle_imsic_concurrent,
-	try_handle_imsic_read_concurrent, IID_M_IPI, IID_S_IPI,
+	decode_imsic_addr, imsic_consume_dirty, imsic_eip_set, imsic_reg_read,
+	imsic_reg_write, imsic_topei_claim_iid, imsic_topei_peek, sync_imsic,
+	sync_imsic_one, try_handle_imsic_concurrent, try_handle_imsic_read_concurrent,
+	IID_M_IPI, IID_S_IPI,
 };
 
 pub(crate) fn check_pending_interrupts(state: &HartState) -> Option<(u64, bool)> {
@@ -78,6 +79,7 @@ pub(crate) fn compute_mtopi(state: &mut HartState, _mtime: u64) -> (u64, u8) {
 
 	// 1. IMSIC M 文件有挂起的中断时返回 IID=11, 即 MEI; 此处不区分 IPI 与外部中断,
 	//    具体原因码在读取 MTOPEI 时给出.
+	imsic_consume_dirty(&state.imsic_m);
 	let (raw, _) = imsic_topei_peek(&state.imsic_m);
 	if raw != 0 {
 		// IPI 与外部中断在此都返回 IID=11, 即 MEI.
@@ -109,6 +111,7 @@ pub(crate) fn compute_stopi(state: &mut HartState, mtime: u64) -> (u64, u8) {
 
 	// 1. IMSIC S 文件有挂起的中断时返回 IID=9, 即 SEI; 此处不区分 IPI 与外部中断,
 	//    具体原因码在读取 STOPEI 时给出.
+	imsic_consume_dirty(&state.imsic_s);
 	let (raw, _) = imsic_topei_peek(&state.imsic_s);
 	if raw != 0 {
 		// IPI 与外部中断在此都返回 IID=9, 即 SEI.
@@ -165,11 +168,13 @@ pub(crate) fn check_and_deliver_interrupt_concurrent(
 	}
 }
 
-/// 按共享外部中断标志 ``ext_irq.pending`` 更新 ``mip.MEIP`` 与 ``mip.SEIP``, 返回该标志是否置位.
+/// 更新 ``mip.MEIP`` 与 ``mip.SEIP``, 返回共享外部中断标志 ``ext_irq.pending`` 是否置位.
 ///
 /// 线路由 IMSIC 文件负责时, 即 ``present`` 不为 0 且 ``eidelivery`` 不为 0, 对应 mip
-/// 位由文件的 eip 派生: ``eip_ext_any`` 非零时调用 ``sync_imsic_one``, 为零时保持
-/// mip 不变, 清除由 ``step_interrupts`` 执行. 线路不由 IMSIC 负责时在此直接置位.
+/// 位由文件的按字摘要决定: 先消费 Python 侧标记的待重算字, 再由摘要与
+/// ``eithreshold`` 算出线路电平. 摘要非 0 时置位, 为 0 时清除. 该同步只在
+/// ``ext_irq.pending`` 置位时执行: 设备线程在注入 MSI 的同时置位该标志.
+/// 线路不由 IMSIC 负责时按该标志直接置位.
 #[inline]
 pub(crate) fn sync_ext_irq_mip(
 	state: &mut HartState,
@@ -214,10 +219,11 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &*mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &*mtimecmp as *const AtomicU64,
 			msip: msip_ptr,
 			timebase_hz: 0,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -268,7 +274,7 @@ mod tests {
 	}
 
 	/// 投递 MSIP 不改变 msip 字节的 level 与 bits 7:1 的边沿计数.
-	/// 该字节由 Python 侧的 ``_native_marshal_clint`` 编码为 ``level | (edge << 1)``,
+	/// 该字节由 Python 侧的 ``_native_marshall_clint`` 编码为 ``level | (edge << 1)``,
 	/// 边沿计数用于在加速执行边界之间检测 MSIP 变化.
 	#[test]
 	fn msip_delivery_leaves_msip_byte_unchanged() {
@@ -444,7 +450,7 @@ mod tests {
 		// 设备线程刚注入一条外部 MSI: eip 与 eie 的对应位同时置位, eie 此前由受调试程序使能.
 		state.imsic_s.eip[0].store(1 << EXT_IID, Ordering::Release);
 		state.imsic_s.eie[0].store(1 << EXT_IID, Ordering::Release);
-		state.imsic_s.eip_ext_any.store(1, Ordering::Release);
+		imsic::imsic_update_eip_ext_any(&mut state.imsic_s);
 
 		assert!(
 			sync_ext_irq_mip(&mut state, ext_ptr),
@@ -474,9 +480,8 @@ mod tests {
 		);
 	}
 
-	/// ``eip`` 全部为 0 时, ``ext_irq`` 的处理不得置位 ``eidelivery`` 不为 0 的线路对应的
-	/// mip 位. ``eip_ext_any`` 为 0 时跳过 ``sync_imsic_one``, 该位保持不变, 清除由
-	/// ``step_interrupts`` 执行.
+	/// ``eip`` 全部为 0 时, ``ext_irq`` 的处理不得置位 ``eidelivery`` 不为 0 的线路
+	/// 对应的 mip 位; 该位由 ``step_interrupts`` 清除.
 	#[test]
 	fn ext_irq_drain_leaves_mip_alone_when_imsic_eip_empty() {
 		let mut ext = FfiExtIrqCtx {
@@ -497,7 +502,7 @@ mod tests {
 		assert_ne!(
 			state.mip.load(Ordering::Acquire) & (1 << 9),
 			0,
-			"eip 为空时 ext_irq 排空不得清除 SEIP (清除由 step_interrupts 负责)"
+			"eip 为空时 ext_irq 排空不得清除 SEIP"
 		);
 	}
 }

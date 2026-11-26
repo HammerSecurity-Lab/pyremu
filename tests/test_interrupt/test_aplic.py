@@ -11,6 +11,7 @@ Linux ``irq-riscv-aplic-msi.c``。测试通过 MMIO 配置 sourcecfg/target/seti
 
 from pyremu.interrupt.aplic import APLIC
 from pyremu.interrupt.imsic import IMSIC
+from pyremu.nexus import AplicEoiTable
 
 # ============================================================
 #  AIA 寄存器偏移 (与 aplic.py 常量一致)
@@ -24,6 +25,7 @@ _CLRIP_BASE = 0x1D00
 _SETIE_BASE = 0x1E00
 _SETIENUM = 0x1EDC
 _CLRIE_BASE = 0x1F00
+_CLRIENUM = 0x1FDC
 _SETIPNUM_LE = 0x2000
 _TARGET_BASE = 0x3004
 
@@ -37,9 +39,9 @@ _HART_SHIFT = 18
 _EIID_MASK = 0x7FF
 
 
-def _make_aplic(num_harts: int = 2, num_sources: int = 64) -> APLIC:
-    imsic = IMSIC(num_harts=num_harts, m_base_addr=0x2400_0000)
-    return APLIC(imsic=imsic, base_addr=0x0C00_0000, num_sources=num_sources)
+def _make_aplic(harts_num: int = 2, irqs_num: int = 64) -> APLIC:
+    imsic = IMSIC(harts_num=harts_num, m_base_addr=0x2400_0000)
+    return APLIC(imsic=imsic, base_addr=0x0C00_0000, irqs_num=irqs_num)
 
 
 def _w(dev: APLIC, offset: int, val: int) -> None:
@@ -250,3 +252,63 @@ class TestAplicDomaincfg:
         assert imsic.get_pending_mip(0) & (1 << 9), (
             "IE re-enable should deliver"
         )
+
+
+class TestAplicEoiTable:
+    """EOI 重投目标表: 引擎据此内联处理 setipnum_le."""
+
+    def test_eoi_target_published_and_cleared(self):
+        """输入有效且源使能时发布目标; 撤除输入或关闭源后只剩内联标记."""
+        inline = 1 << 63
+        a = _make_aplic()
+        entries: dict[int, int] = {}
+        a.set_eoi_observer(entries.__setitem__)
+        a.set_eoi_inline_sources({10})
+        _configure(a, 10, hart=1, eiid=20, level=True)
+        assert entries.get(10, 0) == inline, "无有效输入时只保留内联标记"
+        a.set_irq(10, True)
+        assert entries[10] == inline | (1 << 32) | 20
+        a.set_irq(10, False)
+        assert entries[10] == inline, "输入撤除后不得继续重投"
+        a.set_irq(10, True)
+        _w(a, _CLRIENUM, 10)
+        assert entries[10] == inline, "源关闭后不得继续重投"
+
+    def test_non_inline_source_publishes_zero(self):
+        """未列入内联集合的源由 Python 处理, 表项保持 0."""
+        a = _make_aplic()
+        entries: dict[int, int] = {}
+        a.set_eoi_observer(entries.__setitem__)
+        a.set_eoi_inline_sources({10})
+        _configure(a, 11, hart=1, eiid=21, level=True)
+        a.set_irq(11, True)
+        assert entries[11] == 0
+
+    def test_mmode_target_sets_file_bit(self):
+        """M 域 APLIC 的目标编码第 31 位, 引擎据此选择 M 文件."""
+        imsic = IMSIC(harts_num=1, m_base_addr=0x2400_0000)
+        a = APLIC(
+            imsic=imsic,
+            base_addr=0x0C00_8000,
+            irqs_num=64,
+            is_mmode=True,
+        )
+        entries: dict[int, int] = {}
+        a.set_eoi_observer(entries.__setitem__)
+        a.set_eoi_inline_sources({10})
+        _configure(a, 10, hart=0, eiid=21, level=True)
+        a.set_irq(10, True)
+        assert entries[10] == (1 << 63) | (1 << 31) | 21
+
+
+class TestAplicEoiTableBuffer:
+    """AplicEoiTable 的 ctypes 缓冲区发布行为."""
+
+    def test_update_writes_indexed_entry(self):
+        mirror = AplicEoiTable(4)
+        mirror.update(1, 0x1234)
+        assert mirror.table[1] == 0x1234
+        mirror.update(0, 0x55)
+        mirror.update(5, 0x66)
+        assert mirror.table[0] == 0
+        assert all(mirror.table[i] == 0 for i in range(2, 5))

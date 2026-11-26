@@ -68,7 +68,7 @@ def _context_claim_offset(context: int) -> int:
 @pytest.fixture
 def plic() -> PLIC:
     """创建 128 源、4 context 的 PLIC."""
-    return PLIC(num_sources=128, num_contexts=4)
+    return PLIC(irqs_num=128, num_contexts=4)
 
 
 # ============================================================
@@ -388,15 +388,15 @@ class TestEnableWordBound:
         下一个 context 的字 0, 使 context 1 的使能位被当作 context 0 对该中断源
         的使能. 最后一个 context 则越过数组. 两种情形都不得参与仲裁.
         """
-        plic = PLIC(num_sources=32, num_contexts=2)
+        plic = PLIC(irqs_num=32, num_contexts=2)
         plic.pending[32] = 1
         plic.enable[1] = 1
         plic.priority[32] = 7
         assert plic.get_pending_mip(0) == 0
 
     def test_enable_word_keeps_bit_of_last_source(self):
-        """中断源数不是 32 的倍数时, 编号等于 num_sources 的中断源仍可使能."""
-        plic = PLIC(num_sources=30, num_contexts=2)
+        """中断源数不是 32 的倍数时, 编号等于 irqs_num 的中断源仍可使能."""
+        plic = PLIC(irqs_num=30, num_contexts=2)
         plic.set_irq(30, True)
         plic.priority[30] = 7
         _write_u32(plic, _enable_offset(0, 0), 0xFFFF_FFFF)

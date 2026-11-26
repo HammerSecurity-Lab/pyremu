@@ -66,7 +66,6 @@ from pyremu.peripheral.virtio_mmio import (
 )
 from pyremu.utils.mask import mask32
 
-# 传输层的常量与类型在本模块再导出一份, 使既有调用方沿用原导入路径。
 __all__ = [
     "SECTOR_SIZE",
     "VIRTIO_BLK_CFG_CAPACITY",
@@ -123,8 +122,6 @@ VIRTIO_BLK_CFG_CAPACITY = 0x000
 
 
 #  virtio-blk 请求类型
-
-
 VIRTIO_BLK_T_IN = 0
 VIRTIO_BLK_T_OUT = 1
 VIRTIO_BLK_T_FLUSH = 4
@@ -133,8 +130,6 @@ VIRTIO_BLK_T_WRITE_ZEROES = 13
 
 
 #  virtio-blk 响应状态
-
-
 VIRTIO_BLK_S_OK = 0
 VIRTIO_BLK_S_IOERR = 1
 VIRTIO_BLK_S_UNSUPP = 2
@@ -144,8 +139,6 @@ SECTOR_SIZE = 512
 
 
 #  PLIC 中断源号
-
-
 VIRTIO_BLK_IRQ = 1
 
 # 请求头 (virtio_blk_outhdr) 的固定长度
@@ -243,8 +236,6 @@ class VirtIOBlock(Device):
             )
         )
 
-    # ---- Device 接口 ----
-
     def reset(self) -> None:
         """重置 virtqueue 与设备状态; 镜像句柄保持不变."""
         self.mmio.reset()
@@ -296,8 +287,6 @@ class VirtIOBlock(Device):
         """处理队列 0 中待处理的请求. 语义见 VirtioMMIO.process_queue."""
         return self.mmio.process_queue(0, self._handle_request, max_descriptors)
 
-    # ---- 中断 ----
-
     def raise_irq(self) -> None:
         """拉高本设备中断源 (完成通知)."""
         self.mmio.raise_irq()
@@ -305,8 +294,6 @@ class VirtIOBlock(Device):
     def lower_irq_if_idle(self) -> None:
         """中断已被确认且无残留状态位时, 拉低中断源."""
         self.mmio.lower_irq_if_idle()
-
-    # ---- virtio-blk 配置空间 ----
 
     @property
     def capacity_sectors(self) -> int:
@@ -319,8 +306,6 @@ class VirtIOBlock(Device):
         low = mask32(sectors).to_bytes(4, "little")
         high = mask32(sectors >> 32).to_bytes(4, "little")
         return low + high
-
-    # ---- 请求处理 ----
 
     def _handle_request(
         self,
@@ -337,9 +322,7 @@ class VirtIOBlock(Device):
             used ring 的写入字节数, 故此处恒返回 0, 与抽取前的行为一致.
         """
         hdr_desc = chain[0]
-        if hdr_desc.length < _BLK_OUTHDR_SIZE:
-            return False, 0
-        if len(chain) < 2:
+        if hdr_desc.length < _BLK_OUTHDR_SIZE or len(chain) < 2:
             return False, 0
 
         # 数据段可以跨多个描述符, 最末一个描述符承载状态字节.
@@ -365,7 +348,6 @@ class VirtIOBlock(Device):
 
         status = VIRTIO_BLK_S_OK if ok else VIRTIO_BLK_S_IOERR
         self._mem_write(status_addr, bytes([status]))
-
         return ok, 0
 
     def _do_read(self, sector: int, descs: list[VirtqDesc]) -> bool:
@@ -415,8 +397,6 @@ class VirtIOBlock(Device):
         except OSError:
             return False
         return True
-
-    # ---- 内存访问 ----
 
     def _mem_read_chunk(self, pa: int, size: int) -> bytes:
         return self.mmio.read_phys(pa, size)

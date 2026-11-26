@@ -71,7 +71,7 @@ class TestConfigSerialization:
         ) as f:
             json.dump(
                 {
-                    "num_harts": cfg.num_harts,
+                    "harts_num": cfg.harts_num,
                     "ram_size": cfg.ram_size,
                     "ram_base": cfg.ram_base,
                     "interrupt_mode": cfg.interrupt_mode.value,
@@ -98,7 +98,7 @@ class TestConfigSerialization:
         ) as f:
             json.dump(
                 {
-                    "num_harts": cfg.num_harts,
+                    "harts_num": cfg.harts_num,
                     "interrupt_mode": cfg.interrupt_mode.value,
                     "periph": {
                         "imsic_m_base": cfg.periph.imsic_m_base,
@@ -127,9 +127,9 @@ class TestPeripheralConfigDefault:
         assert p.imsic_m_base == configs_gen.IMSIC_M_BASE
         assert p.aplic_s_base == configs_gen.APLIC_S_BASE
 
-    def test_minimal_preset_rejected_by_window_overlap(self):
-        """minimal 预设的 RAM 窗口覆盖 CLINT,
-        装配模拟器时被地址窗口重叠断言拒绝."""
+    def test_minimal_preset_assembles(self):
+        """minimal 预设的主存自 RAM_BASE 起始, 与 CLINT 的地址窗口不重叠."""
         cfg = PlatformConfig.minimal()
-        with pytest.raises(AssertionError, match="与 RAM"):
-            Emulator(cfg)
+        assert cfg.ram_base == configs_gen.RAM_BASE
+        assert cfg.reserved_memory_ranges == []
+        Emulator(cfg)

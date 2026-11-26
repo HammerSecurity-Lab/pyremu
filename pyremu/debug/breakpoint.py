@@ -22,7 +22,7 @@ from pyremu.debug.utils import (
     INSTR_BP_NAMES,
     KNOWN_OPCODES,
 )
-from pyremu.generic_ops import decode_fields
+from pyremu.nexus import decode_fields
 from pyremu.utils.str_aux import hex_addr
 from pyremu.utils.wrapper import seize_val_err
 
@@ -115,10 +115,6 @@ class BreakpointOps(SharedAttrs):
             or self._prev_instr_csr_addr == target
         )
 
-    # ----------------------------------------------------------
-    #  条件评估
-    # ----------------------------------------------------------
-
     def _eval_bp_condition(self, hart, bp: "Breakpoint") -> bool:
         """评估断点的附加条件; 无条件时返回 True."""
         if not bp.cond_type:
@@ -131,10 +127,6 @@ class BreakpointOps(SharedAttrs):
             return True
         compare = _COMPARE_OPS.get(bp.cond_op, operator.eq)
         return compare(actual, bp.cond_val)
-
-    # ----------------------------------------------------------
-    #  命中报告
-    # ----------------------------------------------------------
 
     def _report_bp_hit(self, bp: "Breakpoint", hart, pc: int) -> None:
         """打印断点命中信息并暂停."""
@@ -155,10 +147,6 @@ class BreakpointOps(SharedAttrs):
         if self._bp_mode == "async":
             self._hart_paused.add(hart.id)
 
-    # ----------------------------------------------------------
-    #  地址匹配
-    # ----------------------------------------------------------
-
     @staticmethod
     def _bp_match_pc(hart, pc: int, bp_value: int) -> bool:
         """断点地址匹配: 先尝试直接 VA 比较, 再尝试 PA 翻译比较."""
@@ -169,10 +157,6 @@ class BreakpointOps(SharedAttrs):
             if ok and pa == bp_value:
                 return True
         return False
-
-    # ----------------------------------------------------------
-    #  执行前检查断点
-    # ----------------------------------------------------------
 
     def _check_breakpoints(self, hart, pc: int, instr: int) -> bool:
         """若当前指令/地址命中任何断点, 暂停并返回 True."""
@@ -210,10 +194,6 @@ class BreakpointOps(SharedAttrs):
         if f.opcode == 0x73:
             self._prev_instr_csr_addr = f.func12
         return False
-
-    # ----------------------------------------------------------
-    #  符号断点设置
-    # ----------------------------------------------------------
 
     def _add_bp_and_report(self, addr: int, name: str) -> None:
         """Append an address breakpoint and print the confirmation line."""
@@ -266,10 +246,6 @@ class BreakpointOps(SharedAttrs):
         if not check_rv64_addr(addr):
             return
         self._add_bp_and_report(addr, name)
-
-    # ----------------------------------------------------------
-    #  bp 命令
-    # ----------------------------------------------------------
 
     def cmd_bp_set(self, rest: str) -> None:
         """设置断点: bp <addr> | bp <symbol> | bp <type>.

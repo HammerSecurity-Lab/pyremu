@@ -650,7 +650,7 @@ class TestNativeBatchPmpFetch:
     def emu(self) -> Emulator:
         """单 hart 模拟器, PMP entries=64, ram_base=0x8000_0000."""
         return Emulator(
-            num_harts=1,
+            harts_num=1,
             ram_base=0x8000_0000,
             ram_size=0x1000_0000,  # 256 MiB
             pmp_entries=64,

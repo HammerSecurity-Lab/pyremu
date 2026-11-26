@@ -238,11 +238,6 @@ _ALU_PY_OPS = {
 }
 
 
-#  I 型立即数 ALU 的纯 Python 计算, 按 funct3 分组
-#
-#  各函数的 funct6 为 funct7 右移一位的结果; shamt 为立即数的低 6 位.
-
-
 def _op_imm_py_000(funct6: int, v1: int, imm: int, shamt: int) -> int:
     """funct3=000: addi."""
     return mask64(v1 + imm)
@@ -319,11 +314,6 @@ _OP_IMM_PY_OPS = {
     0b110: _op_imm_py_110,
     0b111: _op_imm_py_111,
 }
-
-
-#  RV64 32 位字运算的纯 Python 计算, 按 funct3 分组
-#
-#  各函数收到的 v1 与 v2 已截断为 32 位.
 
 
 def _op32_py_000(funct7: int, v1: int, v2: int) -> int:
@@ -416,9 +406,6 @@ def _op32_py(
     if op is None:
         raise ValueError(f"undefined encoding for op32 funct3={func3:#x}")
     return op(funct7, mask32(v1), mask32(v2))
-
-
-#  I 型 32 位字立即数运算的纯 Python 计算, 按 funct3 分组
 
 
 def _op_imm32_py_000(funct7: int, v1: int, imm: int, shamt: int) -> int:

@@ -676,6 +676,9 @@ fn load_mem_compressed(
 		return Some(data);
 	}
 
+	if let Some(data) = dev.read_backing(tr.pa, size) {
+		return Some(data);
+	}
 	if is_device_addr(tr.pa, dev) {
 		instr_group.exit_reason = exit_reason::MMIO;
 		instr_group.exit_instr = instr_word;
@@ -760,6 +763,19 @@ fn store_mem_compressed(
 	if let Some(_) =
 		try_handle_plic_concurrent(tr.pa, true, val, size, state, dev.plic)
 	{
+		return 0;
+	}
+
+	// APLIC 的 EOI 重投.
+	if try_handle_aplic_concurrent(
+		tr.pa,
+		val,
+		size,
+		dev.aplic_base,
+		dev.aplic_eoi,
+		dev.aplic_num,
+		clint.states,
+	) {
 		return 0;
 	}
 

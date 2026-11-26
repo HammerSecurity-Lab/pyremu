@@ -96,7 +96,7 @@ class TestTakeTrapResolution:
 
     def test_check_pending_uses_overridden_method(self, hart):
         """check_pending_interrupts 定义在 Hart, 正确调用覆写后的 _take_trap."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         hart.interrupt_ctrl = clint
         hart.mie = True
         hart.csrs["mie"].val = 1 << 3  # MSIP enable
@@ -261,7 +261,7 @@ class TestTrapDelegation:
 
     def test_check_pending_msip_delegated_to_s(self, hart):
         """CLINT MSIP + mideleg[3]=1 -> 中断进入 S 模式."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         hart.interrupt_ctrl = clint
         hart.mode = RiscvMode.U
         hart.mie = True
@@ -279,7 +279,7 @@ class TestTrapDelegation:
 
     def test_check_pending_not_delegated_stays_m(self, hart):
         """mideleg=0 -> MSIP 照旧进入 M 模式."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         hart.interrupt_ctrl = clint
         hart.mode = RiscvMode.U
         hart.mie = True
@@ -294,7 +294,7 @@ class TestTrapDelegation:
 
     def test_s_mode_sie_zero_blocks_delegated_interrupt(self, hart):
         """S 模式 + SIE=0: 已委派中断被阻塞; 非委派中断仍可抢占."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         hart.interrupt_ctrl = clint
         hart.mode = RiscvMode.S
         hart.sie = False  # S 级全局关中断
@@ -309,7 +309,7 @@ class TestTrapDelegation:
 
     def test_s_mode_sie_zero_allows_non_delegated(self, hart):
         """S 模式 + SIE=0: 非委派 M 级中断仍可抢占."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         hart.interrupt_ctrl = clint
         hart.mode = RiscvMode.S
         hart.sie = False
@@ -418,11 +418,11 @@ class TestMsipSurvivesTrapDelivery:
     @staticmethod
     def _make_hart_with_clint(
         hart_id: int = 0,
-        num_harts: int = 2,
+        harts_num: int = 2,
         mode=RiscvMode.M,
     ):
         """创建带 Bus + CLINT 的 Hart."""
-        clint = CLINT(num_harts=num_harts)
+        clint = CLINT(harts_num=harts_num)
         clint.base_addr = 0x0200_0000
         bus = Bus(ram_size=1024 * 1024, ram_base=0x8000_0000)
         bus.add_device(clint.base_addr, clint)
@@ -551,7 +551,7 @@ class TestTrapStateIsolation:
     def test_trap_delivery_isolated_python(self):
         """deliver_trap(H0) 不改变 H1 的任何寄存器."""
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 
@@ -578,7 +578,7 @@ class TestTrapStateIsolation:
     def test_trap_delivery_isolated_native(self):
         """Rust batch 中 H0 有中断时 H1 (WFI 等待) 状态不漂移."""
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=128 * 1024 * 1024,
         )

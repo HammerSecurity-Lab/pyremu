@@ -2,7 +2,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 #
-# 把带符号表的 ELF 汇集到一个目录, 供 rvdb 的 sym chdir / sym ls / sym load 使用。
+# 把带符号表的 ELF 汇集到一个目录, 供 rvdbg 的 sym chdir / sym ls / sym load 使用。
 
 set -euo pipefail
 

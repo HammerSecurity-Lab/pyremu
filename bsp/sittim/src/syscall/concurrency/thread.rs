@@ -94,6 +94,32 @@ pub enum TrapResume {
 	},
 }
 
+/// 浮点寄存器个数。
+pub const NUM_FPR: usize = 32;
+
+/// 线程的浮点现场。
+///
+/// 保存区与 fpu_hw.S 的 fp_save 与 fp_restore 对应: 32 个 FPR 在前, fcsr 在后,
+/// 合计 264 字节。fcsr 含 fflags 与 frm。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FpContext {
+	/// f0 至 f31。
+	pub fpr: [u64; NUM_FPR],
+	/// 浮点控制与状态寄存器。
+	pub fcsr: u64,
+}
+
+impl FpContext {
+	/// 全部取零的浮点现场。
+	pub const fn zero() -> Self {
+		Self {
+			fpr: [0; NUM_FPR],
+			fcsr: 0,
+		}
+	}
+}
+
 /// 线程控制块。线程表槽下标即内部线程标识 thread_id, 0 为启动主线程。
 #[derive(Clone, Copy)]
 pub struct ThreadCtl {
@@ -106,6 +132,8 @@ pub struct ThreadCtl {
 	pub sepc: u64,
 	/// 本线程切出时的 sstatus, 切入时写回 CSR sstatus 供 sret 使用。
 	pub sstatus: u64,
+	/// 本线程的浮点现场, 线程切换时保存与恢复。
+	pub fp_ctx: FpContext,
 	/// 本线程进入 S 模式时的恢复点。
 	pub trap_resume: TrapResume,
 	/// 阻塞等待地址 (state == Blocked 时有效)。
@@ -124,6 +152,7 @@ impl ThreadCtl {
 			kstack_top: 0,
 			sepc: 0,
 			sstatus: 0,
+			fp_ctx: FpContext::zero(),
 			trap_resume: TrapResume::None,
 			wait_addr: 0,
 			thread_meta_info_addr: 0,
@@ -172,7 +201,8 @@ impl ThreadTable {
 }
 
 /// 线程表: BSS 零初始化后再以 init_main_thread 写入线程 0。
-static THREADS: ThreadTable = ThreadTable(UnsafeCell::new([ThreadCtl::free(); NUM_THREADS]));
+static THREADS: ThreadTable =
+	ThreadTable(UnsafeCell::new([ThreadCtl::free(); NUM_THREADS]));
 
 /// 调度状态: 当前线程标识、已登记的待切换目标、主线程内核栈顶与本次系统调用的重启请求。
 ///
@@ -286,6 +316,7 @@ pub fn init_main_thread(user_sepc: u64, user_sstatus: u64) {
 			kstack_top: SCHED.boot_kstack_top(),
 			sepc: user_sepc,
 			sstatus: user_sstatus,
+			fp_ctx: FpContext::zero(),
 			trap_resume: TrapResume::None,
 			wait_addr: 0,
 			thread_meta_info_addr: 0,
@@ -303,7 +334,7 @@ pub fn current_thread_id() -> usize {
 }
 
 /// 返回当前线程的对外线程标识。
-pub fn current_external_thread_id() -> u64 {
+pub fn gettid_handler() -> u64 {
 	(SCHED.current() + 1) as u64
 }
 
@@ -362,7 +393,7 @@ fn store_user_u32(addr: u64, val: u32) {
 /// - CLONE_SETTLS 时 tp = tls;
 /// - 用户 sp = stack : musl 已把 func/arg 存到该栈顶, 子线程自 [sp] 取用,
 ///   故子线程用户 sp 必须是传入的 stack, 而非父线程 sp。
-pub fn clone_thread(
+pub fn clone_handler(
 	gprs: &TrapGprs,
 	flags: u64,
 	stack: u64,
@@ -410,11 +441,14 @@ pub fn clone_thread(
 	// 登记子线程控制块; 恢复现场取父线程此刻的 CSR。
 	// clear_child_thread_id 是线程退出时的清零并唤醒地址, 由 CHILD_CLEARTID 给出
 	let parent = SCHED.current();
+	let parent_fp = THREADS.get(parent).fp_ctx;
 	THREADS.with(child, |ctl| {
 		ctl.state = ThreadState::Runnable;
 		ctl.proc = THREADS.get(parent).proc;
 		ctl.sepc = csr::read_sepc().wrapping_add(4);
 		ctl.sstatus = csr::read_sstatus();
+		ctl.fp_ctx = parent_fp;
+		save_live_fp(ctl);
 		ctl.trap_resume = TrapResume::None;
 		ctl.wait_addr = 0;
 		ctl.thread_meta_info_addr = if (flags & CLONE_SETTLS) != 0 {
@@ -449,7 +483,7 @@ pub fn clone_thread(
 /// 线程组即进程: 组内还有其它线程时只释放本线程的槽位, 由调度器切到其它线程;
 /// 本线程是组内最后一个线程时整个进程退出, 该进程是启动
 /// 进程时终止整个飞地。
-pub fn exit_current_thread(code: u64) -> u64 {
+pub fn exit_handler(code: u64) -> u64 {
 	let cur = SCHED.current();
 	let slot = THREADS.get(cur).proc;
 	if live_thread_count(slot) <= 1 {
@@ -530,11 +564,14 @@ pub fn wake_process(slot: usize) {
 
 //  让出 / 抢占 / set_tid_address
 
-/// 主动让出 CPU。
-pub fn sched_yield_current() {
+/// 主动让出 CPU, 返回 0。
+///
+/// 若存在其它可运行线程, 由 trap.rs 完成切换。
+pub fn sched_yield_handler() -> u64 {
 	if let Some(next) = next_runnable(SCHED.current()) {
 		SCHED.set_pending_target(next);
 	}
+	0
 }
 
 /// STIP 时间片边界抢占。
@@ -549,7 +586,11 @@ pub fn maybe_preempt() {
 /// 供进程式 clone 调用。子线程现场为父帧拷贝后只把 a0
 /// 改写为 0 —— 子进程中 clone 返回 0; 用户 sp 由调用方传入, fork 语义下即父进程
 /// 此刻的用户 sp。
-pub fn spawn_process_thread(slot: usize, gprs: &TrapGprs, usp: u64) -> Option<usize> {
+pub fn spawn_process_thread(
+	slot: usize,
+	gprs: &TrapGprs,
+	usp: u64,
+) -> Option<usize> {
 	let child = next_free_slot()?;
 	// 首次占用的槽位新分配内核栈; 复用的槽位保留旧栈避免页池反复消耗。
 	if THREADS.get(child).kstack_top == 0 {
@@ -590,7 +631,7 @@ pub fn set_pending_target(thread_id: usize) {
 
 /// 切换到任一线程, 返回是否找到。
 ///
-/// 与 sched_yield_current 的区别在于返回值: 进程退出路径需据此判定本飞地是否
+/// 与 sched_yield_handler 的区别在于返回值: 进程退出路径需据此判定本飞地是否
 /// 还有可运行线程, 无则终止飞地。
 pub fn switch_away() -> bool {
 	match next_runnable(SCHED.current()) {
@@ -625,11 +666,11 @@ pub fn clear_restart() {
 ///
 /// musl 主线程在 libc 初始化期以此登记 __thread_list_lock 地址, 并把返回值
 /// 当作自身 tid, 故必须返回非零的线程标识。
-pub fn set_tid_address(addr: u64) -> u64 {
+pub fn set_tid_address_handler(addr: u64) -> u64 {
 	THREADS.with(SCHED.current(), |ctl| {
 		ctl.clear_child_thread_id = addr;
 	});
-	current_external_thread_id()
+	gettid_handler()
 }
 
 //  阻塞队列原语
@@ -745,7 +786,12 @@ pub fn wake_blocked(wait_addr: u64, nr: u64) -> u64 {
 /// 仍阻塞于 wait_addr 的等待者迁移到 target_addr。返回唤醒数。
 ///
 /// 供 cond 广播/移交把等待者从 cond 挂到互斥锁字上, 待锁释放时一并唤醒。
-pub fn requeue_blocked(wait_addr: u64, nr_wake: u64, nr_requeue: u64, target_addr: u64) -> u64 {
+pub fn requeue_blocked(
+	wait_addr: u64,
+	nr_wake: u64,
+	nr_requeue: u64,
+	target_addr: u64,
+) -> u64 {
 	let woken = wake_blocked(wait_addr, nr_wake);
 	let mut requeued: u64 = 0;
 	for s in 0..NUM_THREADS {
@@ -762,6 +808,48 @@ pub fn requeue_blocked(wait_addr: u64, nr_wake: u64, nr_requeue: u64, target_add
 	woken
 }
 
+#[cfg(all(feature = "fpu", target_arch = "riscv64"))]
+unsafe extern "C" {
+	fn fp_save(dst: *mut u64);
+	fn fp_restore(src: *const u64);
+}
+
+/// 保存当前线程的浮点现场。
+///
+/// 仅在 sstatus.FS 为 Dirty 时写入 ctl.fp_ctx: 该值表示本线程执行过浮点指令,
+/// 保存区与硬件可能不一致。其余取值表示没有需要保存的修改。
+#[allow(unused_variables)]
+fn save_live_fp(ctl: &mut ThreadCtl) {
+	#[cfg(all(feature = "fpu", target_arch = "riscv64"))]
+	{
+		if (ctl.sstatus & csr::SSTATUS_FS) == csr::SSTATUS_FS_DIRTY {
+			unsafe {
+				fp_save(ctl.fp_ctx.fpr.as_mut_ptr());
+			}
+		}
+	}
+}
+
+/// 恢复目标线程的浮点现场。
+///
+/// 目标线程的 sstatus.FS 为 Off 时跳过。执行浮点指令前先确认当前 sstatus.FS
+/// 不为 Off; 写入的现场随后由目标线程的 sstatus 覆盖。
+#[allow(unused_variables)]
+fn restore_saved_fp(ctl: &ThreadCtl) {
+	#[cfg(all(feature = "fpu", target_arch = "riscv64"))]
+	{
+		if (ctl.sstatus & csr::SSTATUS_FS) != 0 {
+			let live = csr::read_sstatus();
+			if (live & csr::SSTATUS_FS) == 0 {
+				csr::write_sstatus(live | csr::SSTATUS_FS_DIRTY);
+			}
+			unsafe {
+				fp_restore(ctl.fp_ctx.fpr.as_ptr());
+			}
+		}
+	}
+}
+
 /// 完成一次切换: 先记录当前线程的恢复现场, 再激活已登记的切换目标。
 ///
 /// resume_sepc 为当前线程下次恢复的用户 PC。返回目标线程帧基址; 无目标返回 0。
@@ -772,6 +860,7 @@ pub fn finalize_switch(resume_sepc: u64) -> u64 {
 		THREADS.with(cur, |ctl| {
 			ctl.sepc = resume_sepc;
 			ctl.sstatus = csr::read_sstatus();
+			save_live_fp(ctl);
 			if ctl.state == ThreadState::Running {
 				ctl.state = ThreadState::Runnable;
 			}
@@ -787,6 +876,7 @@ pub fn finalize_switch(resume_sepc: u64) -> u64 {
 			// 完成: 此后不再有对本地址空间的访问, 而目标帧位于共享的 S 模式
 			// 内核栈上, 切换后仍可达.
 			let target_ctl = THREADS.get(target);
+			restore_saved_fp(&target_ctl);
 			proc::activate(target_ctl.proc);
 			csr::write_sepc(target_ctl.sepc);
 			csr::write_sstatus(target_ctl.sstatus);
@@ -801,41 +891,6 @@ pub fn finalize_switch(resume_sepc: u64) -> u64 {
 //
 // 只做寄存器参数到本模块与 futex 模块原语的搬运; 返回值为要写入 a0 的值,
 // 负 errno 以无符号补码表示。
-
-/// clone : 创建共享地址空间线程, 或按进程式标志复制地址空间建立新进程。
-/// 参数: flags = a0, stack = a1, ptid = a2, tls = a3, ctid = a4。
-pub fn clone_handler(
-	gprs: &TrapGprs,
-	flags: u64,
-	stack: u64,
-	ptid: u64,
-	tls: u64,
-	ctid: u64,
-) -> u64 {
-	clone_thread(gprs, flags, stack, ptid, tls, ctid)
-}
-
-/// exit: 终止当前线程。本线程是组内最后一个线程时整个进程退出。
-pub fn exit_handler(code: u64) -> u64 {
-	exit_current_thread(code)
-}
-
-/// gettid: 返回当前线程的对外标识。
-pub fn gettid_handler() -> u64 {
-	current_external_thread_id()
-}
-
-/// sched_yield: 主动让出 CPU。若存在其它可运行线程, 由 trap.rs 完成切换。
-pub fn sched_yield_handler() -> u64 {
-	sched_yield_current();
-	0
-}
-
-/// set_tid_address: 登记线程退出时的清零并唤醒地址, 返回当前线程对外标识。
-pub fn set_tid_address_handler(addr: u64) -> u64 {
-	set_tid_address(addr)
-}
-
 /// futex: 参数  为 uaddr = a0, op = a1, val = a2,
 /// timeout = a3, uaddr2 = a4。REQUEUE 以 a3 作 nr_requeue。
 pub fn futex_handler(uaddr: u64, op: u64, val: u64, arg3: u64, uaddr2: u64) -> u64 {
@@ -913,5 +968,14 @@ pub mod tests {
 	/// 选取 *after* 之后的下一个可切换线程, 与 [block_current] 的循环体使用同一判定。
 	pub fn pick_switch_target(after: usize) -> Option<usize> {
 		super::pick_switch_target(after)
+	}
+
+	/// 浮点保存区与 fpu_hw.S 使用的偏移一致。
+	#[test]
+	fn test_fp_context_layout_matches_save_area() {
+		assert_eq!(core::mem::size_of::<FpContext>(), 264);
+		assert_eq!(core::mem::align_of::<FpContext>(), 8);
+		assert_eq!(core::mem::offset_of!(FpContext, fpr), 0);
+		assert_eq!(core::mem::offset_of!(FpContext, fcsr), 256);
 	}
 }

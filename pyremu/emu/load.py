@@ -118,10 +118,6 @@ class LoadOps:
         for hart in self.harts:
             hart.write_gpr(11, addr)
 
-    # ----------------------------------------------------------
-    #  映像数据装载
-    # ----------------------------------------------------------
-
     def load_initrd(
         self,
         path: str,

@@ -43,10 +43,10 @@ class DeviceMapOps(SharedAttrs):
             )
         config = getattr(self._emu, "config", None)
         periph = getattr(config, "periph", None)
-        for path, _compat, base, size in getattr(
-            periph, "unsupported_devices", ()
-        ):
-            rows.append((path, "未支持", base, size, "-"))
+        rows.extend(
+            (item.path, "未支持", item.base, item.size, "-")
+            for item in getattr(periph, "unsupported_devices", ())
+        )
         rows.sort(key=lambda row: row[2])
 
         tbl = Table(title="物理地址区间", border_style="blue")

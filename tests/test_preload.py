@@ -33,7 +33,7 @@ class TestInject:
 
     def test_every_hart_is_untouched_by_injection(self):
         """注入只写内存, 不改变 hart 的程序计数器."""
-        emu = make_test_emu(num_harts=2, ram_size=RAM_SIZE, uart_base=0)
+        emu = make_test_emu(harts_num=2, ram_size=RAM_SIZE, uart_base=0)
         for hart in emu.harts:
             hart.pc = RAM_BASE
         Preloader(emu).inject(PAYLOAD)

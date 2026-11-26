@@ -84,7 +84,7 @@ git config core.hooksPath tools/git-hooks
 ```
 pyremu/                       模拟器包
   emulator.py                 Emulator 的构造流程与公开接口
-  debugger.py                 rvdb 交互式调试器入口
+  debugger.py                 rvdbg 交互式调试器入口
   platform.py                 PlatformConfig 平台配置, 支持 JSON、TOML 与 YAML 反序列化
   configs_aux.py              配置读取, 环境变量优先, 回退到 configs_gen
   configs_gen.py              由 mk/ 下配置自动生成的定义
@@ -200,7 +200,7 @@ build/                        构建产物
 ```
 
 
-## 交互式调试器 (rvdb)
+## 交互式调试器 (rvdbg)
 
 ![界面](../assets/img/booting-ui.png)
 

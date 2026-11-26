@@ -66,10 +66,14 @@ pub struct ImsicFile {
 	pub eithreshold: u8,
 	pub select: u32,
 	pub present: u8,
-	/// 供 ``imsic_topei_peek`` 在没有外部中断时直接返回.
-	/// 本 hart 在 eip 变更后、跨 hart 调用的 ``imsic_eip_set`` 会重新计算这一用于暂存外部中断位的原子状态;
-	/// 该类型与 u8 布局相同, 占 1 字节, 对齐为 1, FFI 布局不变.
+	/// 任一 eip 字为非 0 的缓存, 供调试与兼容路径使用.
+	/// 线路电平由 ``pending_words`` 决定, 该字段不参与中断投递判定.
 	pub eip_ext_any: AtomicU8,
+	/// 按字记录 ``eip & eie`` 中是否存在中断号不小于 6 的位.
+	/// 第 i 位对应 eip 与 eie 的第 i 个字.
+	pub pending_words: AtomicU64,
+	/// Python 侧写入 eip 字后置位对应的位, 由引擎消费并按自己的 eie 重算摘要.
+	pub eip_dirty_words: AtomicU64,
 }
 
 // AtomicU32 不实现 Clone 与 Copy. 克隆只发生在快照与初始化时,
@@ -86,6 +90,10 @@ impl Clone for ImsicFile {
 		out.select = self.select;
 		out.present = self.present;
 		out.eip_ext_any = AtomicU8::new(self.eip_ext_any.load(Ordering::Relaxed));
+		out.pending_words =
+			AtomicU64::new(self.pending_words.load(Ordering::Relaxed));
+		out.eip_dirty_words =
+			AtomicU64::new(self.eip_dirty_words.load(Ordering::Relaxed));
 		out
 	}
 }
@@ -99,6 +107,8 @@ impl ImsicFile {
 			select: 0,
 			present: 1,
 			eip_ext_any: AtomicU8::new(0),
+			pending_words: AtomicU64::new(0),
+			eip_dirty_words: AtomicU64::new(0),
 		}
 	}
 }
@@ -167,7 +177,7 @@ impl IsaExts {
 
 #[repr(C)]
 pub struct HartState {
-	// ---- GPRs ----
+	// ---- 通用寄存器 ----
 	pub gprs: [u64; 32],
 
 	// ---- 关键 CSR ----
@@ -186,7 +196,7 @@ pub struct HartState {
 	pub medeleg: u64,
 	pub mideleg: u64,
 
-	// ---- PC ----
+	// ---- 程序计数器 ----
 	pub pc: u64,
 
 	// ---- 预留 LR/SC ----
@@ -218,7 +228,7 @@ pub struct HartState {
 	pub mcounteren: u64,
 	pub scounteren: u64,
 
-	// Sstc stimecmp ----
+	// ---- Sstc 的 stimecmp ----
 	pub stimecmp: u64,
 
 	// 中断缓存
@@ -244,25 +254,14 @@ pub struct HartState {
 	pub stip_deadline: u64,
 	pub mtip_deadline: u64,
 
-	// ---- 加速执行引擎的 TLB 计数 ----
-	//
-	// 在 translate_va 的翻译点上保持累加;
-	// Python 侧只读取不回写, 故其取值覆盖该引擎此前记录的全部翻译活动.
-	// 权限检查未通过而返回故障的命中计入命中数: 该情形下 TLB 已给出翻译,
-	// 与未命中不同.
 	pub itlb_hits: u64,
 	pub itlb_misses: u64,
 	pub dtlb_hits: u64,
 	pub dtlb_misses: u64,
 
-	// ---- 本 hart 的扩展开关 ----
-	//
-	// 由 Python 在状态数组分配时写入一次, 引擎只读. 该字段描述平台的静态属性,
 	// 逐轮编组不重复写入, 引擎也不回写.
 	pub isa_exts: IsaExts,
 
-	// ---- 软件写入的 mip.SEIP ----
-	//
 	// 位 9 的读出值是本字段与外部中断线的或. ``mip`` 的位 9 保存外部中断线的
 	// 取值, 由 IMSIC、PLIC 与 ext_irq 的同步路径更新; 写入 mip 不改变该线.
 	// 追加在末尾, 不移动上面各字段的偏移.
@@ -292,9 +291,6 @@ pub mod exit_reason {
 	pub const NOT_MAINRAM: u8 = 6;
 	pub const BREAKPOINT: u8 = 7;
 	pub const TIMEOUT: u8 = 8;
-	/// TermIO 接收通知: 为能让 Python 读取标准输入的字节而主动退出。
-	/// 非调试器可见的停止事件.
-	pub const RX_WAIT: u8 = 9;
 }
 
 #[allow(dead_code)]
@@ -327,7 +323,7 @@ mod tests {
 	}
 
 	/// ImsicFile 的字段偏移必须与 Python 侧 ``ImsicFileC`` 的 ctypes 定义
-	/// 逐一对应, 否则 marshal 时 Python 会写到错误的偏移而引发执行期间的异常.
+	/// 逐一对应, 否则 marshall 时 Python 会写到错误的偏移而引发执行期间的异常.
 	#[test]
 	fn imsic_file_offsets_match_python_layout() {
 		// eip 与 eie 各 64 个 u32, 各占 256 字节.
@@ -336,7 +332,9 @@ mod tests {
 		assert_eq!(offset_of!(ImsicFile, select), 516);
 		assert_eq!(offset_of!(ImsicFile, present), 520);
 		assert_eq!(offset_of!(ImsicFile, eip_ext_any), 521);
-		assert_eq!(size_of::<ImsicFile>(), 524);
+		assert_eq!(offset_of!(ImsicFile, pending_words), 528);
+		assert_eq!(offset_of!(ImsicFile, eip_dirty_words), 536);
+		assert_eq!(size_of::<ImsicFile>(), 544);
 	}
 
 	/// 扩展的字段偏移必须与 Python 侧 ``IsaExtsC`` 逐一对应; 两侧的
@@ -440,9 +438,10 @@ mod tests {
 			},
 			software_seip: 0,
 		};
-		// AIA 使能时标记 IMSIC 状态可用, 使 sync_imsic() 与 imsic_topei_peek()
-		// 能读到 eip 与 eie 状态.
 		if crate::CFG_AIA {
+			// AIA 使能时标记 IMSIC 状态可用,
+			// 使 sync_imsic() 与 imsic_topei_peek()
+			// 能读到 eip 与 eie 状态.
 			hs.imsic_m.present = 1;
 			hs.imsic_s.present = 1;
 		}

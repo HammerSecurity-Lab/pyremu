@@ -24,6 +24,11 @@ firm = []
 # 通过 make DIAGNOSTIC=1 或 cargo --features diagnostic 开启.
 diagnostic = []
 
+## 特性3: 浮点现场
+# 打开时汇编 fpu_hw.S, 线程切换保存与恢复 32 个浮点寄存器与 fcsr.
+# 由 Makefile 按 config.mk 的 FPU_ENABLE 加入, 宿主用例不启用.
+fpu = []
+
 
 [[bin]]
 name = "sittim"

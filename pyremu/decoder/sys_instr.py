@@ -61,23 +61,18 @@ class SysInstrOps:
             h.dtlb.flush(vpn)
 
     def _sys_ecall(self, instr: int) -> None:
-        """ECALL."""
         self.trap_ecall()
 
     def _sys_ebreak(self, instr: int) -> None:
-        """EBREAK."""
         self.trap_ebreak()
 
     def _sys_mret(self, instr: int) -> None:
-        """MRET."""
         self.trap_mret()
 
     def _sys_sret(self, instr: int) -> None:
-        """SRET."""
         self.trap_sret()
 
     def _sys_wfi(self, instr: int) -> None:
-        """WFI."""
         self.handle_wfi(instr)
 
     def _sys_sfence_vma(self, instr: int) -> None:
@@ -105,8 +100,6 @@ class SysInstrOps:
             l2 = getattr(self._bus, "_l2", None)
             if l2 is not None:
                 l2.flush_by_mdid(mdid_val)
-
-
 
     def _sys_privileged(self, f, instr: int) -> None:
         """执行 funct3=0 的特权指令, 由 funct12 决定具体操作."""
@@ -154,5 +147,3 @@ class SysInstrOps:
                 raise ValueError(f"invalid funct3={f.func3:#x} for sys")
             self._sys_csr(f, spec)
         return 0 if self.pc != saved_pc else 4
-
-

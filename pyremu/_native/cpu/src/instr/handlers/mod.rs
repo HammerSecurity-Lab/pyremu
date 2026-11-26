@@ -15,9 +15,10 @@ pub(crate) use crate::interrupt::clint::{clint_write_msip, try_handle_clint};
 use crate::mem::access;
 pub use crate::mem::pmp::{pmp_ok, PmpCtx};
 pub(crate) use crate::mem::translate::{
-	lr_check, lr_clear_all, lr_set, ram_read, ram_write, rwx_read, rwx_write,
-	translate_va, TranslateFault, TranslateResult, WalkCtx,
+	lr_check, lr_clear_all, lr_set, ram_read, ram_store_conditional, ram_write,
+	rwx_read, rwx_write, translate_va, TranslateFault, TranslateResult, WalkCtx,
 };
+use crate::peripheral::aplic::try_handle_aplic_concurrent;
 use crate::peripheral::plic::try_handle_plic_concurrent;
 pub use crate::peripheral::{is_device_addr, virtio::try_handle_virtio, DevCtx};
 use crate::state::{
@@ -106,7 +107,7 @@ fn try_handle_imsic_serial(pa: u64, val: u64, clint: &ClintCtx) -> bool {
 	if !crate::state::CFG_AIA {
 		return false;
 	}
-	let addr = match crate::interrupt::decode_imsic_addr(pa, clint.num_harts as u64)
+	let addr = match crate::interrupt::decode_imsic_addr(pa, clint.harts_num as u64)
 	{
 		Some(a) => a,
 		None => {
@@ -133,7 +134,7 @@ fn try_handle_imsic_serial(pa: u64, val: u64, clint: &ClintCtx) -> bool {
 			let handled = crate::interrupt::imsic::imsic_handle_seteipnum(
 				clint.hart_states.get(),
 				clint.hart_threads.get(),
-				clint.num_harts,
+				clint.harts_num,
 				addr.hart,
 				file_tag,
 				eip_num,

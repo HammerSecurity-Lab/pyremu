@@ -26,8 +26,8 @@ use crate::mem::translate::{
 	rwx_read, rwx_write, tlb_flush_all, translate_va, TranslateFault, WalkCtx,
 };
 use crate::peripheral::{
-	is_device_addr, plic::try_handle_plic_concurrent,
-	uart::try_handle_uart_concurrent,
+	aplic::try_handle_aplic_concurrent, is_device_addr,
+	plic::try_handle_plic_concurrent, uart::try_handle_uart_concurrent,
 };
 use crate::shared::{ConcurrentClintCtx, ModuleState, StopInfo};
 use crate::state::{
@@ -298,7 +298,7 @@ pub(crate) fn handle_load_concurrent(
 	// 读取 IMSIC : 避免内核初始化读取 IMSIC 时按 MMIO 退出.
 	// 可读的 IMSIC MMIO 寄存器一律返回 0; seteipnum 与 clreipnum 只写,
 	// 配置寄存器与 topei 寄存器经 CSR 访问.
-	if let Some(data) = try_handle_imsic_read_concurrent(tr.pa, clint.num_harts) {
+	if let Some(data) = try_handle_imsic_read_concurrent(tr.pa, clint.harts_num) {
 		write_gpr(state, f.rd, data);
 		return 4;
 	}
@@ -324,6 +324,24 @@ pub(crate) fn handle_load_concurrent(
 	}
 
 	// 退出本轮, 由 Python 侧处理 MMIO 访问
+	// 引导 ROM 的 DT 解析是逐字节的读访问. 在本轮内直接返回字节, 避免每次
+	// 读取都退出到 Python.
+	if dev.find(tr.pa).is_some() {
+		if let Some(data) = dev.read_backing(tr.pa, size) {
+			let result_val = if signed {
+				match size {
+					1 => sext(data, 8),
+					2 => sext(data, 16),
+					4 => sext(data, 32),
+					_ => data,
+				}
+			} else {
+				data
+			};
+			write_gpr(state, f.rd, result_val);
+			return 4;
+		}
+	}
 	if is_device_addr(tr.pa, dev) {
 		module.request_stop(StopInfo {
 			reason: exit_reason::MMIO,
@@ -453,7 +471,15 @@ pub(crate) fn handle_store_concurrent(
 	if try_handle_imsic_concurrent(tr.pa, val, state, clint)
 		|| try_handle_plic_concurrent(tr.pa, true, val, size, state, dev.plic)
 			.is_some()
-	{
+		|| try_handle_aplic_concurrent(
+			tr.pa,
+			val,
+			size,
+			dev.aplic_base,
+			dev.aplic_eoi,
+			dev.aplic_num,
+			clint.hart_states.get(),
+		) {
 		return 4;
 	}
 
@@ -781,8 +807,11 @@ pub(crate) fn exec_compressed_concurrent(
 		mtime: clint.mtime as *mut u64,
 		mtimecmp: clint.mtimecmp as *mut u64,
 		msip: clint.msip as *mut u8,
-		states: std::ptr::null_mut(),
-		num_harts: clint.num_harts,
+		// 压缩存储写入 CLINT MSIP 时按并发路径的语义投递: 更新目标 hart 的
+		// ``mip.MSIP``, 经 ``msip_pending`` 通道通知并以 eventfd 唤醒目标.
+		// 缺少投递时, 目标 hart 在 WFI 中等待而发送方自旋等待确认, 形成死锁.
+		states: clint.hart_states.get() as *mut HartState,
+		harts_num: clint.harts_num,
 		timebase_hz: clint.timebase_hz,
 		yield_for_ipi: Cell::new(false),
 		ipi_sender_hart: Cell::new(0),

@@ -92,8 +92,6 @@ class TestCacheLineBase:
     def test_default_values(self):
         line = CacheLineBase()
         assert line.tag == 0
-        assert line.valid is False
-        assert line.dirty is False
         assert line.last_access == 0
 
     def test_tlb_line_extends_base(self):

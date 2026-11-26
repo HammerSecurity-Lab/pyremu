@@ -1,26 +1,114 @@
 //! 加速执行引擎的时钟推进与定时器唤醒.
-
 use std::sync::atomic::Ordering;
 
 use crate::shared::{ConcurrentClintCtx, ModuleState};
 use crate::state::HartState;
 
-/// 软件看门狗轮询周期, 单位为微秒, 兼作看门狗自身阻塞的周期.
-///
-/// 处于 WFI 等待的 hart 按此周期自行醒来重新检查停止标志.
-pub(crate) const WATCHDOG_POLL_US: u64 = 5_000;
-
 /// 纳秒与秒的换算常数, 用于把 Duration 换算为时钟计数.
-const NS_PER_SEC: u64 = 1_000_000_000;
+pub(crate) const NS_PER_SEC: u64 = 1_000_000_000;
 /// 指令计数推进的换算比率, 即每条指令对应的受调试程序时间, 单位为纳秒.
 ///
-/// 取值为 20, 即每条指令 20 纳秒.
+/// 取值为 20, 即每条指令 20 纳秒. 只在确定性时钟模式下使用.
 pub const NS_PER_INSTR: u64 = 20;
 
-/// 按指令计数推进 mtime, 时钟源只取指令条数, 不含实时分量.
+/// 按宿主已流逝时间推进 mtime, 返回推进后的 mtime.
+#[allow(dead_code)]
+pub(crate) fn advance_clock_src(
+	module: &ModuleState,
+	clint: &ConcurrentClintCtx,
+) -> u64 {
+	let elapsed_ns = module.st_time_val.elapsed().as_nanos() as u64;
+	let ticks = elapsed_ns.saturating_mul(clint.timebase_hz) / NS_PER_SEC;
+	let target = module.time_base_val.saturating_add(ticks);
+	unsafe { &*clint.mtime }.fetch_max(target, Ordering::Relaxed);
+	unsafe { &*clint.mtime }.load(Ordering::Acquire)
+}
+
+/// 为已到期的 mtimecmp 与 stimecmp 置位 MTIP/STIP 并唤醒对应 hart.
+///
+/// 返回距离下一个截止时刻的宿主等待时长; 没有截止时返回 None.
+#[allow(dead_code)]
+pub(crate) fn deliver_due_timers(
+	clint: &ConcurrentClintCtx,
+) -> Option<std::time::Duration> {
+	let states = clint.hart_states.get();
+	if states.is_null() || clint.timebase_hz == 0 {
+		return None;
+	}
+	let now = unsafe { &*clint.mtime }.load(Ordering::Acquire);
+	let mut next: Option<u64> = None;
+	for hid in 0..clint.harts_num as usize {
+		let cmp = unsafe { &*clint.mtimecmp.add(hid) }.load(Ordering::Acquire);
+		if cmp != 0 && cmp != u64::MAX {
+			if cmp <= now {
+				unsafe { &*clint.mtime }.fetch_max(cmp, Ordering::Relaxed);
+				let st = unsafe { &*states.add(hid) };
+				st.mip.fetch_or(1 << 7, Ordering::AcqRel);
+				crate::shared::kick_hart(hid);
+			} else if next.is_none_or(|v| cmp < v) {
+				next = Some(cmp);
+			}
+		}
+		let st = unsafe { &*states.add(hid) };
+		let scmp = st.stimecmp;
+		if scmp != 0 && scmp != u64::MAX {
+			if scmp <= now {
+				unsafe { &*clint.mtime }.fetch_max(scmp, Ordering::Relaxed);
+				st.mip.fetch_or(1 << 5, Ordering::AcqRel);
+				crate::shared::kick_hart(hid);
+			} else if next.is_none_or(|v| scmp < v) {
+				next = Some(scmp);
+			}
+		}
+	}
+	next.map(|ticks| {
+		std::time::Duration::from_nanos(
+			(ticks - now).saturating_mul(NS_PER_SEC) / clint.timebase_hz,
+		)
+	})
+}
+
+/// mtime 从 ``before`` 越过任一 hart 的定时器截止时刻时, 唤醒全部 WFI 中的
+/// hart 与看门狗线程, 使其重新同步定时器中断, 不再按固定周期轮询.
+#[inline]
+fn kick_if_deadline_crossed(clint: &ConcurrentClintCtx, before: u64) {
+	let after = unsafe { &*clint.mtime }.load(Ordering::Relaxed);
+	if after <= before {
+		return;
+	}
+	let mut crossed = false;
+	for hid in 0..clint.harts_num as usize {
+		let cmp = unsafe { &*clint.mtimecmp.add(hid) }.load(Ordering::Acquire);
+		if cmp != 0 && cmp != u64::MAX && cmp > before && cmp <= after {
+			crossed = true;
+			break;
+		}
+	}
+	if crossed {
+		crate::shared::kick_all();
+		return;
+	}
+	let states = clint.hart_states.get();
+	if !states.is_null() {
+		for hid in 0..clint.harts_num as usize {
+			let st = unsafe { &*states.add(hid) };
+			let cmp = st.stimecmp;
+			if cmp > before && cmp <= after {
+				crossed = true;
+				break;
+			}
+		}
+	}
+	if crossed {
+		crate::shared::kick_all();
+	}
+}
+
+/// 按指令计数推进 mtime, 时钟源只取指令条数.
 ///
 /// - 单一时钟源
 /// - 单调递增
+#[allow(dead_code)]
 pub(crate) fn advance_clock_source(
 	module: &ModuleState,
 	clint: &ConcurrentClintCtx,
@@ -29,21 +117,57 @@ pub(crate) fn advance_clock_source(
 	if clint.timebase_hz == 0 {
 		return;
 	}
+	let before = unsafe { &*clint.mtime }.load(Ordering::Relaxed);
 	let hid = state.mhartid as usize;
 	if hid >= module.instr_ref_num.len() {
 		return;
 	}
 	let instr_delta = state.total_instrs.wrapping_sub(module.instr_ref_num[hid]);
-	// instr_delta * timebase_hz * NS_PER_INSTR 的峰值约为 4M * 10MHz = 4e13,
-	// 远小于 u64 上限, 无需使用 u128.
-	let ticks = instr_delta
+	if clint.mtime_frac.is_null() {
+		// 按本轮起点重算目标值.
+		let ticks = instr_delta
+			.saturating_mul(clint.timebase_hz)
+			.saturating_mul(NS_PER_INSTR)
+			/ NS_PER_SEC;
+		let target = module.time_base_val.wrapping_add(ticks);
+		if unsafe { &*clint.mtime }.load(Ordering::Relaxed) < target {
+			unsafe { &*clint.mtime }.fetch_max(target, Ordering::Relaxed);
+		}
+		kick_if_deadline_crossed(clint, before);
+		return;
+	}
+	// 只有本轮最大的指令增量才计入 mtime; 同一轮内落后的 hart 不重复计数.
+	let prev = module
+		.max_progress
+		.fetch_max(instr_delta, Ordering::Relaxed);
+	if instr_delta <= prev {
+		return;
+	}
+	let sub = (instr_delta - prev)
 		.saturating_mul(clint.timebase_hz)
-		.saturating_mul(NS_PER_INSTR)
-		/ NS_PER_SEC;
-	let target = module.time_base_val.wrapping_add(ticks);
-	// mtime 只增不减, 目标值不超过当前值时该操作不改变任何值.
-	if unsafe { &*clint.mtime }.load(Ordering::Relaxed) < target {
-		unsafe { &*clint.mtime }.fetch_max(target, Ordering::Relaxed);
+		.saturating_mul(NS_PER_INSTR);
+	// 余数由调用方跨轮持有; 以 CAS 累加, 多个 hart 同时推进时只有一次换算生效.
+	let frac = unsafe { &*clint.mtime_frac };
+	let mut current = frac.load(Ordering::Relaxed);
+	loop {
+		let total = current.saturating_add(sub);
+		let ticks = total / NS_PER_SEC;
+		let rest = total % NS_PER_SEC;
+		match frac.compare_exchange_weak(
+			current,
+			rest,
+			Ordering::AcqRel,
+			Ordering::Relaxed,
+		) {
+			Ok(_) => {
+				if ticks != 0 {
+					unsafe { &*clint.mtime }.fetch_add(ticks, Ordering::Relaxed);
+				}
+				kick_if_deadline_crossed(clint, before);
+				return;
+			}
+			Err(actual) => current = actual,
+		}
 	}
 }
 
@@ -68,4 +192,64 @@ pub(crate) fn timer_deadline_own(
 		.checked_div(ticks_per_instr_scale)
 		.unwrap_or(u64::MAX);
 	own_total_instrs.wrapping_add(offset)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::sync::atomic::{AtomicU64, AtomicU8};
+
+	fn ctx<'a>(
+		mtime: &'a AtomicU64,
+		mtimecmp: &'a [AtomicU64],
+		msip: &'a [AtomicU8],
+		states: &'a [HartState],
+	) -> ConcurrentClintCtx {
+		ConcurrentClintCtx {
+			base: 0,
+			mtime: mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
+			mtimecmp: mtimecmp.as_ptr(),
+			msip: msip.as_ptr(),
+			timebase_hz: 100_000,
+			harts_num: states.len() as u32,
+			msip_pending: std::cell::Cell::new(std::ptr::null()),
+			hart_threads: std::cell::Cell::new(std::ptr::null()),
+			hart_states: std::cell::Cell::new(states.as_ptr()),
+		}
+	}
+
+	/// mtimecmp 取 u64::MAX 时不得被当成十小时后的截止.
+	#[test]
+	fn unarmed_mtimecmp_is_not_a_deadline() {
+		let mtime = AtomicU64::new(100);
+		let mtimecmp = [AtomicU64::new(u64::MAX)];
+		let msip = [AtomicU8::new(0)];
+		let mut states: [HartState; 1] = unsafe { std::mem::zeroed() };
+		states[0].stimecmp = 100;
+		let clint = ctx(&mtime, &mtimecmp, &msip, &states);
+
+		let next = deliver_due_timers(&clint);
+		assert!(next.is_none(), "u64::MAX 不得产生等待时长");
+		assert_ne!(
+			states[0].mip.load(Ordering::Acquire) & (1 << 5),
+			0,
+			"到期的 stimecmp 必须置位 STIP"
+		);
+	}
+
+	/// 有效截止返回剩余时间, 且不改变尚未到期的 mip 位.
+	#[test]
+	fn armed_deadline_returns_remaining_time() {
+		let mtime = AtomicU64::new(100);
+		let mtimecmp = [AtomicU64::new(110)];
+		let msip = [AtomicU8::new(0)];
+		let mut states: [HartState; 1] = unsafe { std::mem::zeroed() };
+		states[0].stimecmp = 0;
+		let clint = ctx(&mtime, &mtimecmp, &msip, &states);
+
+		let next = deliver_due_timers(&clint).expect("应有下一个截止");
+		assert_eq!(next.as_nanos(), 100_000);
+		assert_eq!(states[0].mip.load(Ordering::Acquire) & (1 << 7), 0);
+	}
 }

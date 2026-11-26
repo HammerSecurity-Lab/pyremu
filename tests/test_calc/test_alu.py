@@ -25,7 +25,7 @@ class TestMDivideByZero:
     @pytest.fixture
     def emu(self) -> Emulator:
         return Emulator(
-            num_harts=1, ram_base=0, ram_size=0x2000, prog_cnt=0x1000
+            harts_num=1, ram_base=0, ram_size=0x2000, prog_cnt=0x1000
         )
 
     def _exec_rtype(self, emu, funct: int, rd: int, src_regs: int):

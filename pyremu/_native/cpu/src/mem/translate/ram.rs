@@ -26,7 +26,7 @@ pub(crate) fn lr_clear_all(ctx: &WalkCtx) {
 	if ctx.lr_reserved.is_null() {
 		return;
 	}
-	for i in 0..ctx.num_harts as usize {
+	for i in 0..ctx.harts_num as usize {
 		unsafe { &*ctx.lr_reserved.add(i) }.store(0, Ordering::Release);
 	}
 }
@@ -83,6 +83,54 @@ pub(crate) fn ram_read(ctx: &WalkCtx, pa: u64, size: u8) -> u64 {
 		}
 		_ => 0,
 	}
+}
+
+/// 在 RAM 的物理地址 `pa` 处执行原子比较交换: 内存中的值等于 `expected` 时写入
+/// `val`, 返回真; 否则不改动内存, 返回假.
+///
+/// SC 以 LR 读出的值作为 `expected`. 另一个 hart 在 LR 与 SC 之间写入不同的值时
+/// 比较失败; 只比较预留地址无法发现这种写入, 会使两个 hart 的 SC 同时成功.
+pub(crate) fn ram_store_conditional(
+	ctx: &WalkCtx,
+	pa: u64,
+	expected: u64,
+	val: u64,
+	size: u8,
+) -> bool {
+	let off = access::ram_offset(
+		pa,
+		size as u32,
+		ctx.ram_base,
+		ctx.ram_size,
+		ctx.shadow_base,
+		ctx.shadow_size,
+	);
+	if off.is_none() {
+		return false;
+	}
+	let ptr = unsafe { ctx.ram.add(off.unwrap() as usize) };
+	let is_ok = match size {
+		4 => {
+			let a = unsafe { &*(ptr as *const AtomicU32) };
+			a.compare_exchange(
+				expected as u32,
+				val as u32,
+				Ordering::AcqRel,
+				Ordering::Acquire,
+			)
+			.is_ok()
+		}
+		8 => {
+			let a = unsafe { &*(ptr as *const AtomicU64) };
+			a.compare_exchange(expected, val, Ordering::AcqRel, Ordering::Acquire)
+				.is_ok()
+		}
+		_ => return false,
+	};
+	if is_ok {
+		lr_clear_all(ctx);
+	}
+	is_ok
 }
 
 /// 把 `val` 的 `size` 个字节写入 RAM 的物理地址 `pa`, 按小端序组织.

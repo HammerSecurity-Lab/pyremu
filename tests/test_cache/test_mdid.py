@@ -222,7 +222,7 @@ class TestMfenceDid:
 
     def test_broadcasts_to_all_harts(self):
         """hart 0 执行 mfence.did, 全部 hart 的 TLB 均被刷新."""
-        emu = make_test_emu(num_harts=4, ram_size=8 * 1024 * 1024)
+        emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
         for h in emu.harts:
             h.dtlb.insert(vpn=0x42, ppn=0x42, perm=7, mdid=1)
 
@@ -237,7 +237,7 @@ class TestMfenceDid:
 
     def test_broadcast_only_flushes_matching_harts(self):
         """不同 hart 的 TLB 带有不同 mdid, 仅匹配的被刷."""
-        emu = make_test_emu(num_harts=2, ram_size=8 * 1024 * 1024)
+        emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
         h0, h1 = emu.harts
 
         # hart 0: mdid=1, hart 1: mdid=2
@@ -949,7 +949,7 @@ class TestPmpsplitMdidIntegration:
 
     def test_emulator_multi_hart_different_mdid(self):
         """多 hart 各自运行不同飞地, mdid + pmpsplit 独立配置."""
-        emu = make_test_emu(num_harts=4, ram_size=8 * 1024 * 1024)
+        emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
         hart_configs = [
             (0, 1, 8),  # hart 0: mdid=1, pmpsplit=8
             (1, 2, 8),  # hart 1: mdid=2, pmpsplit=8

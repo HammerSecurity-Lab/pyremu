@@ -1,14 +1,12 @@
 [package]
 name = "pyremu-native"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 
 [lib]
 crate-type = ["cdylib"]
 name = "decode"
 
-[features]
-default = []
 
 [dependencies]
 libc = "0.2"

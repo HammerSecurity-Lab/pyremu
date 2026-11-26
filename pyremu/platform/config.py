@@ -29,7 +29,7 @@ class PlatformConfig:
     """模拟平台完整配置.
 
     字段:
-        num_harts: hart 数量.
+        harts_num: hart 数量.
         ram_size: 物理 RAM 大小 (字节).
         ram_base: 物理 RAM 起始地址.
         rom_base: 引导只读存储器起始地址; 取 0 表示不注册该设备.
@@ -41,7 +41,7 @@ class PlatformConfig:
         periph: 外设基址配置.
     """
 
-    num_harts: int = configs_gen.NUM_HARTS
+    harts_num: int = configs_gen.NUM_HARTS
     ram_size: int = configs_gen.RAM_SIZE
     ram_base: int = configs_gen.RAM_BASE
     rom_base: int = configs_gen.ROM_BASE
@@ -107,7 +107,7 @@ class PlatformConfig:
         check_limits(
             ram_size=self.ram_size,
             pmp_entries=self.pmp_entries,
-            num_harts=self.num_harts,
+            harts_num=self.harts_num,
         )
 
     def _dev_ranges(self) -> list[DevRange]:
@@ -172,7 +172,7 @@ class PlatformConfig:
         其余取值树中没有声明时取 mk/ 生成的默认值.
         """
         return cls(
-            num_harts=max(1, chip.num_harts),
+            harts_num=max(1, chip.harts_num),
             ram_base=chip.ram.base,
             ram_size=chip.ram.size,
             rom_base=chip.rom.base,
@@ -243,10 +243,12 @@ class PlatformConfig:
         """SiFive Freedom U54 风格布局.
 
         DRAM @ 0x8000_0000, CLINT @ 0x0200_0000,
-        外设在 0x1000_0000 区域.
+        外设在 0x1000_0000 区域. 不声明保留内存区间: mk/ 生成的固件区与
+        飞地池属于本项目平台.
         """
         return cls(
-            num_harts=4,
+            harts_num=4,
+            reserved_memory_ranges=[],
             periph=PeripheralConfig(
                 uart_base=0x1000_0000,
                 spi_base=0x1001_0000,
@@ -264,12 +266,12 @@ class PlatformConfig:
     def minimal(cls) -> PlatformConfig:
         """最小化单核平台 — 仅 CLINT + UART.
 
-        RAM 自 0x0000_0000 起始并覆盖 0x0200_0000 处的 CLINT,
+        主存与复位入口取 configs_gen 的默认值, CLINT 位于 0x0200_0000.
+        不声明保留内存区间: mk/ 生成的固件区与飞地池属于本项目平台.
         """
         return cls(
-            num_harts=1,
-            ram_base=0x0000_0000,
-            prog_cnt=0x0000_0000,
+            harts_num=1,
+            reserved_memory_ranges=[],
             periph=PeripheralConfig(
                 uart_base=0x1000_0000,
                 spi_base=0,

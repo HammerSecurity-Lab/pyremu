@@ -13,7 +13,7 @@ from pyremu.disasm import AmoFunct5, AmoWidth
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.utils.mask import mask64
-from tests.conftest import make_test_ram
+from tests.conftest import make_test_emu, make_test_ram
 
 
 @dataclass(frozen=True)
@@ -466,6 +466,30 @@ class TestAMOSignExtend:
 class TestReservationInvalidation:
     """预留失效场景."""
 
+    def test_store_by_other_hart_invalidates_reservation(self):
+        """另一 hart 在 LR 与 SC 之间写入时, 本 hart 的 SC 必须失败."""
+        emu = make_test_emu(harts_num=2)
+        h0, h1 = emu.harts
+        addr = 0x8000_1000
+        emu.bus.write(addr, (0).to_bytes(8, "little"))
+
+        h0.gprs[10] = addr
+        lr = _make_amo_instr(AmoFunct5.LR, AmoWidth.D, rd=11, rs1=10, rs2=0)
+        h0.exec_instr(lr)
+        assert h0.reservation_valid, "LR 之后应有有效预留"
+
+        h1.mem_write(addr, (0x42).to_bytes(8, "little"))
+        assert not h0.reservation_valid, "另一 hart 的存储应使预留失效"
+
+        h0.gprs[12] = 0x99
+        sc = _make_amo_instr(AmoFunct5.SC, AmoWidth.D, rd=13, rs1=10, rs2=12)
+        h0.exec_instr(sc)
+        assert h0.gprs[13] != 0, "预留已失效时 SC 必须返回非零"
+        assert int.from_bytes(emu.bus.read(addr, 8), "little") == 0x42, (
+            "SC 失败时不得改写内存"
+        )
+        emu.close()
+
     def test_trap_clears_reservation(self):
         """trap 发生时应清除预留."""
         h = Hart(id=0)
@@ -489,21 +513,21 @@ class TestEmulatorAMOCompetition:
     """AMO 跨 hart 竞争 — 参数化 hart 数量, 验证预留清除与共享内存."""
 
     # fmt: off
-    @pytest.mark.parametrize("num_harts", [2, 8, 9, 10, 12, 16])
+    @pytest.mark.parametrize("harts_num", [2, 8, 9, 10, 12, 16])
     # fmt: on
-    def test_lr_sc_competition(self, num_harts: int):
+    def test_lr_sc_competition(self, harts_num: int):
         """多个 hart 各做 LR 于不同地址; 某一 hart 写回时仅清除相关预留."""
         emu = Emulator(
-            num_harts=num_harts, prog_cnt=0x1000, ram_base=0, ram_size=0x6000
+            harts_num=harts_num, prog_cnt=0x1000, ram_base=0, ram_size=0x6000
         )
 
         # 每个 target hart 预留不同地址
-        addrs = {tid: 0x2000 + tid * 16 for tid in range(1, min(num_harts, 4))}
+        addrs = {tid: 0x2000 + tid * 16 for tid in range(1, min(harts_num, 4))}
         for tid, addr in addrs.items():
             emu.harts[tid].gprs[10] = addr
             emu.harts[tid].set_reservation(addr)
             assert emu.harts[tid].reservation_valid, (
-                f"hart {tid} 应有有效预留 (num_harts={num_harts})"
+                f"hart {tid} 应有有效预留 (harts_num={harts_num})"
             )
 
         # hart 0 写入 hart 1 的预留地址 -> 仅 hart 1 预留应被清除
@@ -514,37 +538,37 @@ class TestEmulatorAMOCompetition:
             if tid == 1:
                 emu.harts[tid].clear_reservation()  # Bus 通知
                 assert not emu.harts[tid].reservation_valid, (
-                    f"hart {tid} 预留应被清除 (num_harts={num_harts})"
+                    f"hart {tid} 预留应被清除 (harts_num={harts_num})"
                 )
             else:
                 assert emu.harts[tid].reservation_valid, (
-                    f"hart {tid} 预留不应受影响 (num_harts={num_harts})"
+                    f"hart {tid} 预留不应受影响 (harts_num={harts_num})"
                 )
 
     # fmt: off
-    @pytest.mark.parametrize("num_harts", [2, 8, 9, 10, 12, 16])
+    @pytest.mark.parametrize("harts_num", [2, 8, 9, 10, 12, 16])
     # fmt: on
-    def test_memory_shared_between_harts(self, num_harts: int):
+    def test_memory_shared_between_harts(self, harts_num: int):
         """所有 hart 通过共享内存通信: 任一 hart 写, 其余 hart 均可读."""
         emu = Emulator(
-            num_harts=num_harts, prog_cnt=0x1000, ram_base=0, ram_size=0x6000
+            harts_num=harts_num, prog_cnt=0x1000, ram_base=0, ram_size=0x6000
         )
 
         val = b"\xca\xfe\xba\xbe\x00\x00\x00\x00"
         emu.bus.write(0x5000, val)
 
         # 所有 hart 都能读到相同数据
-        for tid in range(num_harts):
+        for tid in range(harts_num):
             data = emu.bus.read(0x5000, 8)
             assert data[:4] == val[:4], (
-                f"hart {tid} 读共享内存不匹配 (num_harts={num_harts})"
+                f"hart {tid} 读共享内存不匹配 (harts_num={harts_num})"
             )
 
-    @pytest.mark.parametrize("num_harts", [2, 8, 9, 10, 12, 16])
-    def test_amo_add_across_harts(self, num_harts: int):
+    @pytest.mark.parametrize("harts_num", [2, 8, 9, 10, 12, 16])
+    def test_amo_add_across_harts(self, harts_num: int):
         """AMOADD.W: 多个 hart 对同一地址原子累加, 验证结果一致性."""
         emu = Emulator(
-            num_harts=num_harts, prog_cnt=0x1000, ram_base=0, ram_size=0x6000
+            harts_num=harts_num, prog_cnt=0x1000, ram_base=0, ram_size=0x6000
         )
 
         addr = 0x4000
@@ -553,7 +577,7 @@ class TestEmulatorAMOCompetition:
 
         # 每个 hart 通过 AMOADD.W 累加 1 (手动模拟原子操作)
         # amoadd.w rd, rs2, (rs1): opcode=0101111, funct3=010, funct5=00000
-        for tid in range(num_harts):
+        for tid in range(harts_num):
             h = emu.harts[tid]
             h.gprs[10] = addr       # rs1 = addr
             h.gprs[11] = tid + 1     # rs2 = tid + 1 (累加值)
@@ -563,10 +587,10 @@ class TestEmulatorAMOCompetition:
             new_val = cur + tid + 1
             emu.bus.write(addr, new_val.to_bytes(4, "little", signed=True))
 
-        # 验证总和 = sum(1..num_harts) = num_harts * (num_harts + 1) / 2
+        # 验证总和 = sum(1..harts_num) = harts_num * (harts_num + 1) / 2
         result = int.from_bytes(emu.bus.read(addr, 4), "little", signed=True)
-        expected = num_harts * (num_harts + 1) // 2
+        expected = harts_num * (harts_num + 1) // 2
         assert result == expected, (
             f"AMO 累加结果: 期望 {expected}, 实际 {result} "
-            f"(num_harts={num_harts})"
+            f"(harts_num={harts_num})"
         )

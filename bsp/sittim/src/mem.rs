@@ -35,7 +35,9 @@ fn pool_alloc(n: u64) -> u64 {
 	if expected * PAGE_SIZE > ctx.smode_pool.size {
 		return !0u64;
 	}
-	let pa = ctx.manager_pa_start + ctx.smode_pool.offset + ctx.smode_pool.used_pages * PAGE_SIZE;
+	let pa = ctx.manager_pa_start
+		+ ctx.smode_pool.offset
+		+ ctx.smode_pool.used_pages * PAGE_SIZE;
 	context::ctx_mut().smode_pool.used_pages = expected;
 	pa
 }
@@ -85,7 +87,8 @@ pub fn alloc_adjacent_pages(pages: u64, attr: u64) -> u64 {
 pub fn is_dedicated_partition(pa: u64) -> bool {
 	let ctx = context::ctx();
 	let paddr = pa & !(CHUNK_2M_SIZE - 1);
-	let image_end = ctx.manager_pa_start + ctx.smode_pool.offset + ctx.smode_pool.size;
+	let image_end =
+		ctx.manager_pa_start + ctx.smode_pool.offset + ctx.smode_pool.size;
 	!(paddr >= ctx.manager_pa_start && paddr < image_end)
 }
 
@@ -221,7 +224,7 @@ pub unsafe extern "C" fn alloc_smode_stack() -> u64 {
 /// 从 S-mode 页池分配一块线程内核栈 (不挂起), 返回栈顶 VA; 池耗尽返回 0。
 ///
 /// 页面由启动期的 map_smode_page_pool 预映射, 本分配只向前推进 used_pages。
-/// 调用方 (thread::clone_thread) 在池耗尽时返回 ENOMEM 而非挂死内核。
+/// 调用方 (thread::clone_handler) 在池耗尽时返回 ENOMEM 而非挂死内核。
 pub fn try_alloc_thread_kstack(kstack_size: u64) -> u64 {
 	let ctx = context::ctx();
 	let va_ofs = ENCLAVE_MAN_VA_START.wrapping_sub(ctx.manager_pa_start);
@@ -299,7 +302,8 @@ pub fn grow_umode_va(from: u64, to: u64, flags: u64) -> u64 {
 	let attr = attr_of_pte_flags(flags);
 
 	while va < to {
-		let (granted, pa) = ecall_aux::enclave_call_mem_alloc(MEM_ALLOC_BLOCKS_PER_CALL, attr);
+		let (granted, pa) =
+			ecall_aux::enclave_call_mem_alloc(MEM_ALLOC_BLOCKS_PER_CALL, attr);
 		if granted == 0 {
 			return va;
 		}
@@ -383,7 +387,14 @@ pub fn alias_umode_pages(src_va: u64, dst_va: u64, pages: u64, flags: u64) -> bo
 /// 块的物理基址加块内偏移算出, 故不能走 map_umode_pages。
 pub fn map_pages_at(va: u64, pa: u64, pages: u64, flags: u64) -> bool {
 	for i in 0..pages {
-		if paging::map_page(va + i * PAGE_SIZE, pa + i * PAGE_SIZE, flags, LEVEL_PAGE).is_err() {
+		if paging::map_page(
+			va + i * PAGE_SIZE,
+			pa + i * PAGE_SIZE,
+			flags,
+			LEVEL_PAGE,
+		)
+		.is_err()
+		{
 			return false;
 		}
 	}
@@ -462,7 +473,8 @@ pub fn take_mmap_region(bytes: u64, pte_flags: u64) -> u64 {
 			return 0;
 		}
 		let va = mmap_page_va(aligned);
-		let pa = alloc_adjacent_pages(blocks * CHUNK_2M_PAGES, ENCLAVE_MEM_ATTR_DATA);
+		let pa =
+			alloc_adjacent_pages(blocks * CHUNK_2M_PAGES, ENCLAVE_MEM_ATTR_DATA);
 		if pa == !0u64 {
 			return 0;
 		}
@@ -577,7 +589,9 @@ fn is_mmap_grow_in_place_allowed(old_end: u64, new_end: u64) -> bool {
 	// 新增页的物理地址按后备物理内存基址加块内偏移算出, 故新增的末页须与原末页同块 ——
 	// 换块须先取得新的后备内存, 那属于 mremap 的搬移路径。
 	match mmap_split_block_start() {
-		Some(block_start) => align_down(new_end - PAGE_SIZE, CHUNK_2M_SIZE) == block_start,
+		Some(block_start) => {
+			align_down(new_end - PAGE_SIZE, CHUNK_2M_SIZE) == block_start
+		}
 		None => false,
 	}
 }
@@ -589,7 +603,8 @@ fn is_mmap_grow_in_place_allowed(old_end: u64, new_end: u64) -> bool {
 /// 映射。mremap 不带 prot, 新增页沿用原映射末页的权限位。
 pub fn grow_mmap_in_place(addr: u64, old_size: u64, new_size: u64) -> bool {
 	// 末址越过用户空间上界, 或两者的加法向上溢出时, 页计数与块边界都不再成立。
-	let (Some(old_raw), Some(new_raw)) = (addr.checked_add(old_size), addr.checked_add(new_size))
+	let (Some(old_raw), Some(new_raw)) =
+		(addr.checked_add(old_size), addr.checked_add(new_size))
 	else {
 		return false;
 	};
@@ -622,7 +637,8 @@ pub fn grow_mmap_in_place(addr: u64, old_size: u64, new_size: u64) -> bool {
 			return false;
 		}
 	};
-	let pa = context::ctx().umode_curr_mmap_pa + (old_end - align_down(old_end, CHUNK_2M_SIZE));
+	let pa = context::ctx().umode_curr_mmap_pa
+		+ (old_end - align_down(old_end, CHUNK_2M_SIZE));
 	let pages = (new_end - old_end) >> PAGE_SHIFT;
 	if !map_pages_at(old_end, pa, pages, flags) {
 		return false;

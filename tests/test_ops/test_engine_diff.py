@@ -6,13 +6,15 @@
 from __future__ import annotations
 
 import random
+import threading
 from unittest import mock
 
 import pytest
 
+from pyremu._native import native_available
 from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator, RunStopReason
-from pyremu.generic_ops import run_parallel
+from pyremu.nexus import run_parallel
 from tests.conftest import make_test_config, make_test_emu
 from tests.instr_encode import (
     b_type,
@@ -37,7 +39,7 @@ class TestNativeBatchBitmanip:
 
     def test_bitmanip_executes_in_batch(self):
         emu = Emulator(
-            num_harts=1,
+            harts_num=1,
             prog_cnt=0x1000,
             ram_base=0,
             ram_size=64 * 1024,
@@ -80,7 +82,7 @@ class TestNativeBatchAmoWSignExtension:
 
     def test_amoadd_w_sign_extends_old_value(self):
         emu = Emulator(
-            num_harts=1, prog_cnt=self.TEXT_PA, ram_base=0, ram_size=64 * 1024
+            harts_num=1, prog_cnt=self.TEXT_PA, ram_base=0, ram_size=64 * 1024
         )
         assert emu._speedup_hart_states is not None, (
             "回归测试必须走加速执行引擎"
@@ -130,7 +132,7 @@ class TestNativeScReservation:
         )
         prog = b"".join(w.to_bytes(4, "little") for w in (lr_w, sc_d, 0x13))
         emu = Emulator(
-            num_harts=1,
+            harts_num=1,
             prog_cnt=self.TEXT_PA,
             ram_base=0,
             ram_size=64 * 1024,
@@ -807,3 +809,28 @@ class TestLongScanLoopWithInterrupts:
         mem = emu.bus.read(self.DATA, 32)
         assert int.from_bytes(mem[8:16], "little") == self.ITERS
         assert int.from_bytes(mem[0:8], "little") == want
+
+
+class TestNativeIdleWaitStop:
+    """停止请求先于空闲等待到达时, 连续执行返回."""
+
+    @pytest.mark.skipif(
+        not native_available(), reason="需要加速执行引擎的 WFI 等待路径"
+    )
+    def test_stop_request_ends_idle_run(self) -> None:
+        """全部 hart 等待时收到停止请求, run() 不得阻塞.
+
+        停止请求的唤醒事件在 ``_native_finalize`` 中由同一轮清除, 只剩停止
+        标志; 修复前 ``_wfi_sleep_if_idle`` 在没有定时器时永久等待.
+        """
+        emu = make_test_emu(ram_size=1024 * 1024)
+        h = emu.harts[0]
+        h.mode = RiscvMode.M
+        h._waiting = True
+        timer = threading.Timer(0.05, emu.notify_processor)
+        timer.start()
+        try:
+            emu.run()
+        finally:
+            timer.cancel()
+        assert emu._native_stop_flag.value == 1

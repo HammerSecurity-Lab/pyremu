@@ -13,12 +13,13 @@ fn try_sbi_time_set_timer(state: &mut HartState, clint: &ClintCtx) -> Option<u64
 	}
 	let stime_val = read_gpr(state, 10); // a0
 	let hid = state.mhartid as usize;
-	if hid < (clint.num_harts as usize) {
+	if hid < (clint.harts_num as usize) {
 		unsafe {
 			*clint.mtimecmp.add(hid) = stime_val;
 		}
 	}
 	state.stimecmp = stime_val;
+	crate::shared::kick_clock();
 	state.gprs[10] = 0; // SBI_SUCCESS
 	Some(4)
 }
@@ -45,11 +46,26 @@ fn try_sbi_ipi_send_ipi(
 	}
 	// mask_base 为 0 是常见情形。
 	let cur = state.mhartid as usize;
-	for t in 0..clint.num_harts as u64 {
+	for t in 0..clint.harts_num as u64 {
 		if (hart_mask & (1u64 << t)) == 0 {
 			continue;
 		}
-		clint_write_msip(clint, t as usize, cur, 1);
+		let target = t as usize;
+		// AIA 模式下 OpenSBI 的 IPI 走 IMSIC M 文件的 minor identity 1;
+		// CLINT 的 MSIP 在该模式下不参与投递.
+		if !clint.states.is_null() {
+			let ts = unsafe { &*clint.states.add(target) };
+			if ts.imsic_m.present != 0 {
+				crate::interrupt::imsic_eip_set(
+					clint.states as *const HartState,
+					target,
+					0x0000,
+					crate::interrupt::IID_S_IPI,
+				);
+				continue;
+			}
+		}
+		clint_write_msip(clint, target, cur, 1);
 	}
 	state.gprs[10] = 0; // SBI_SUCCESS
 	Some(4)
@@ -262,9 +278,10 @@ pub fn handle_system(
 			let conc_clint = crate::shared::ConcurrentClintCtx {
 				base: clint.base,
 				mtime: clint.mtime as *const std::sync::atomic::AtomicU64,
+				mtime_frac: std::ptr::null(),
 				mtimecmp: clint.mtimecmp as *const std::sync::atomic::AtomicU64,
 				msip: clint.msip as *const std::sync::atomic::AtomicU8,
-				num_harts: clint.num_harts,
+				harts_num: clint.harts_num,
 				msip_pending: std::cell::Cell::new(std::ptr::null()),
 				hart_threads: std::cell::Cell::new(std::ptr::null()),
 				hart_states: std::cell::Cell::new(std::ptr::null()),
@@ -305,5 +322,82 @@ pub fn handle_system(
 			deliver_illegal_instruction(state, instr as u64);
 			0
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::interrupt::clint::ClintCtx;
+	use crate::state::HartState;
+	use std::cell::Cell;
+
+	fn ipi_ctx<'a>(msip: &'a mut [u8], states: &'a mut [HartState]) -> ClintCtx {
+		ClintCtx {
+			base: 0,
+			mtime: std::ptr::null_mut(),
+			mtimecmp: std::ptr::null_mut(),
+			msip: msip.as_mut_ptr(),
+			states: states.as_mut_ptr(),
+			harts_num: 2,
+			timebase_hz: 0,
+			yield_for_ipi: Cell::new(false),
+			ipi_sender_hart: Cell::new(0),
+			ipi_sender_rounds: Cell::new(0),
+			msip_pending: Cell::new(std::ptr::null()),
+			hart_threads: Cell::new(std::ptr::null()),
+			hart_states: Cell::new(std::ptr::null()),
+		}
+	}
+
+	fn sender_state() -> HartState {
+		let mut s: HartState = unsafe { std::mem::zeroed() };
+		s.mhartid = 0;
+		s.gprs[17] = sbi_eid::IPI;
+		s.gprs[16] = sbi_fid_ipi::SEND_IPI;
+		s.gprs[10] = 0b10; // 目标 hart 1
+		s.gprs[11] = 0;
+		s
+	}
+
+	/// AIA 下 SBI IPI 必须写目标 hart 的 IMSIC M 文件 identity 1.
+	#[test]
+	fn sbi_ipi_aia_sets_imsic_mfile() {
+		let mut states = [sender_state(), unsafe { std::mem::zeroed() }];
+		states[1].mhartid = 1;
+		states[1].imsic_m.present = 1;
+		let mut msip = [0u8; 2];
+		let clint = ipi_ctx(&mut msip, &mut states);
+		let mut result: InstrToBeExec = unsafe { std::mem::zeroed() };
+
+		let advance = try_sbi_ipi_send_ipi(&mut states[0], 0, &mut result, &clint);
+		assert_eq!(advance, Some(4));
+		assert_eq!(
+			states[1].imsic_m.eip[0].load(Ordering::Acquire) & (1 << 1),
+			1 << 1,
+			"目标 M 文件必须置位 IPI identity 1"
+		);
+		assert_eq!(msip[1], 0, "AIA 下不得写 CLINT MSIP");
+	}
+
+	/// 非 AIA 下 SBI IPI 保持写 CLINT MSIP.
+	#[test]
+	fn sbi_ipi_legacy_sets_clint_msip() {
+		let mut states = [sender_state(), unsafe { std::mem::zeroed() }];
+		states[1].mhartid = 1;
+		let mut msip = [0u8; 2];
+		let clint = ipi_ctx(&mut msip, &mut states);
+		let mut result: InstrToBeExec = unsafe { std::mem::zeroed() };
+
+		let advance = try_sbi_ipi_send_ipi(&mut states[0], 0, &mut result, &clint);
+		assert_eq!(advance, Some(4));
+		// 字节编码为 level | (edge << 1): 电平由 0 变 1 时边沿计数加一.
+		assert_eq!(msip[1] & 1, 1, "legacy 下必须写 CLINT MSIP 电平");
+		assert_eq!(msip[1] >> 1, 1, "置位必须记录一次边沿");
+		assert_ne!(
+			states[1].mip.load(Ordering::Acquire) & (1 << 3),
+			0,
+			"目标 hart 的 mip.MSIP 必须置位"
+		);
 	}
 }

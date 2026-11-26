@@ -10,39 +10,40 @@ Emulator 的构造流程先声明共享字段, 再依次调用这里各步骤.
 
 import ctypes
 import sys
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pyremu.peripheral import (
+        BootAddrReg,
+        CRNG,
+        GPIO,
+        I2C,
+        PowerCtrl,
+        SPI,
+        UART,
+        VirtIOBlock,
+        VirtIONet,
+    )
+    from pyremu.peripheral.watchdog import HartWatchdog
 
 from pyremu.core.hart import RatifiedHartAttrs
 from pyremu.emu.hart import Hart
-from pyremu.generic_ops import (
-    FfiUartCtx,
-    HartState,
-    InstrToBeExec,
-    native_available,
-    termio_set_emu_stop_flag,
-)
 from pyremu.interrupt.aplic import APLIC
 from pyremu.interrupt.imsic import IID_EXT_MIN, IMSIC
 from pyremu.interrupt.plic import PLIC
 from pyremu.memory.bus import Bus
 from pyremu.memory.l2cache import L2Cache
-from pyremu.peripheral import (
-    BootAddrReg,
-    CRNG,
-    GPIO,
-    I2C,
-    PowerCtrl,
-    SPI,
-    UART,
-    VirtIOBlock,
-    VirtIONet,
+from pyremu.nexus import (
+    AplicEoiTable,
+    FfiUartCtx,
+    HartState,
+    InstrToBeExec,
+    kick_harts,
+    native_available,
+    termio_set_emu_stop_flag,
 )
-from pyremu.peripheral.virtio_net import (
-    DEFAULT_VIRTIO_NET_M_MAC,
-    DEFAULT_VIRTIO_NET_S_MAC,
-)
-from pyremu.peripheral.watchdog import HartWatchdog
 from pyremu.platform import InterruptMode, PlatformConfig
+from pyremu.platform.devices import build_peripherals, DeviceBuildContext
 from pyremu.termio import TerminalIO
 
 
@@ -75,18 +76,25 @@ class SetupOps:
         """
         if config.interrupt_mode == InterruptMode.AIA:
             p = config.periph
+            if not (p.imsic_m_base and p.imsic_s_base and p.aplic_s_base):
+                raise SystemExit(
+                    "AIA 模式需要非零的 IMSIC 与 APLIC 基址; 请设置 "
+                    "IMSIC_M_BASE, IMSIC_S_BASE 与 APLIC_S_BASE"
+                )
             self.imsic = IMSIC(
-                num_harts=config.num_harts,
+                harts_num=config.harts_num,
                 m_base_addr=p.imsic_m_base,
                 s_base_addr=p.imsic_s_base,
                 ipi_target=self.clint,  # 路由 IPI 到 CLINT MSIP
+                kick=kick_harts,
+                wake=self._wake_event.set,
             )
             self.bus.add_device(self.imsic.m_base_addr, self.imsic)
 
             self.aplic = APLIC(
                 imsic=self.imsic,
                 base_addr=p.aplic_s_base,
-                num_sources=128,
+                irqs_num=128,
             )
             self.bus.add_device(self.aplic.base_addr, self.aplic)
             # 未登记的中断源交给 S 域 APLIC.
@@ -96,7 +104,7 @@ class SetupOps:
                 aplic_m = APLIC(
                     imsic=self.imsic,
                     base_addr=p.aplic_m_base,
-                    num_sources=128,
+                    irqs_num=128,
                     is_mmode=True,
                 )
                 self.bus.add_device(aplic_m.base_addr, aplic_m)
@@ -113,8 +121,8 @@ class SetupOps:
             return
         self.plic = PLIC(
             base_addr=config.periph.plic_base,
-            num_sources=128,
-            num_contexts=2 * config.num_harts,
+            irqs_num=128,
+            num_contexts=2 * config.harts_num,
         )
         self.bus.add_device(self.plic.base_addr, self.plic)
         # legacy 模式下全部中断源交给 PLIC.
@@ -138,129 +146,35 @@ class SetupOps:
         self.boot_addr_reg: BootAddrReg | None = None
 
     def _setup_peripherals(self, config: PlatformConfig) -> None:
-        """按配置创建并注册外设与看门狗设备; 基址取 0 的设备跳过.
+        """按配置创建并注册外设与看门狗设备.
 
-        ``self.uart`` / ``self.spi`` / ``self.i2c`` / ``self.gpio`` /
-        ``self.virtio_blk`` / ``self.virtio_net_s`` / ``self.virtio_net_m`` /
-        ``self.watchdog`` / ``self.crng`` / ``self.power_ctrl`` /
-        ``self.boot_addr_reg`` 由 ``_declare_device_slots`` 声明,
-        本函数仅填充配置启用的字段.
+        构造与注册由平台层完成; 本函数只把设备实例填入公开字段与设备表.
+        基址取 0 的设备不在返回的映射中, 对应字段保持 None.
         """
-        p = config.periph
-        # 中断路由目标: AIA 模式为 APLIC, legacy 模式为 PLIC
-        int_ctrl = self.plic if self.aplic is None else self.aplic
-        if p.uart_base:
-            self.uart = UART(
-                base=p.uart_base,
-                plic=int_ctrl,
-                irq=p.uart_irq,
-            )
-            self.bus.add_device(p.uart_base, self.uart)
-            self._peripherals["uart"] = self.uart
-        if p.spi_base:
-            self.spi = SPI(base=p.spi_base)
-            self.bus.add_device(p.spi_base, self.spi)
-            self._peripherals["spi"] = self.spi
-        if p.i2c_base:
-            self.i2c = I2C(base=p.i2c_base)
-            self.bus.add_device(p.i2c_base, self.i2c)
-            self._peripherals["i2c"] = self.i2c
-        if p.gpio_base:
-            self.gpio = GPIO(base=p.gpio_base)
-            self.bus.add_device(p.gpio_base, self.gpio)
-            self._peripherals["gpio"] = self.gpio
-        if p.virtio_blk_base and config.disk_image:
-            self.virtio_blk = VirtIOBlock(
-                image_path=config.disk_image,
-                # 主存访问路径取自 MainMem 而不取 Bus: Bus 持有本设备,
-                # 设备再持有 Bus 的绑定方法会使二者之间形成环形引用,
-                # 见 Bus.main_mem.
-                mem_read=self.bus.main_mem.read,
-                mem_write=self.bus.main_mem.write,
-                # 直接调 plic.set_irq 会略过通知加速执行引擎与唤醒 WFI 等待的
-                # hart 这两步. 此处传入设备中断投递目标本身: 设备持有 Emulator
-                # 或它的绑定方法, 会与 Emulator 对设备的持有构成环形引用
-                irq_sink=(p.virtio_blk_irq, self._irq_sink),
-            )
-            self.bus.add_device(p.virtio_blk_base, self.virtio_blk)
-            self._peripherals["virtio_blk"] = self.virtio_blk
-        if p.virtio_net_s_base:
-            self.virtio_net_s = self._create_virtio_net(
-                p.virtio_net_s_base,
-                p.virtio_net_s_irq,
-                DEFAULT_VIRTIO_NET_S_MAC,
-            )
-            self._peripherals["virtio_net_s"] = self.virtio_net_s
-        if p.virtio_net_m_base:
-            self.virtio_net_m = self._create_virtio_net(
-                p.virtio_net_m_base,
-                p.virtio_net_m_irq,
-                DEFAULT_VIRTIO_NET_M_MAC,
-            )
-            self._peripherals["virtio_net_m"] = self.virtio_net_m
-
-        if p.watchdog_base:
-            # 看门狗时钟由设备自带的守护线程维护, 中断经设备中断投递目标拉高:
-            # 不持有 Emulator 或它的绑定方法, 以免构成环形引用.
-            self.watchdog = HartWatchdog(
-                irq_sink=(p.watchdog_irq, self._irq_sink),
-                base=p.watchdog_base,
-                num_harts=config.num_harts,
-            )
-            self.bus.add_device(p.watchdog_base, self.watchdog)
-            self._peripherals["watchdog"] = self.watchdog
-            self.watchdog.start()
-
-        if p.crng_base:
-            # 随机数生成器 运行期熵源
-            self.crng = CRNG(base=p.crng_base)
-            self.bus.add_device(p.crng_base, self.crng)
-            self._peripherals["crng"] = self.crng
-
-        if p.power_base:
-            # 关机与复位请求设备: 受调试程序写入请求值后, 执行循环据该请求停止.
-            # 只持有停止标志与唤醒事件, 不持有 Emulator 或它的绑定方法.
-            self.power_ctrl = PowerCtrl(
-                base=p.power_base,
+        devices = build_peripherals(
+            DeviceBuildContext(
+                config=config,
+                bus=self.bus,
+                int_ctrl=self.plic if self.aplic is None else self.aplic,
+                irq_sink=self._irq_sink,
                 stop_flag=self._native_stop_flag,
                 wake_event=self._wake_event,
+                mem_read=self.bus.main_mem.read,
+                mem_write=self.bus.main_mem.write,
             )
-            self.bus.add_device(p.power_base, self.power_ctrl)
-            self._peripherals["power_ctrl"] = self.power_ctrl
-
-        if p.boot_addr_base:
-            # 启动地址寄存器每 hart 一个 64 位入口地址,
-            # 由引导只读存储器内的代码读取
-            self.boot_addr_reg = BootAddrReg(
-                num_harts=config.num_harts,
-                base=p.boot_addr_base,
-                size=p.boot_addr_size,
-            )
-            self.bus.add_device(p.boot_addr_base, self.boot_addr_reg)
-            self._peripherals["boot_addr"] = self.boot_addr_reg
-
-    def _create_virtio_net(
-        self,
-        base: int,
-        irq: int,
-        mac: bytes,
-    ) -> VirtIONet:
-        """按 MMIO 基址、中断源编号与 MAC 创建一个 virtio-net 实例并注册到总线.
-
-        中断经设备中断投递目标投递: 该目标除置位中断控制器外还通知加速执行引擎并
-        唤醒 WFI 阻塞的 hart, 直接调控制器 set_irq 会略过这两步.
-
-        主存访问路径取自 MainMem 而不取 Bus: Bus 持有本设备, 设备再持有
-        Bus 的绑定方法会使二者之间形成环形引用, 见 Bus.main_mem.
-        """
-        net = VirtIONet(
-            mem_read=self.bus.main_mem.read,
-            mem_write=self.bus.main_mem.write,
-            mac=mac,
-            irq_sink=(irq, self._irq_sink),
         )
-        self.bus.add_device(base, net)
-        return net
+        self._peripherals = devices
+        self.uart = devices.get("uart")
+        self.spi = devices.get("spi")
+        self.i2c = devices.get("i2c")
+        self.gpio = devices.get("gpio")
+        self.virtio_blk = devices.get("virtio_blk")
+        self.virtio_net_s = devices.get("virtio_net_s")
+        self.virtio_net_m = devices.get("virtio_net_m")
+        self.watchdog = devices.get("watchdog")
+        self.crng = devices.get("crng")
+        self.power_ctrl = devices.get("power_ctrl")
+        self.boot_addr_reg = devices.get("boot_addr")
 
     def _create_harts(self, config: PlatformConfig) -> None:
         """按配置创建全部 hart, 注入内存后端与中断控制器,
@@ -271,7 +185,7 @@ class SetupOps:
         ``self.harts`` 由构造流程置为空列表, 本函数只向其追加, 不另建列表.
         """
         attrs = RatifiedHartAttrs.from_platform(config.pmp_entries, config.isa)
-        for i in range(config.num_harts):
+        for i in range(config.harts_num):
             h = Hart(id=i, ratified_hart_attrs=attrs)
             h.pc = config.prog_cnt
             h.mem_read_phy = self.bus.read
@@ -305,7 +219,7 @@ class SetupOps:
         self._pmp_addr_snapshot = bytes(self._pmp_addr_buf)
         if self._speedup_hart_states is not None:
             for i, hart in enumerate(self.harts):
-                hart.marshal_isa_exts(self._speedup_hart_states[i])
+                hart.marshall_isa_exts(self._speedup_hart_states[i])
 
     def reset_internal_state(self) -> None:
         """清除上一轮运行留在模拟器内部的状态, 供调试器的 restart 使用.
@@ -330,6 +244,7 @@ class SetupOps:
             self._clint_msip_prev[i] = 0
             self._clint_msip_edge[i] = 0
         self._prev_all_exec_cnt = 0
+        self._mtime_instr_frac = 0
         self._native_stop_flag.value = 0
 
     def _init_termio(self) -> None:
@@ -374,31 +289,34 @@ class SetupOps:
         # 环境变量未显式设置且没有 TTY termio 时不启用加速执行, 避免后台线程
         # 泄漏与内存膨胀.
         self._native_uart_ffi: Any = None
+        self._aplic_eoi: AplicEoiTable | None = None
         if self._termio is None or not native_available():
             return
 
         self._speedup_instr_group = InstrToBeExec()
 
-        num_harts = len(self.harts)
-        self._speedup_hart_states = (HartState * num_harts)()
+        harts_num = len(self.harts)
+        self._speedup_hart_states = (HartState * harts_num)()
         # 扩展开关是平台的静态属性, 在状态数组分配时写入一次;
         # 逐轮编组不再重复写入.
         for i, hart in enumerate(self.harts):
-            hart.marshal_isa_exts(self._speedup_hart_states[i])
+            hart.marshall_isa_exts(self._speedup_hart_states[i])
         # IMSIC 的中断写入目标取引擎正在读取的这份 hart 状态数组, 与 PLIC
         # 的 pending 与 level 同理: 设备线程经 set_ip_number 注入的 eip
         # 必须落在引擎正在读的这份数组上, 否则 AIA 模式下外部中断要等到
         # 轮边界经 _native_sync_plic_mip 才可见, 输入回显延迟以百毫秒计.
         if self.imsic is not None:
             self.imsic.bind_ffi_states(self._speedup_hart_states)
+        # APLIC 的 EOI 由 Python 处理: 内联表未在运行期装配, dev 上下文的
+        # aplic_eoi 为空指针, setipnum_le 写入退出到 Python 的 MMIO 路径.
         # TLB 刷新计数的两处存放位置: 全局计数由总线持有, 各 hart 上次见到的
         # 取值由本数组持有. 两者跨 FFI 调用保留, 引擎据此在两次调用之间沿用
         # 既有的翻译条目; 使条目失效的动作无论发生在哪一侧都计入该计数.
-        self._tlb_flush_cnt_per_hart = (ctypes.c_uint64 * num_harts)()
+        self._tlb_flush_cnt_per_hart = (ctypes.c_uint64 * harts_num)()
         self._tlb_flush_cnt_before: int = self.bus.tlb_flush_cnt.value
 
-        self._clint_msip_edge: list[int] = [0] * num_harts
-        self._clint_msip_prev: list[int] = [0] * num_harts
+        self._clint_msip_edge: list[int] = [0] * harts_num
+        self._clint_msip_prev: list[int] = [0] * harts_num
         self._clint_mtimecmp_arr = (ctypes.c_uint64 * 0)()
         self._clint_msip_arr = (ctypes.c_uint8 * 0)()
 
@@ -416,6 +334,7 @@ class SetupOps:
         # 而非每轮重新构造的副本, 否则单轮内新到的输入对受调试程序不可见.
         if self.uart is not None:
             self._native_uart_ffi = FfiUartCtx()
+            self._native_uart_ffi.tx_stdout_fd = -1
             self.uart._ffi_ctx = self._native_uart_ffi
 
     def _bind_pmp_buffers(self) -> None:

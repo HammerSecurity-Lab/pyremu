@@ -17,7 +17,7 @@ SiFive 风格 UART (NS16550A 兼容子集).
   0x14    IP       R      中断挂起: bit0=TX 完成, bit1=RX 可用
   0x18    DIV      R/W    波特率除数 (baud = coreclk / DIV)
 
-TX: 固件写入的字节存入 _tx_buf 列表 (调试时可检查);
+TX: 固件写入的字节存入有界调试缓冲 (调试时可检查);
     若 TXCTRL.txen=1 则 IP.txwm 置位.
 RX: 可通过 preload() 预填入数据; RXDATA 读取返回队首字节;
     RX buffer 为空时返回 UART_RXFIFO_EMPTY (bit31=1), 与 SiFive 硬件一致.
@@ -28,8 +28,10 @@ RX: 可通过 preload() 预填入数据; RXDATA 读取返回队首字节;
 
 from __future__ import annotations
 
+from collections import deque
 from contextlib import suppress
 import os
+import select
 import threading
 from typing import Callable, IO
 
@@ -37,6 +39,10 @@ from pyremu.memory.bus import Device
 
 # PLIC 中断源编号
 UART_IRQ = 10
+# 标准输出连续不可写时的重试上限. 达到上限仍有待发字节时丢弃并计数,
+TX_RETRY_LIMIT = 4
+# 调试用发送字节缓冲的上限; 超出后丢弃最旧的字节.
+TX_LOG_LIMIT = 1 << 16
 # 寄存器偏移
 REG_TXDATA = 0x00
 REG_RXDATA = 0x04
@@ -77,9 +83,8 @@ class UART(Device):
         self,
         base: int = 0x1000_0000,
         size: int = 0x1000,
-        # (str) -> None: TXDATA 每字节回调 (默认直接 os.write stdout)
         tx_callback=None,
-        plic=None,  # PLIC: 用于 RX 中断通知 (None = 无中断)
+        plic=None,  # PLIC: 用于 RX 中断通知
         irq: int = 0,  # PLIC 中断源编号
     ) -> None:
         self.base_addr = base
@@ -95,7 +100,7 @@ class UART(Device):
         self._div: int = 0
 
         # 数据 buffer
-        self._tx_buf: list[int] = []  # 已发送字节 (调试用)
+        self._tx_buf: deque[int] = deque(maxlen=TX_LOG_LIMIT)  # 最近的发送字节
         # RX FIFO — 固定 8 字节
         self._rx_fifo: list[int] = []  # 待接收字节 (len <= RX_FIFO_SIZE)
         # daemon reader 线程与主线程共享 _rx_fifo
@@ -115,9 +120,20 @@ class UART(Device):
         self._ffi_ctx: object | None = None
 
         # 控制台回显开关 — 控制台输出只有一个写入者:
-        # Rust 的终端 I/O 线程运行期间为 False, 由该线程直写 stdout;
-        # 其余时刻为 True, 由 _tx_callback 负责回显.
+        # 调试器以 _tx_callback 负责回显时该开关为真; 终端桥接运行期间为假,
+        # 由 Python 的待发送队列非阻塞提交到 stdout.
         self._console_echo: bool = True
+        # 控制台提交开关 — 终端线程接管 stdout 时为假, 本对象只记日志,
+        # 不把字节写入待发送队列, 避免与终端线程重复输出.
+        self._console_submit: bool = True
+
+        # 待发送字节与标准输出提交状态. 标准输出不可写时字节留在队列中,
+        # 由执行循环或终端归档线程在下一次可写时继续提交.
+        self._tx_pending = bytearray()
+        self._tx_retry = 0
+        self._tx_dropped_bytes = 0
+        self._tx_lock = threading.Lock()
+        self._stdout_fd = 1
 
         # 环形缓冲区空出槽位时的通知回调 — 由 TermIO 搬运期间绑定.
         self._on_rx_room: Callable[[], None] | None = None
@@ -127,16 +143,84 @@ class UART(Device):
         self._hart_log_dir: str | None = None
         self._hart_log_files: dict[int, IO] = {}
 
-    # ---- 控制台回显 ----
+    def set_console_submit(self, enabled: bool) -> None:
+        """环形缓冲区字节的控制台提交开关.
+
+        终端线程接管 stdout 时关闭, 环形缓冲区内容由终端线程写出; 直接写
+        TXDATA 的字节不受该开关影响.
+        """
+        self._console_submit = enabled
 
     def set_console_echo(self, enabled: bool) -> None:
         """控制台回显开关.
 
-        TerminalIO 在 Rust termio 线程接管终端时关闭 (线程直写 stdout,
-        避免 _tx_callback 重复输出), 线程停止后恢复。
-        关闭期间 hart 日志文件仍正常写入。
+        调试器以 _tx_callback 回显时为真; 终端桥接运行期间为假, 由 UART 的
+        待发送队列提交到标准输出。关闭期间 hart 日志文件仍正常写入。
         """
         self._console_echo = enabled
+
+    @property
+    def tx_dropped_bytes(self) -> int:
+        """标准输出连续不可写而丢弃的字节数."""
+        return self._tx_dropped_bytes
+
+    def consume_tx_byte(self, hart_id: int, val: int) -> None:
+        """消费加速执行引擎写入发送环形缓冲区的 (hart, 字节) 条目.
+
+        环形缓冲区的字节由 Rust 终端线程负责写 stdout; 终端线程接管期间本路径
+        只记日志. 直接写 TXDATA 的路径不经环形缓冲区, 仍由本对象提交.
+        """
+        self._accept_tx_byte(hart_id, val, submit=self._console_submit)
+
+    def flush_tx_pending(self) -> None:
+        """把待发送字节非阻塞提交到标准输出.
+
+        标准输出不可写时保留剩余字节, 由调用方在可写后再次调用; 连续
+        TX_RETRY_LIMIT 次没有进展时丢弃剩余字节并计数, 不阻塞执行线程.
+        """
+        with self._tx_lock:
+            while self._tx_pending:
+                try:
+                    poller = select.poll()
+                    poller.register(self._stdout_fd, select.POLLOUT)
+                    if not poller.poll(0):
+                        break
+                    written = os.write(self._stdout_fd, bytes(self._tx_pending))
+                except OSError:
+                    break
+                if written <= 0:
+                    break
+                del self._tx_pending[:written]
+            if not self._tx_pending:
+                self._tx_retry = 0
+                return
+            self._tx_retry += 1
+            if self._tx_retry < TX_RETRY_LIMIT:
+                return
+            self._tx_dropped_bytes += len(self._tx_pending)
+            self._tx_pending.clear()
+            self._tx_retry = 0
+
+    def _accept_tx_byte(
+        self,
+        hart_id: int | None,
+        val: int,
+        submit: bool = True,
+    ) -> None:
+        """记录一个发送字节: 调试缓冲, hart 日志与控制台提交."""
+        self._tx_buf.append(val)
+        if hart_id is not None:
+            log_f = self._hart_log_file(hart_id)
+            if log_f is not None:
+                log_f.write(chr(val))
+        if self._tx_callback is not None and self._console_echo:
+            self._tx_callback(chr(val))
+            return
+        if not submit:
+            return
+        with self._tx_lock:
+            self._tx_pending.append(val)
+        self.flush_tx_pending()
 
     def set_hart_log_dir(self, log_dir: str | None) -> None:
         """启用每 hart 日志文件:
@@ -263,7 +347,6 @@ class UART(Device):
             return
         self._plic.set_irq(self._irq, self.irq_asserted())
 
-    # ---- 公开方法 ----
     def preload(self, data: bytes) -> int:
         """向 RX FIFO 预填入数据, 受 ``can_rx()`` 控制
 
@@ -294,24 +377,12 @@ class UART(Device):
         self._publish_state()
 
     def tx_data(self) -> bytes:
-        """返回已发送的全部字节 (调试用)."""
+        """返回最近的发送字节 (调试用, 最多 TX_LOG_LIMIT 个)."""
         return bytes(self._tx_buf)
 
     def tx_clear(self) -> None:
         """清空 TX buffer."""
         self._tx_buf.clear()
-
-    def record_tx_byte(self, byte: int) -> None:
-        """把 TX 字节记入行缓冲, 供 TermIO 在加速执行引擎直写 stdout 时
-        保持行缓冲完整.
-
-        与 ``_write_reg`` 的 TXDATA 路径不同, 此方法仅追加到 ``_tx_buf``,
-        不触发 ``_tx_callback`` 与 ``os.write``: 加速执行期间该字节已由
-        Rust 引擎写到 stdout, 再输出一遍会使控制台上出现重复字符. 供 TermIO
-        在读出 TX 环形缓冲区时调用, 使 ``tx_data()`` 在加速执行与纯 Python
-        两条路径下返回一致的完整输出.
-        """
-        self._tx_buf.append(byte)
 
     # ---- Device 接口 ----
 
@@ -353,20 +424,7 @@ class UART(Device):
 
     def _write_reg(self, offset: int, val: int) -> None:
         if offset == REG_TXDATA:
-            val &= 0xFF
-            self._tx_buf.append(val)
-            # 自动即时输出: _tx_callback 受 _console_echo 约束 (避免 Rust+Python
-            # 双写 stdout), os.write 不受约束 — UART 始终自动输出.
-            if self._tx_callback is not None and self._console_echo:
-                self._tx_callback(chr(val))
-            if self._tx_callback is None or not self._console_echo:
-                os.write(1, bytes([val]))
-            # Hart 日志分流: 若 _current_writer 已标记 (由 wrap_phy_write 返回的
-            # 写入口在 MMIO 写时设置), 同步写入该 hart 的日志文件.
-            if self._current_writer is not None:
-                log_f = self._hart_log_file(self._current_writer)
-                if log_f is not None:
-                    log_f.write(chr(val))
+            self._accept_tx_byte(self._current_writer, val & 0xFF)
             return
         if offset == REG_TXCTRL:
             self._txctrl = val

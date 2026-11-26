@@ -41,8 +41,9 @@ from pyremu.core.priv_defs import (
     RiscvMode,
 )
 from pyremu.core.registers import (
-    check_csr,
     csr_addr_from_name,
+    csr_bank,
+    CSRValue,
     gpr_idx_from_name,
     register_csr,
 )
@@ -250,6 +251,10 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         # 存储.
         self.fpr_bits = [0] * 32
         self.csrs = register_csr()
+        # 按 CSR 地址索引的每 hart 值表; 地址取低 12 位.
+        self.csr_by_addr: list[CSRValue | None] = [None] * 4096
+        for addr, csr in csr_bank.items():
+            self.csr_by_addr[addr] = self.csrs[csr.name]
 
         # 机器信息寄存器 — 只读, 复位时写入
         self.csrs["mhartid"].val = id
@@ -294,8 +299,8 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self._imsic: IMSIC | None = None
         self._imsic_select_m: int = 0  # miselect (0x350) 缓存
         self._imsic_select_s: int = 0  # siselect (0x150) 缓存
-        self._imsic_pre_m_eip: bytes | None = None  # _marshal_imsic 快照
-        self._imsic_pre_s_eip: bytes | None = None  # _marshal_imsic 快照
+        self._imsic_pre_m_eip: bytes | None = None  # _marshall_imsic 快照
+        self._imsic_pre_s_eip: bytes | None = None  # _marshall_imsic 快照
 
         # LR/SC 预留
         # 执行 LR 时记录预留地址; 任何 hart 向该地址写入时清除预留;
@@ -334,7 +339,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
 
         # 与 Rust HartState.stip_deadline/mtip_deadline 一一对应.
         # Rust 侧由 write_stimecmp/write_mtimecmp 在写入 timecmp 时设定;
-        # 仅随 marshal/unmarshal 往返保持与 Rust 一致。
+        # 仅随 marshall/unmarshall 往返保持与 Rust 一致。
         self._stip_deadline: int = 0
         self._mtip_deadline: int = 0
 
@@ -366,9 +371,10 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         return self.csrs[csr_name].val
 
     def read_csr(self, csr_id: int) -> int:
-        check, csr_name = check_csr(csr_id)
-        if not check:
+        csr = self.csr_by_addr[csr_id & 0xFFF]
+        if csr is None:
             return -1
+        csr_name = csr.name
         # 硬件计数器 — 从 CLINT 动态读取
         # RISC-V 规范: time / timeh 是内存映射 CLINT mtime 的只读 CSR 镜像
         if csr_name in ("time", "timeh") and self._interrupt_ctrl:
@@ -385,7 +391,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
             val = self._read_imsic_csr(csr_name)
             if val is not None:
                 return val
-        return self._csr_read_raw(csr_name)
+        return csr.val
 
     def _read_time_csr(self, csr_name: str) -> int:
         """读取 time/timeh: 取 CLINT mtime, timeh 取高 32 位."""
@@ -461,12 +467,14 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self, csr_id: int, val: int, *, write_mask: int | None = None
     ):
         """写入 CSR; write_mask 为指令实际改写的位, None 表示全部位."""
-        check, csr_name = check_csr(csr_id)
-        if not check or self._write_csr_side_effect(csr_name, val, write_mask):
+        csr = self.csr_by_addr[csr_id & 0xFFF]
+        if csr is None:
             return
-        if self._imsic is not None and self._write_csr_imsic(csr_name, val):
+        if self._write_csr_side_effect(csr.name, val, write_mask):
             return
-        self._csr_write_raw(csr_name, val)
+        if self._imsic is not None and self._write_csr_imsic(csr.name, val):
+            return
+        self._csr_write_raw(csr.name, val)
 
     def _write_csr_side_effect(
         self, csr_name: str, val: int, write_mask: int | None = None
@@ -775,10 +783,6 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
     def spp(self, mode: RiscvMode):
         raw = _MODE_TO_SPP.get(mode, 0)
         self.mstatus_val = (self.mstatus_val & ~MSTATUS_SPP) | (raw << 8)
-
-    # ----------------------------------------------------------
-    #  其他关键 CSR 的快捷属性
-    # ----------------------------------------------------------
 
     @property
     def mtvec_val(self) -> int:
@@ -1113,10 +1117,20 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self._reservation_value = value
 
     def clear_reservation(self) -> None:
-        """清除 LR/SC 预留 (SC 失败 / 其他 hart 写入 / trap 时调用)."""
+        """清除本 hart 的 LR/SC 预留 (SC 失败或 trap 时调用)."""
         self._reservation_valid = False
         self._reservation_addr = 0
         self._reservation_value = 0
+
+    def clear_all_reservations(self) -> None:
+        """清除全部 hart 的 LR/SC 预留.
+
+        受调试程序的一条存储指令使所有 hart 的预留失效. 各 hart 交错执行时,
+        只清除执行存储的 hart 自身的预留, 会让另一个 hart 在 LR 之后、SC 之前
+        的存储不可见, 其 SC 仍会成功.
+        """
+        for hart in self._all_harts or (self,):
+            hart.clear_reservation()
 
     @property
     def reservation_valid(self) -> bool:

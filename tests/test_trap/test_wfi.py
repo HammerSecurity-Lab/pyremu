@@ -122,7 +122,7 @@ class TestWfi:
 
     def test_wfi_wake_by_timer(self):
         """WFI 等待后 CLINT 定时器中断唤醒 hart."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         h = Hart(id=0)
         h.pc = 0x1000
         h.mode = RiscvMode.M
@@ -161,7 +161,7 @@ class TestWfi:
 
     def test_wfi_wake_by_ipi(self):
         """WFI 等待后 IPI 唤醒 hart."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         h = Hart(id=0)
         h.pc = 0x1000
         h.mode = RiscvMode.M
@@ -194,7 +194,7 @@ class TestWfi:
 
     def test_wfi_stays_waiting_no_interrupt(self):
         """无中断时 check_pending_interrupts 不唤醒 hart."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         h = Hart(id=0)
         h.pc = 0x1000
         h.mode = RiscvMode.M
@@ -301,10 +301,10 @@ class TestWfi:
 
     def test_emulator_step_skips_waiting_hart(self):
         """Emulator.step 对等待中的 hart 不取指/执行, 但检查中断."""
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         emu = Emulator(
             PlatformConfig(
-                num_harts=1,
+                harts_num=1,
                 ram_size=1024 * 1024,
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
@@ -355,10 +355,10 @@ class TestWfi:
         不设置 mstatus.MIE (全局使能).  若 WFI 唤醒检查错误地要求 MIE=1,
         则从 hart 永远无法被 MSIP 唤醒, 导致多 hart 启动死锁.
         """
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         emu = Emulator(
             PlatformConfig(
-                num_harts=1,
+                harts_num=1,
                 ram_size=1024 * 1024,
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
@@ -397,11 +397,11 @@ class TestWfi:
     #  多 hart WFI 交叉唤醒
     # ============================================================
 
-    def _make_msie_emu(self, num_harts: int) -> Emulator:
+    def _make_msie_emu(self, harts_num: int) -> Emulator:
         """创建多 hart Emulator, 全部 hart 开启 MSIE + mtvec."""
-        clint = CLINT(num_harts=num_harts)
+        clint = CLINT(harts_num=harts_num)
         emu = make_test_emu(
-            num_harts=num_harts,
+            harts_num=harts_num,
             ram_size=1024 * 1024,
             clint_base=0x0200_0000,
         )
@@ -415,21 +415,21 @@ class TestWfi:
         return emu
 
     @staticmethod
-    def _wfi_targets(num_harts: int, max_waiters: int = 3):
+    def _wfi_targets(harts_num: int, max_waiters: int = 3):
         """返回应执行 WFI 的 hart 列表 (跳过 hart 0 的唤醒者)."""
-        return list(range(1, min(num_harts, max_waiters + 1)))
+        return list(range(1, min(harts_num, max_waiters + 1)))
 
     # fmt: off
-    @pytest.mark.parametrize("num_harts", [2, 8, 9, 10, 12, 16])
+    @pytest.mark.parametrize("harts_num", [2, 8, 9, 10, 12, 16])
     # fmt: on
-    def test_wfi_wake_by_cross_hart_ipi(self, num_harts: int):
+    def test_wfi_wake_by_cross_hart_ipi(self, harts_num: int):
         """Hart 0 执行 WFI 等待, Hart 1 通过 CLINT 发 IPI 唤醒 Hart 0."""
-        emu = self._make_msie_emu(num_harts)
+        emu = self._make_msie_emu(harts_num)
         hart0 = emu.harts[0]
 
         # hart 0 放 WFI; 其余 hart 放 NOP
         emu.bus.write(0x80000000, self.WFI_INSTR.to_bytes(4, "little"))
-        for tid in range(1, num_harts):
+        for tid in range(1, harts_num):
             emu.bus.write(
                 0x80000100 + tid * 0x100, (0x00000013).to_bytes(4, "little")
             )
@@ -438,7 +438,7 @@ class TestWfi:
 
         # step 1: hart 0 执行 WFI -> 进入等待; 其余 hart 执行 NOP
         emu.step()
-        assert hart0._waiting, f"hart 0 应进入 WFI 等待 (num_harts={num_harts})"
+        assert hart0._waiting, f"hart 0 应进入 WFI 等待 (harts_num={harts_num})"
         assert hart0.pc == 0x80000004, "hart 0 PC 应越过 WFI"
 
         # 发送 IPI 到 hart 0
@@ -447,23 +447,23 @@ class TestWfi:
         # step 2: hart 0 被 IPI 唤醒
         emu.step()
         assert not hart0._waiting, (
-            f"hart 0 应被 IPI 唤醒 (num_harts={num_harts})"
+            f"hart 0 应被 IPI 唤醒 (harts_num={harts_num})"
         )
         assert hart0.pc == 0x80000100, (
-            f"hart 0 应跳转到 mtvec, PC={hart0.pc:#x} (num_harts={num_harts})"
+            f"hart 0 应跳转到 mtvec, PC={hart0.pc:#x} (harts_num={harts_num})"
         )
         cause = hart0.mcause_val
         assert cause == 0x8000_0000_0000_0003, (
-            f"应为 MSI, 实际={cause:#018x} (num_harts={num_harts})"
+            f"应为 MSI, 实际={cause:#018x} (harts_num={harts_num})"
         )
 
     # fmt: off
-    @pytest.mark.parametrize("num_harts", [2, 8, 9, 10, 12, 16])
+    @pytest.mark.parametrize("harts_num", [2, 8, 9, 10, 12, 16])
     # fmt: on
-    def test_wfi_only_target_wakes(self, num_harts: int):
+    def test_wfi_only_target_wakes(self, harts_num: int):
         """多 hart 同时 WFI; 仅目标 hart 收到 IPI 后唤醒, 其余继续等待."""
-        emu = self._make_msie_emu(num_harts)
-        waiters = self._wfi_targets(num_harts)  # harts 1, 2, ... (最多 3 个)
+        emu = self._make_msie_emu(harts_num)
+        waiters = self._wfi_targets(harts_num)  # harts 1, 2, ... (最多 3 个)
 
         # 所有 waiter + hart 0 都写入 WFI
         for tid in [0] + waiters:
@@ -477,7 +477,7 @@ class TestWfi:
         emu.step()
         for tid in [0] + waiters:
             assert emu.harts[tid]._waiting, (
-                f"hart {tid} 应进入等待 (num_harts={num_harts})"
+                f"hart {tid} 应进入等待 (harts_num={harts_num})"
             )
 
         # 仅向 hart 0 发送 IPI
@@ -486,22 +486,22 @@ class TestWfi:
         # step 2: hart 0 唤醒, 其余继续等待
         emu.step()
         assert not emu.harts[0]._waiting, (
-            f"hart 0 应被 IPI 唤醒 (num_harts={num_harts})"
+            f"hart 0 应被 IPI 唤醒 (harts_num={harts_num})"
         )
         assert emu.harts[0].pc == 0x80000100, (
             f"hart 0 应跳转到 mtvec, PC={emu.harts[0].pc:#x}"
         )
         for tid in waiters:
             assert emu.harts[tid]._waiting, (
-                f"hart {tid} 未收到 IPI, 应继续等待 (num_harts={num_harts})"
+                f"hart {tid} 未收到 IPI, 应继续等待 (harts_num={harts_num})"
             )
 
     # fmt: off
-    @pytest.mark.parametrize("num_harts", [2, 8, 9, 10, 12, 16])
+    @pytest.mark.parametrize("harts_num", [2, 8, 9, 10, 12, 16])
     # fmt: on
-    def test_wfi_wake_by_ipi_then_repeat(self, num_harts: int):
+    def test_wfi_wake_by_ipi_then_repeat(self, harts_num: int):
         """Hart 0 被 IPI 唤醒, 清除后再次 WFI 可被再次唤醒."""
-        emu = self._make_msie_emu(num_harts)
+        emu = self._make_msie_emu(harts_num)
         hart0 = emu.harts[0]
 
         emu.bus.write(0x80000000, self.WFI_INSTR.to_bytes(4, "little"))
@@ -509,10 +509,10 @@ class TestWfi:
 
         # 第一轮: WFI -> IPI -> 唤醒
         emu.step()
-        assert hart0._waiting, f"第一轮: 应进入等待 (num_harts={num_harts})"
+        assert hart0._waiting, f"第一轮: 应进入等待 (harts_num={harts_num})"
         emu.clint.send_ipi(0)
         emu.step()
-        assert not hart0._waiting, f"第一轮: 应被唤醒 (num_harts={num_harts})"
+        assert not hart0._waiting, f"第一轮: 应被唤醒 (harts_num={harts_num})"
 
         # 模拟 MRET 回到 WFI 后的状态.
         # deliver_trap 从 WFI 唤醒时已置位 _wfi_woken; MRET 不再清除它.
@@ -529,7 +529,7 @@ class TestWfi:
         # 第二轮 step 1: WFI 看到 _wfi_woken=True -> NOP, PC 推进.
         emu.step()
         assert not hart0._waiting, (
-            f"第二轮 step1: WFI 应视为 NOP (num_harts={num_harts})"
+            f"第二轮 step1: WFI 应视为 NOP (harts_num={harts_num})"
         )
         assert hart0._wfi_woken is False, (
             "_wfi_woken 应由 handle_wfi NOP 路径清除"
@@ -541,11 +541,11 @@ class TestWfi:
 
         # 第二轮 step 2: _wfi_woken=False -> WFI 正常进入等待.
         emu.step()
-        assert hart0._waiting, f"第二轮: 应再次进入等待 (num_harts={num_harts})"
+        assert hart0._waiting, f"第二轮: 应再次进入等待 (harts_num={harts_num})"
         emu.clint.send_ipi(0)
         emu.step()
         assert not hart0._waiting, (
-            f"第二轮: 应再次被唤醒 (num_harts={num_harts})"
+            f"第二轮: 应再次被唤醒 (harts_num={harts_num})"
         )
 
 
@@ -556,7 +556,7 @@ class TestWfi:
         此回归测试锁定两个根因:
         1. trap_mret / trap_sret 不应清除 _wfi_woken — 该标记由 deliver_trap
            在从 WFI 唤醒时置位, 必须由 handle_wfi (NOP 路径) 消费.
-        2. Rust 侧 marshal 同步缺失 — _wfi_woken 必须在 Python ↔ Rust 间
+        2. Rust 侧 marshall 同步缺失 — _wfi_woken 必须在 Python ↔ Rust 间
            正确地封送, 否则 Rust WFI handler 无法识别该标记.
         """
         emu = self._make_msie_emu(1)
@@ -649,13 +649,13 @@ class TestWfiWakeupByStimecmp:
     三个独立修复:
     1. 同步挂起中断: 补充 stimecmp -> STIP 检查
     2. _wfi_ticks_until_wake: 补充 stimecmp CSR 检查
-    3. _step_native CLINT sync: 先 unmarshal (stimecmp->mtimecmp) 后 CLINT
+    3. _step_native CLINT sync: 先 unmarshall (stimecmp->mtimecmp) 后 CLINT
        array sync (旧 mtimecmp_arr 覆盖) 的时序修正
     """
 
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
-        self.clint = CLINT(num_harts=1)
+        self.clint = CLINT(harts_num=1)
         return self.clint
 
     @pytest.fixture
@@ -750,7 +750,7 @@ class TestWfiWakeupByStimecmp:
         """
         emu = Emulator(
             PlatformConfig(
-                num_harts=1,
+                harts_num=1,
                 ram_size=1024 * 1024,
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
@@ -774,7 +774,7 @@ class TestWfiWakeupByStimecmp:
         """mtimecmp 和 stimecmp 都为 0 时返回 None."""
         emu = Emulator(
             PlatformConfig(
-                num_harts=1,
+                harts_num=1,
                 ram_size=1024 * 1024,
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
@@ -792,7 +792,7 @@ class TestWfiWakeupByStimecmp:
         """同时有 mtimecmp 和 stimecmp 时返回最早到期者."""
         emu = Emulator(
             PlatformConfig(
-                num_harts=1,
+                harts_num=1,
                 ram_size=1024 * 1024,
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
@@ -824,7 +824,7 @@ class TestWfiWakeupByStimecmp:
         """
         emu = Emulator(
             PlatformConfig(
-                num_harts=1,
+                harts_num=1,
                 ram_size=1024 * 1024,
                 pmp_entries=0,
                 periph=PeripheralConfig(clint_base=0x0200_0000),
@@ -869,13 +869,13 @@ class TestWfiWakeupByStimecmp:
 class TestPreconditions:
     def test_wakeup_requires_waiting_hart(self):
         h = make_hart()
-        h.interrupt_ctrl = CLINT(num_harts=1)
+        h.interrupt_ctrl = CLINT(harts_num=1)
         h.sync_pending_interrupts()
         assert not h.wake_hart_from_wfi()
 
     def test_wakeup_rejects_halted_hart(self):
         h = make_hart()
-        h.interrupt_ctrl = CLINT(num_harts=1)
+        h.interrupt_ctrl = CLINT(harts_num=1)
         h._waiting = True
         h._halted = True
         h.sync_pending_interrupts()
@@ -894,7 +894,7 @@ class TestPreconditions:
     def test_wakeup_queries_imsic_pending_bits(self):
         """外部中断由 IMSIC 给出, PLIC 不参与."""
         h = make_hart()
-        h.interrupt_ctrl = CLINT(num_harts=1)
+        h.interrupt_ctrl = CLINT(harts_num=1)
         h.imsic = StubImsic(1 << 11)
         h.csrs["mie"].val = 1 << 11
         h._waiting = True
@@ -905,7 +905,7 @@ class TestPreconditions:
     def test_wakeup_keeps_mie_unchanged(self):
         """同步挂起中断不改变 mie; MSIE=0 时 MSIP 不构成唤醒来源."""
         h = make_hart()
-        clint = CLINT(num_harts=1)
+        clint = CLINT(harts_num=1)
         h.interrupt_ctrl = clint
         clint.send_ipi(0)
         h.csrs["mie"].val = 0
@@ -919,7 +919,7 @@ class TestPreconditions:
     def test_interrupt_check_queries_imsic_pending_bits(self):
         h = make_hart()
         h.mstatus_val = MSTATUS_MIE
-        h.interrupt_ctrl = CLINT(num_harts=1)
+        h.interrupt_ctrl = CLINT(harts_num=1)
         h.imsic = StubImsic(1 << 11)
         h.csrs["mie"].val = 1 << 11
         assert h.check_pending_interrupts()

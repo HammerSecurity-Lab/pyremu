@@ -56,16 +56,14 @@ impl Pte {
 
 /// 刷新 vaddr 对应的翻译缓存项。
 #[inline]
+#[allow(unused_variables)]
 fn sfence_vma(vaddr: u64) {
 	#[cfg(target_arch = "riscv64")]
 	unsafe {
 		asm!("sfence.vma {0}, zero", in(reg) vaddr)
 	}
 	#[cfg(not(target_arch = "riscv64"))]
-	{
-		fence(core::sync::atomic::Ordering::SeqCst);
-		let _ = vaddr;
-	}
+	fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 /// 刷新全部的翻译缓存项。
@@ -200,7 +198,11 @@ impl MapError {
 /// MapError::CoveredBySuperPage, 由调用方决定该 VA 区间是否已满足需求。
 ///
 /// VA 不取规范形式时返回 MapError::NonCanonical, 且不改动任何一个页表项。
-fn get_leaf_pte(vaddr: u64, level: u8, alloc: bool) -> Result<&'static mut Pte, MapError> {
+fn get_leaf_pte(
+	vaddr: u64,
+	level: u8,
+	alloc: bool,
+) -> Result<&'static mut Pte, MapError> {
 	if !is_canonical_va(vaddr) {
 		return Err(MapError::NonCanonical);
 	}
@@ -224,7 +226,11 @@ fn get_leaf_pte(vaddr: u64, level: u8, alloc: bool) -> Result<&'static mut Pte, 
 			}
 			// 新分配的页表页必须清零, 否则残留数据可能被误判为超级页
 			unsafe {
-				core::ptr::write_bytes(pte_ptr(next_pa) as *mut u8, 0, PAGE_SIZE as usize);
+				core::ptr::write_bytes(
+					pte_ptr(next_pa) as *mut u8,
+					0,
+					PAGE_SIZE as usize,
+				);
 			}
 			pte.set_ppn(next_pa >> PAGE_SHIFT);
 			pte.0 |= PTE_V;
@@ -251,7 +257,12 @@ fn get_leaf_pte(vaddr: u64, level: u8, alloc: bool) -> Result<&'static mut Pte, 
 //  map / unmap
 
 /// 安装一条叶子 PTE。目标 PTE 已存在时按新映射覆盖 (重新映射语义)。
-pub fn map_page(vaddr: u64, paddr: u64, flags: u64, level: u8) -> Result<(), MapError> {
+pub fn map_page(
+	vaddr: u64,
+	paddr: u64,
+	flags: u64,
+	level: u8,
+) -> Result<(), MapError> {
 	let ppn = paddr >> PAGE_SHIFT;
 	let pte = get_leaf_pte(vaddr, level, true)?;
 
@@ -410,7 +421,8 @@ pub fn get_pa(va: u64) -> Option<u64> {
 	}
 
 	let base = r.pte.ppn() << PAGE_SHIFT;
-	let offset_bits = (PAGE_SHIFT as usize) + (2 - (r.level as usize)) * (SV39_VPN_LEN as usize);
+	let offset_bits =
+		(PAGE_SHIFT as usize) + (2 - (r.level as usize)) * (SV39_VPN_LEN as usize);
 	Some(base | (((1_u64 << offset_bits) - 1) & va))
 }
 
@@ -546,7 +558,8 @@ pub fn map_linear_range(pa_start: u64, pa_end: u64) -> bool {
 	let mut pa = start;
 	while pa < end {
 		let va = pa.wrapping_add(LINEAR_MAP_OFFSET);
-		if va_real_page_level(va).is_none() && map_page(va, pa, PTE_R | PTE_W, LEVEL_MEGA).is_err()
+		if va_real_page_level(va).is_none()
+			&& map_page(va, pa, PTE_R | PTE_W, LEVEL_MEGA).is_err()
 		{
 			return false;
 		}
@@ -617,7 +630,9 @@ pub fn map_page_in_range(cfg: &SetPageConfig, n_leaves: u64) -> u64 {
 ///
 /// 越界层级按最小页处理, 与 `get_vpn` 对越界层级取索引 0 的处理一致。
 pub fn leaf_page_size(level: u8) -> u64 {
-	1_u64 << (PAGE_SHIFT + (SV39_VPN_LEN as u64) * (LEVEL_PAGE.saturating_sub(level) as u64))
+	1_u64
+		<< (PAGE_SHIFT
+			+ (SV39_VPN_LEN as u64) * (LEVEL_PAGE.saturating_sub(level) as u64))
 }
 
 //  地址空间复制 (进程式 clone)
@@ -733,7 +748,8 @@ fn fork_alloc_page(attr: u64) -> u64 {
 		}
 	}
 	let left = unsafe { FORK_CHUNK_LEFT[attr as usize] };
-	let pa = (unsafe { FORK_CHUNK_PA[attr as usize] }) + (CHUNK_2M_PAGES - left) * PAGE_SIZE;
+	let pa = (unsafe { FORK_CHUNK_PA[attr as usize] })
+		+ (CHUNK_2M_PAGES - left) * PAGE_SIZE;
 	unsafe {
 		FORK_CHUNK_LEFT[attr as usize] = left - 1;
 	}
@@ -779,7 +795,12 @@ fn slot_va(i: usize, level: u8) -> u64 {
 ///
 /// 非叶子项在目标表中新建一张同层级的表并递归, 使两张表的中间层级互不共享 ——
 /// 任一地址空间此后新增的用户映射都不会影响另一个。
-unsafe fn copy_table_level(src: *const Pte, dst: *mut Pte, level: u8, va_base: u64) -> bool {
+unsafe fn copy_table_level(
+	src: *const Pte,
+	dst: *mut Pte,
+	level: u8,
+	va_base: u64,
+) -> bool {
 	for i in 0..512usize {
 		let s = unsafe { *src.add(i) };
 		if (s.0 & PTE_V) == 0 {
@@ -790,7 +811,8 @@ unsafe fn copy_table_level(src: *const Pte, dst: *mut Pte, level: u8, va_base: u
 		if s.is_leaf() {
 			// 只有私有的用户页需要复制: 运行时自身的映射不带 PTE_U, 共享映射带
 			// PTE_RSW_SHARED, 两者都照抄页表项、共用同一物理页。
-			let is_private_user_page = (s.0 & PTE_U) != 0 && (s.0 & PTE_RSW_SHARED) == 0;
+			let is_private_user_page =
+				(s.0 & PTE_U) != 0 && (s.0 & PTE_RSW_SHARED) == 0;
 			if !is_private_user_page {
 				unsafe {
 					*dst.add(i) = s;
@@ -816,7 +838,8 @@ unsafe fn copy_table_level(src: *const Pte, dst: *mut Pte, level: u8, va_base: u
 			let src_pa = s.ppn() << PAGE_SHIFT;
 			if level == LEVEL_MEGA {
 				// 整块写入完毕后才改判为指令类: 改判之后该块只剩读与执行权限。
-				if !(unsafe { copy_chunk_pa(src_pa, dst_pa) }) || !fork_seal_chunk() {
+				if !(unsafe { copy_chunk_pa(src_pa, dst_pa) }) || !fork_seal_chunk()
+				{
 					return false;
 				}
 			} else if !(unsafe { copy_page_pa(src_pa, dst_pa) }) {
@@ -1031,7 +1054,10 @@ mod tests {
 		set_root(root.0.as_ptr() as u64);
 
 		// 末级表由 map_page 经 tests/paging_host.rs 的页池桩分配。
-		assert!(map_page(va, pa, PTE_U | PTE_R | PTE_W | PTE_RSW_SHARED, LEVEL_PAGE).is_ok());
+		assert!(
+			map_page(va, pa, PTE_U | PTE_R | PTE_W | PTE_RSW_SHARED, LEVEL_PAGE)
+				.is_ok()
+		);
 		assert!(set_leaf_flags(va, PTE_U | PTE_R));
 
 		let pte = unsafe { leaf_pte(&mid, va) };

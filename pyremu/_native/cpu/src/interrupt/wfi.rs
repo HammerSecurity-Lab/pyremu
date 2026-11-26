@@ -1,5 +1,4 @@
-use crate::clock::WATCHDOG_POLL_US;
-use crate::ffi::FfiExtIrqCtx;
+use crate::ffi::{FfiExtIrqCtx, FfiPlicCtx};
 use crate::interrupt::{
 	clint::sync_msip, clint::sync_mtip, imsic_topei_peek, sync_imsic,
 };
@@ -17,10 +16,24 @@ pub(crate) fn wfi_sync_and_check(
 	clint: &ConcurrentClintCtx,
 	uart_rx_notify: *const u8,
 	ext_irq: *mut FfiExtIrqCtx,
+	plic: *mut FfiPlicCtx,
 ) -> (bool, bool) {
 	sync_mtip(state, clint);
 	sync_msip(state, clint);
 	sync_imsic(state);
+	// 旧有 PLIC 模式下直接查询 PLIC 的挂起状态, 与 AIA 直查 IMSIC eip 对称.
+	// 仅依靠 ext_irq.pending 时, 该标志在轮次边界被清除后新到的外部中断无法
+	// 唤醒正在等待的 hart.
+	if !plic.is_null() && state.imsic_m.present == 0 && state.imsic_s.present == 0 {
+		let p = unsafe { &*plic };
+		if p.base != 0 {
+			let ext =
+				crate::peripheral::plic::plic_pending_mip(p, state.mhartid as u32);
+			let mask: u64 = (1 << 9) | (1 << 11);
+			let cur = state.mip.load(Ordering::Acquire);
+			state.mip.store((cur & !mask) | ext, Ordering::Release);
+		}
+	}
 
 	let ext_irq_pending = !ext_irq.is_null() && (unsafe { (*ext_irq).pending != 0 });
 	if ext_irq_pending {
@@ -79,6 +92,7 @@ pub(crate) fn wfi_sync_and_check(
 	(woke, msip_pending)
 }
 
+#[allow(dead_code)]
 pub(crate) fn wfi_check_all_idle(
 	state: &mut HartState,
 	hart_id: usize,
@@ -89,7 +103,7 @@ pub(crate) fn wfi_check_all_idle(
 	let cur_mtime = (unsafe { &*clint.mtime }).load(Ordering::Relaxed);
 	let mut earliest: u64 = u64::MAX;
 
-	for hid in 0..clint.num_harts as usize {
+	for hid in 0..clint.harts_num as usize {
 		let cmp = (unsafe { &*clint.mtimecmp.add(hid) }).load(Ordering::Relaxed);
 		if cmp > 0 && cmp > cur_mtime && cmp < earliest {
 			earliest = cmp;
@@ -100,7 +114,7 @@ pub(crate) fn wfi_check_all_idle(
 	// 两个来源都需检查.
 	let hart_states_ptr = clint.hart_states.get();
 	if !hart_states_ptr.is_null() {
-		for hid in 0..clint.num_harts as usize {
+		for hid in 0..clint.harts_num as usize {
 			let st = unsafe { &*hart_states_ptr.add(hid) };
 			if st.stimecmp > 0 && st.stimecmp > cur_mtime && st.stimecmp < earliest {
 				earliest = st.stimecmp;
@@ -116,20 +130,25 @@ pub(crate) fn wfi_check_all_idle(
 	}
 
 	if earliest != u64::MAX {
-		// 全部 hart 处于 WFI 且存在定时器截止时刻, 仅退出加速执行
-		module.request_stop(StopInfo {
-			reason: exit_reason::WFI_WAIT,
-			hart_id: hart_id as u8,
-			pc: state.pc,
-			..StopInfo::empty()
-		});
-		module.wfi_flags[hart_id].store(0, Ordering::Release);
-		module.wfi_count.fetch_sub(1, Ordering::Release);
-		return Some(false);
+		if clint.timebase_hz == 0 {
+			// 时钟源不可推进, 引擎内无法等到截止时刻, 交回 Python 侧等待.
+			module.request_stop(StopInfo {
+				reason: exit_reason::WFI_WAIT,
+				hart_id: hart_id as u8,
+				pc: state.pc,
+				..StopInfo::empty()
+			});
+			module.wfi_flags[hart_id].store(0, Ordering::Release);
+			module.wfi_count.fetch_sub(1, Ordering::Release);
+			return Some(false);
+		}
+		// 存在定时器截止时刻: 由时钟线程推进 mtime 并在到期时唤醒本 hart,
+		// 本 hart 在 eventfd 上等待, 不退出加速执行.
+		return None;
 	}
 
 	let mut any_hart_msip = false;
-	for hid in 0..clint.num_harts as usize {
+	for hid in 0..clint.harts_num as usize {
 		if ((unsafe { (*clint.msip.add(hid)).load(Ordering::Relaxed) }) & 1) != 0 {
 			any_hart_msip = true;
 			break;
@@ -143,6 +162,11 @@ pub(crate) fn wfi_check_all_idle(
 		state.waiting = 0;
 		state.wfi_woken = 1;
 		return Some(true); // 退出 WFI 后投递陷态
+	}
+	if clint.timebase_hz != 0 {
+		// 时钟源可推进, 且没有已装定的截止时刻: 在 eventfd 上等待设备中断、
+		// 跨 hart 唤醒或停止请求, 不退出加速执行.
+		return None;
 	}
 	module.request_stop(StopInfo {
 		reason: exit_reason::WFI_WAIT,
@@ -163,17 +187,18 @@ pub(crate) fn wfi_spin(
 	stop_flag: *const u8,
 	uart_rx_notify: *const u8,
 	ext_irq: *mut FfiExtIrqCtx,
+	plic: *mut FfiPlicCtx,
 ) -> bool {
 	module.wfi_flags[hart_id].store(1, Ordering::Release);
 	module.wfi_count.fetch_add(1, Ordering::Release);
+	crate::shared::kick_clock();
 
-	// park_timeout 在 unpark 或超时之后返回, 循环体重新执行并重查停止标志. unpark 来自
-	// 看门狗每轮调用的 unpark_all_harts、发送 MSIP 或写 IMSIC eip 的 hart, 以及退出的
-	// hart; 超时取 WATCHDOG_POLL_US, 上述来源都不发生时由该超时使循环继续.
+	// 本 hart 在 eventfd 上等待, 由设备中断、定时器到期、跨 hart 唤醒与停止请求
+	// 唤醒; 唤醒只是重新检查中断状态, 不影响中断本身.
 	loop {
 		// 同步中断并检查唤醒
 		let (woke, msip_pending) =
-			wfi_sync_and_check(state, clint, uart_rx_notify, ext_irq);
+			wfi_sync_and_check(state, clint, uart_rx_notify, ext_irq, plic);
 		if woke {
 			state.waiting = 0;
 			state.wfi_woken = 1;
@@ -190,25 +215,20 @@ pub(crate) fn wfi_spin(
 			return false;
 		}
 
-		// ---- 全部 hart 空闲判定 ----
 		if module.all_in_wfi() {
 			match wfi_check_all_idle(state, hart_id, clint, module, msip_pending) {
-				Some(true) => {
-					break;
-				}
-				Some(false) => {
-					return false;
-				}
-				None => {} // 仍有挂起的 MSIP, 继续自旋
+				Some(true) => break,
+				Some(false) => return false,
+				None => {}
 			}
 		}
-		std::thread::park_timeout(std::time::Duration::from_micros(
-			WATCHDOG_POLL_US,
-		));
+		crate::shared::wait_wake(hart_id);
 	}
 
 	module.wfi_flags[hart_id].store(0, Ordering::Release);
 	module.wfi_count.fetch_sub(1, Ordering::Release);
+	// 通知时钟线程结束空闲区间, 空闲期间按宿主时间推进 mtime.
+	crate::shared::kick_clock();
 	true
 }
 
@@ -240,10 +260,11 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			msip: &msip as *const AtomicU8,
 			timebase_hz: 0,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -268,10 +289,12 @@ mod tests {
 		);
 	}
 
-	/// ``wfi_spin`` 以 ``park_timeout(WATCHDOG_POLL_US)`` 阻塞,
-	/// 超时后重新检查 stop_flag. 没有 unpark 时, 只有该超时使 ``wfi_spin`` 返回.
+	/// 未登记 eventfd 时 ``wfi_spin`` 以线程 park 阻塞; 停止请求与 unpark 使
+	/// 其返回并重新检查 stop_flag.
 	#[test]
 	fn wfi_spin_exits_on_stop_without_any_unpark() {
+		// 本轮登记表生效期间不能有其它 run_harts 改写全局唤醒表.
+		let _run_guard = crate::concurrent::RUN_LOCK.lock().unwrap();
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
 		state.mode = riscv_mode::M;
@@ -285,16 +308,17 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			msip: &msip as *const AtomicU8,
 			timebase_hz: 0,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
 		};
 		// active_hart_num 取 4, 大于 wfi_count 的 1, all_in_wfi() 返回 false, 本 hart
-		// 不进入全部 hart 空闲的分支, 而在 park_timeout 中阻塞, 直到超时返回.
+		// 不进入全部 hart 空闲的分支, 而在 wait_wake 的线程 park 回退中阻塞.
 		let module = Arc::new(ModuleState::new(
 			1,
 			4,
@@ -307,7 +331,7 @@ mod tests {
 		let module2 = Arc::clone(&module);
 		let (tx, rx) = mpsc::channel();
 
-		std::thread::spawn(move || {
+		let handle = std::thread::spawn(move || {
 			let s = &mut state;
 			let result = wfi_spin(
 				s,
@@ -317,19 +341,20 @@ mod tests {
 				std::ptr::null(),
 				std::ptr::null(),
 				std::ptr::null_mut(),
+				std::ptr::null_mut(),
 			);
 			let _ = tx.send(result);
 		});
 
-		// 使 hart 进入 park_timeout, 随后只设置 stop_flag, 不调用 unpark.
+		// 使 hart 进入 park, 随后设置 stop_flag 并按其唤醒方式 unpark.
 		std::thread::sleep(Duration::from_millis(50));
 		module.request_stop(StopInfo {
 			reason: exit_reason::TIMEOUT,
 			..StopInfo::empty()
 		});
+		handle.thread().unpark();
 
-		// park_timeout 的超时取 WATCHDOG_POLL_US, 即 5ms; 超时后循环重查 stop_flag,
-		// 本 hart 返回 false.
+		// kick 唤醒 park 后循环重查 stop_flag, 本 hart 返回 false.
 		match rx.recv_timeout(Duration::from_millis(500)) {
 			Ok(false) => {}
 			Ok(v) => {
@@ -367,10 +392,11 @@ mod tests {
 		ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp as *const AtomicU64,
 			msip: msip as *const AtomicU8,
 			timebase_hz: 0,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -388,6 +414,7 @@ mod tests {
 			&clint,
 			std::ptr::null(),
 			std::ptr::null_mut(),
+			std::ptr::null_mut(),
 		);
 		assert!(
 			woke_before,
@@ -402,6 +429,7 @@ mod tests {
 			&mut state,
 			&clint,
 			std::ptr::null(),
+			std::ptr::null_mut(),
 			std::ptr::null_mut(),
 		);
 		assert!(

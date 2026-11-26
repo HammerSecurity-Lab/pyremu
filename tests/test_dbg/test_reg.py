@@ -32,8 +32,8 @@ class _TestRegDbg(DbgTestBase, AddrOps, RegisterOps):
     """最小聚合类供 RegisterOps 命令测试."""
 
 
-def _make_tdbg(num_harts=1, ram_size=0x10000):
-    emu = Emulator(num_harts=num_harts, ram_size=ram_size, prog_cnt=0x1000)
+def _make_tdbg(harts_num=1, ram_size=0x10000):
+    emu = Emulator(harts_num=harts_num, ram_size=ram_size, prog_cnt=0x1000)
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestRegDbg(emu)
 
@@ -333,20 +333,20 @@ class TestCmdHart:
     """Hart 切换."""
 
     def test_switch(self):
-        emu = make_test_emu(num_harts=4, prog_cnt=0x1000)
+        emu = make_test_emu(harts_num=4, prog_cnt=0x1000)
         emu.load_code(0x1000, b"\x13\x00\x00\x00")
         dbg = Debugger(emulator=emu, hart_id=0)
         dbg.cmd_hart(2)
         assert dbg._hart_id == 2
 
     def test_switch_out_of_range(self):
-        emu = make_test_emu(num_harts=2, prog_cnt=0x1000)
+        emu = make_test_emu(harts_num=2, prog_cnt=0x1000)
         dbg = Debugger(emulator=emu)
         dbg.cmd_hart(5)  # 超出范围
         assert dbg._hart_id == 0  # 未改变
 
     def test_switch_clears_snapshot(self):
-        emu = make_test_emu(num_harts=4, prog_cnt=0x1000)
+        emu = make_test_emu(harts_num=4, prog_cnt=0x1000)
         emu.load_code(0x1000, b"\x13\x00\x00\x00")
         dbg = Debugger(emulator=emu, hart_id=0)
         dbg._snapshot = HartSnapshot(

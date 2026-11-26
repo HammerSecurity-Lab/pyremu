@@ -75,7 +75,7 @@ def force_config(name: str, value: object) -> Iterator[None]:
     用法::
 
         with force_config("PYREMU_AIA", 0):
-            emu = Emulator(num_harts=2)
+            emu = Emulator(harts_num=2)
     """
     old = getattr(configs_gen, name)
     setattr(configs_gen, name, value)

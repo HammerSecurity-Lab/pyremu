@@ -49,13 +49,14 @@ from pyremu.utils.dev_tree.fdt_node import (
     set_property,
 )
 from pyremu.utils.dev_tree.parser import Node
+from pyremu.utils.wrapper import raise_as
 
 
 @dataclass(frozen=True)
 class DeliveredTree:
     """模拟器写入交付设备树的内容.
 
-    ram 为实际装配的主存, 改写 /memory; num_harts 为实际装配的 hart 数,
+    ram 为实际装配的主存, 改写 /memory; harts_num 为实际装配的 hart 数,
     改写 CPU 节点的 hart 编号; reserved_ranges 为平台保留区间,
     追加到 /reserved-memory; bootargs 与 initrd 写入 /chosen;
     devices 为芯片树没有声明、由模拟器补充的设备节点,
@@ -67,7 +68,7 @@ class DeliveredTree:
     initrd: tuple[int, int] | None = None
     reserved_ranges: Sequence[tuple[int, int]] = ()
     devices: tuple[DtDeviceNode, ...] = ()
-    num_harts: int | None = None
+    harts_num: int | None = None
 
 
 def chip_dt_to_dtb(
@@ -83,7 +84,7 @@ def chip_dt_to_dtb(
     delivered 的取值取代. 根节点声明的单元格数不足以描述这些区间时改为 2 与 2,
     并同步改写根节点的直接子节点的 reg 与 ranges, 使各属性的含义不变.
 
-    delivered.num_harts 给出时, 各处理器节点的 reg 改写为装配的 hart 编号,
+    delivered.harts_num 给出时, 各处理器节点的 reg 改写为装配的 hart 编号,
     列出处理器中断控制器的 interrupts-extended 补全到全部装配的 hart.
     后者决定 OpenSBI 为哪些 hart 配置 MSIP、定时器与 PLIC 上下文.
 
@@ -105,11 +106,11 @@ def chip_dt_to_dtb(
         addr_cells, size_cells = new_addr, new_size
     if delivered.ram is not None:
         _rewrite_memory(root, delivered.ram, addr_cells, size_cells)
-    if delivered.num_harts is not None:
-        for message in _rewrite_cpus(root, delivered.num_harts):
+    if delivered.harts_num is not None:
+        for message in _rewrite_cpus(root, delivered.harts_num):
             if report is not None:
                 report(message)
-        for message in _rewrite_intc_hart_lists(root, delivered.num_harts):
+        for message in _rewrite_intc_hart_lists(root, delivered.harts_num):
             if report is not None:
                 report(message)
     if delivered.reserved_ranges:
@@ -271,11 +272,11 @@ def _is_cpu_node(node: FdtNode) -> bool:
 
 def _rewrite_cpus(
     root: FdtNode,
-    num_harts: int,
+    harts_num: int,
 ) -> list[str]:
     """把处理器节点的 hart 编号改写为模拟器装配的编号, 返回被改写的节点说明.
 
-    模拟器按 /cpus 子节点的顺序装配 hart 0 至 hart num_harts-1,
+    模拟器按 /cpus 子节点的顺序装配 hart 0 至 hart harts_num-1,
     与树中 reg 给出的取值无关. 从 reg 读出 hart 编号,
     编号重复或不连续时会为同一 hart 重复建立处理器, 或启动不存在的 hart.
     超出装配数量的 CPU 节点标记为 disabled, 不把不存在的 hart 列入处理器集合.
@@ -293,20 +294,21 @@ def _rewrite_cpus(
         if not isinstance(sub, FdtNode) or not _is_cpu_node(sub):
             continue
         name = sub.get_name()
-        if index >= num_harts:
+        if index >= harts_num:
             set_property(sub, FdtPropertyStrings("status", ["disabled"]))
             messages.append(
-                f"CPU 节点 {name} 超出装配的 hart 数 {num_harts},"
+                f"CPU 节点 {name} 超出装配的 hart 数 {harts_num},"
                 " 已标记为 disabled"
             )
             index += 1
             continue
-        try:
-            reg = encode_cells(index, addr_cells)
-        except ValueError as exc:
-            raise ValueError(
+        with raise_as(
+            ValueError,
+            ValueError(
                 f"{name} 的 hart 编号无法写入 {addr_cells} 个地址单元格"
-            ) from exc
+            ),
+        ):
+            reg = encode_cells(index, addr_cells)
         declared = _declared_hart_id(sub)
         if declared != index:
             text = "未声明" if declared is None else f"0x{declared:x}"
@@ -373,7 +375,7 @@ def _hart_hwirq_pattern(
 
 def _rewrite_intc_hart_lists(
     root: FdtNode,
-    num_harts: int,
+    harts_num: int,
 ) -> list[str]:
     """把列出处理器中断控制器的 interrupts-extended 补全到全部装配的 hart.
 
@@ -386,17 +388,17 @@ def _rewrite_intc_hart_lists(
     且各 hart 的中断号序列一致的属性; 设备节点指向 PLIC 的同类属性不在改写范围.
 
     Raises:
-        ValueError: 处理器节点不足 num_harts 个, 其中有节点未启用, 或其无法给出
+        ValueError: 处理器节点不足 harts_num 个, 其中有节点未启用, 或其无法给出
             中断控制器 phandle.
     """
-    if num_harts < 1:
+    if harts_num < 1:
         return []
     nodes = _cpu_nodes(root)
-    if len(nodes) < num_harts:
+    if len(nodes) < harts_num:
         raise ValueError(
-            f"处理器节点只有 {len(nodes)} 个, 少于装配的 hart 数 {num_harts}"
+            f"处理器节点只有 {len(nodes)} 个, 少于装配的 hart 数 {harts_num}"
         )
-    for index, (cpu, intc) in enumerate(nodes[:num_harts]):
+    for index, (cpu, intc) in enumerate(nodes[:harts_num]):
         if not is_enabled_node(cpu):
             raise ValueError(
                 f"处理器节点 {cpu.get_name()} 未启用,"
@@ -406,7 +408,7 @@ def _rewrite_intc_hart_lists(
             raise ValueError(
                 f"处理器节点 {cpu.get_name()} 没有中断控制器子节点"
             )
-    phandles = [phandle_of(intc) for _, intc in nodes[:num_harts]]
+    phandles = [phandle_of(intc) for _, intc in nodes[:harts_num]]
     known = {phandle_of(intc) for _, intc in nodes if intc is not None}
     messages: list[str] = []
     for node in iter_nodes(root):
@@ -430,10 +432,10 @@ def _rewrite_intc_hart_lists(
         set_property(node, FdtPropertyWords("interrupts-extended", words))
         name = node.get_name()
         listed = len({phandle for phandle, _ in pairs})
-        if listed < num_harts:
+        if listed < harts_num:
             messages.append(
                 f"节点 {name} 的 interrupts-extended 只列出 {listed} 个 hart, "
-                f"已按装配的 {num_harts} 个 hart 列出中断控制器"
+                f"已按装配的 {harts_num} 个 hart 列出中断控制器"
             )
         else:
             messages.append(

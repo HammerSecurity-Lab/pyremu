@@ -1,6 +1,6 @@
 use crate::clock::timer_deadline_own;
 use crate::instr::handlers::MemAccess;
-use crate::shared::ConcurrentClintCtx;
+use crate::shared::{ConcurrentClintCtx, MSIP_PENDING_STRIDE};
 use crate::state::HartState;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -67,7 +67,7 @@ pub(crate) fn write_mtimecmp_for_target(
 ) {
 	let now = (unsafe { &*clint.mtime }).load(Ordering::Acquire);
 	let hart_states = clint.hart_states.get();
-	if !hart_states.is_null() && target < (clint.num_harts as usize) {
+	if !hart_states.is_null() && target < (clint.harts_num as usize) {
 		let ts = unsafe { &mut *(hart_states.add(target) as *mut HartState) };
 		write_mtimecmp(ts, now, val, clint.timebase_hz);
 	}
@@ -115,7 +115,7 @@ fn sync_timer_bit_shared(
 
 /// 以共享 mtime 复核定时器中断位 ``bit`` 并给出下一次复核的 deadline。
 ///
-/// 共享 mtime 由指令计数与宿主侧空闲等待共同推进, 只增不减。本 hart 指令折算的
+/// 共享 mtime 由指令计数与宿主侧空闲等待共同推进, 只增不减。本 hart 指令换算的
 /// 时间可能落后于 mtime: 此时 mtime 尚未越过 ``cmp``, 到达 deadline 不代表定时器
 /// 到期。到期时置位并返回传入的 deadline, 未到期时清除该位并按剩余差值重设
 /// deadline, 返回的新 deadline 仍以本 hart 的指令计数为基准, 避免逐条指令读取
@@ -154,7 +154,7 @@ pub(crate) fn sync_mtip(state: &mut HartState, clint: &ConcurrentClintCtx) {
 	let cmp = (unsafe { &*clint.mtimecmp.add(hart_id) }).load(Ordering::Acquire);
 	let sstc_cmp = state.stimecmp;
 
-	//  MTIP (bit 7): CLINT mtimecmp
+	// MTIP 位 7: CLINT 的 mtimecmp
 
 	if state.waiting != 0 {
 		// 等待中的 hart 按共享 mtime 比较。其他 hart 的进度推进共享 mtime 后本 hart
@@ -176,7 +176,7 @@ pub(crate) fn sync_mtip(state: &mut HartState, clint: &ConcurrentClintCtx) {
 		sync_timer_bit_shared(state, clint, 1 << 7, cmp);
 	}
 
-	//  STIP (bit 5): SSTC stimecmp
+	// STIP 位 5: SSTC 的 stimecmp
 
 	//
 	// stimecmp 为 0 表示本 hart 未使用 sstc 定时器, 例如设备树未声明 sstc 时固件以
@@ -236,7 +236,7 @@ pub(crate) fn sync_msip(state: &mut HartState, clint: &ConcurrentClintCtx) {
 	// ``mip.MSIP``; IMSIC eip 中仍有挂起的 IPI 时不清除, 此时 MEIP 优先级更高,
 	// 先于 MSIP 投递。
 	if in_aia_active {
-		if had_edge || hid >= (clint.num_harts as usize) {
+		if had_edge || hid >= (clint.harts_num as usize) {
 			return;
 		}
 		let raw = (unsafe { &*clint.msip.add(hid) }).load(Ordering::Acquire);
@@ -254,11 +254,13 @@ pub(crate) fn sync_msip(state: &mut HartState, clint: &ConcurrentClintCtx) {
 
 	// 旧有 PLIC 模式: CLINT MSIP 为电平触发, ``mip.MSIP`` 跟随电平位的当前取值。
 	// 电平位本身只由软件经 CLINT MMIO 写入, 此处不改变它。
-	if hid >= (clint.num_harts as usize) {
+	if hid >= (clint.harts_num as usize) {
 		return;
 	}
 	let raw = (unsafe { &*clint.msip.add(hid) }).load(Ordering::Acquire);
-	if (raw & 1) != 0 {
+	// 边沿表示接收方尚未处理的软件中断: 发送方置位电平后, 接收方可能先于本次
+	// 同步清除电平, 仅按电平复核会丢失该中断.
+	if (raw & 1) != 0 || had_edge {
 		set_mip_bit(state, 1 << 3);
 	} else {
 		clear_mip_bit(state, 1 << 3);
@@ -270,30 +272,29 @@ pub(crate) fn clint_write_msip_concurrent(
 	target: usize,
 	val: u8,
 ) {
-	if target >= (clint.num_harts as usize) {
+	if target >= (clint.harts_num as usize) {
 		return;
 	}
-	let p = unsafe { &*clint.msip.add(target) };
+	store_msip_level(clint.msip as *mut u8, target, val);
 	if (val & 1) != 0 {
 		// 设置 CLINT 电平位, 并经 ``msip_pending`` 通道原子通知目标 hart。
 		// 这样避免对 ``(*states).mip`` 做非原子读改写, 进而与目标 hart 的
 		// ``sync_mtip``、``sync_msip`` 形成并发访问。
-		p.fetch_or(1, Ordering::Release);
+		crate::shared::kick_clock();
 		let pending = clint.msip_pending_slot(target);
 		if !pending.is_null() {
 			(unsafe { &*pending }).fetch_or(1 << 3, Ordering::Release);
 		}
-		// 唤醒目标 hart 的线程, 它可能正在 ``wfi_spin`` 中经 ``park_timeout`` 睡眠。
-		// 在 ``park()`` 之前调用 ``unpark()`` 是安全的, 下一次 ``park()`` 立即返回。
-		let threads = clint.hart_threads.get();
-		if !threads.is_null() && target < (clint.num_harts as usize) {
-			(unsafe { &*threads.add(target) }).unpark();
-		}
+		// 唤醒目标 hart; 唤醒计数在 eventfd 中保留, 先于等待到达也不会丢失.
+		crate::shared::kick_hart(target);
 	} else {
-		// 清除 CLINT 电平位, 该 hart 的 ``mip.MSIP`` 由下一次 ``sync_msip`` 按电平
-		// 清除。此处一并清除, 使已退出旧有 PLIC 模式或尚无 ``sync_msip`` 调用机会的
-		// hart 不会保留该位。
-		p.fetch_and(0xfe, Ordering::Release);
+		// 接收方清电平表示该次软件中断已处理, 丢弃未消费的边沿; 否则下一次
+		// sync_msip 会把 mip.MSIP 重新置位, 形成 M 模式 MSI 循环.
+		let pending = clint.msip_pending_slot(target);
+		if !pending.is_null() {
+			unsafe { &*pending }.fetch_and(!(1 << 3), Ordering::Release);
+		}
+		crate::shared::kick_clock();
 		// 发送方已设置 ``msip_pending``, 下一次 ``sync_msip`` 读到边沿后仍需按 CLINT
 		// 电平位复核, 电平已为 0 时 ``mip.MSIP`` 不再置位。
 		let hart_states = clint.hart_states.get();
@@ -346,7 +347,7 @@ pub(crate) fn try_handle_clint_concurrent(
 	if offset < 0x4000 {
 		// MSIP 区域
 		let target = (offset / 4) as usize;
-		if target >= (clint.num_harts as usize) {
+		if target >= (clint.harts_num as usize) {
 			return Some(0);
 		}
 		if !is_write {
@@ -360,7 +361,7 @@ pub(crate) fn try_handle_clint_concurrent(
 		// MTIMECMP 区域
 		let reg_offset = offset - 0x4000;
 		let target = (reg_offset / 8) as usize;
-		if target >= (clint.num_harts as usize) {
+		if target >= (clint.harts_num as usize) {
 			return Some(0);
 		}
 		let lane = reg_offset % 8;
@@ -375,6 +376,7 @@ pub(crate) fn try_handle_clint_concurrent(
 			reg.store(merged, Ordering::Release);
 			// 写入后按合并结果为目标 hart 的 MTIP 设定 deadline。
 			write_mtimecmp_for_target(clint, target, merged);
+			crate::shared::kick_clock();
 			Some(0)
 		} else {
 			Some(extract_lane(reg.load(Ordering::Relaxed), lane, size))
@@ -402,7 +404,7 @@ pub struct ClintCtx {
 	pub mtimecmp: *mut u64,
 	pub msip: *mut u8,
 	pub states: *mut HartState,
-	pub num_harts: u32,
+	pub harts_num: u32,
 	/// mtime 时钟源频率, 单位为 Hz; 为 0 表示未提供时钟源,
 	/// 此时不推进时钟。用于 mtimecmp 写入后把 MTIP deadline 换算到指令计数空间。
 	pub timebase_hz: u64,
@@ -417,12 +419,45 @@ pub struct ClintCtx {
 	/// 指向并发 MSIP 待处理数组的引用,
 	/// 在压缩指令路径写入 IMSIC seteipnum 时, 用于唤醒目标 hart。
 	pub msip_pending: Cell<*const std::sync::atomic::AtomicU64>,
-	/// 指向并发 hart 线程句柄的引用, 用于从 WFI 的 ``park_timeout`` 唤醒时调用
-	/// ``unpark()``。由并发加速执行引擎中的 ``exec_compressed_concurrent`` 填充。
+	/// 指向并发 hart 线程句柄的引用, 未登记 eventfd 时以 ``unpark()`` 唤醒.
+	/// 由并发加速执行引擎中的 ``exec_compressed_concurrent`` 填充。
 	pub hart_threads: Cell<*const std::thread::Thread>,
 	/// 指向并发每 hart HartState 数组的引用, 用于跨 hart 修改 IMSIC eip。由并发加速
 	/// 执行引擎中的 ``exec_compressed_concurrent`` 填充。
 	pub hart_states: Cell<*const crate::state::HartState>,
+}
+
+/// 写入 CLINT MSIP 的电平位, 并维护边沿计数.
+///
+/// 字节编码为 ``level | (edge << 1)``: 置位时只有电平由 0 变 1 才把边沿计数
+/// 按 128 取模加一; 清除时只清电平, 保留边沿计数. 并发路径与压缩指令路径共用
+/// 本函数, 两侧对同一次软件中断看到相同的边沿.
+#[inline]
+fn store_msip_level(msip: *mut u8, target: usize, val: u8) {
+	let p = unsafe { &*(msip.add(target) as *const AtomicU8) };
+	if (val & 1) != 0 {
+		let mut cur = p.load(Ordering::Acquire);
+		loop {
+			let edge = (cur >> 1) & 0x7F;
+			let next_edge = if (cur & 1) == 0 {
+				(edge + 1) & 0x7F
+			} else {
+				edge
+			};
+			let next = 1 | (next_edge << 1);
+			match p.compare_exchange_weak(
+				cur,
+				next,
+				Ordering::AcqRel,
+				Ordering::Acquire,
+			) {
+				Ok(_) => break,
+				Err(v) => cur = v,
+			}
+		}
+	} else {
+		p.fetch_and(!1, Ordering::Release);
+	}
 }
 
 /// 为目标 hart 写 MSIP 并更新其 mip, 在目标为另一个 hart 时设置跨 hart 让出标志。
@@ -433,25 +468,36 @@ pub(crate) fn clint_write_msip(
 	current: usize,
 	val: u8,
 ) {
-	if target >= (clint.num_harts as usize) {
+	if target >= (clint.harts_num as usize) {
 		return;
 	}
+	store_msip_level(clint.msip, target, val);
 	if clint.states.is_null() {
-		unsafe {
-			let atomic_msip = clint.msip as *const AtomicU8;
-			(*atomic_msip.add(target)).store(val, Ordering::Release);
-		}
 		return;
 	}
-	unsafe {
-		*clint.msip.add(target) = val;
-	}
-	let ts = unsafe { &mut *clint.states.add(target) };
+	// 目标 hart 由另一个线程持有, 只经原子字段访问其 mip.
+	let ts = unsafe { &*(clint.states.add(target) as *const HartState) };
+	let base = clint.msip_pending.get();
+	let slot = if base.is_null() {
+		std::ptr::null()
+	} else {
+		unsafe { base.add(target * MSIP_PENDING_STRIDE) }
+	};
 	if val == 0 {
+		// 接收方清除电平即表示该次软件中断已处理, 同时丢弃边沿, 避免已处理
+		// 的中断再次投递.
+		if !slot.is_null() && target == current {
+			unsafe { (*slot).store(0, Ordering::Release) };
+		}
 		ts.mip.fetch_and(!(1 << 3), Ordering::AcqRel);
 		return;
 	}
 	ts.mip.fetch_or(1 << 3, Ordering::AcqRel);
+	if !slot.is_null() {
+		unsafe { (*slot).fetch_or(1 << 3, Ordering::Release) };
+	}
+	crate::shared::kick_hart(target);
+	crate::shared::kick_clock();
 	if target != current {
 		clint.yield_for_ipi.set(true);
 		clint.ipi_sender_hart.set(current as u8);
@@ -476,7 +522,7 @@ pub(crate) fn try_handle_clint(
 
 	if offset < 0x4000 {
 		let hart_id = (offset / 4) as usize;
-		if hart_id >= (clint.num_harts as usize) {
+		if hart_id >= (clint.harts_num as usize) {
 			return Some(0);
 		}
 		if is_write == 0 {
@@ -492,7 +538,7 @@ pub(crate) fn try_handle_clint(
 		return Some(0);
 	} else if offset < 0xbff8 {
 		let hart_id = usize::try_from((offset - 0x4000) / 8).unwrap_or(usize::MAX);
-		if hart_id >= (clint.num_harts as usize) {
+		if hart_id >= (clint.harts_num as usize) {
 			return Some(0);
 		}
 		if is_write == 0 {
@@ -501,7 +547,7 @@ pub(crate) fn try_handle_clint(
 		unsafe {
 			*clint.mtimecmp.add(hart_id) = write_data;
 		}
-		if hart_id < (clint.num_harts as usize) && !clint.states.is_null() {
+		if hart_id < (clint.harts_num as usize) && !clint.states.is_null() {
 			let t = unsafe { &mut *clint.states.add(hart_id) };
 			// 写入后为目标 hart 的 MTIP 设定 deadline。
 			write_mtimecmp(
@@ -510,6 +556,7 @@ pub(crate) fn try_handle_clint(
 				write_data,
 				clint.timebase_hz,
 			);
+			crate::shared::kick_clock();
 		}
 		return Some(0);
 	} else if offset < 0xc000 && is_write == 0 {
@@ -543,9 +590,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp.as_ptr(),
 			msip: msip.as_ptr(),
-			num_harts: NUM_HARTS as u32,
+			harts_num: NUM_HARTS as u32,
 			msip_pending: Cell::new(slots.as_ptr()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -603,9 +651,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			msip: &msip_byte as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -645,9 +694,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			msip: &msip_byte as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -681,9 +731,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			msip: &msip_byte as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(slots.as_ptr()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -692,6 +743,8 @@ mod tests {
 
 		clint_write_msip_concurrent(&clint, 0, 1);
 		msip_byte.store(0, Ordering::Release);
+		// 接收方清除电平的同时丢弃边沿.
+		slots[0].store(0, Ordering::Release);
 
 		sync_msip(&mut state, &clint);
 
@@ -723,9 +776,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			msip: &msip as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -766,9 +820,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			msip: &msip as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -827,9 +882,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp.as_ptr(),
 			msip: &msip as *const AtomicU8,
-			num_harts: 2,
+			harts_num: 2,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(states.as_mut_ptr() as *const HartState),
@@ -882,9 +938,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp as *const AtomicU64,
 			msip: &msip as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -983,9 +1040,10 @@ mod tests {
 		ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp as *const AtomicU64,
 			msip: msip as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -997,7 +1055,7 @@ mod tests {
 	///
 	/// 设备树未声明 sstc 时, 固件以 mtimecmp 承担定时器, MTI 陷态处理函数在事件未
 	/// 到期时既不重装 mtimecmp 也不清除 MTIP。共享 mtime 由指令计数与宿主侧空闲等待
-	/// 共同推进, 只增不减: 空闲等待推进 mtime 之后, 本 hart 指令折算的时间落后于
+	/// 共同推进, 只增不减: 空闲等待推进 mtime 之后, 本 hart 指令换算的时间落后于
 	/// mtime, 按指令计数到达 deadline 时 mtime 尚未越过 mtimecmp。此时置位 MTIP 会使
 	/// hart 从陷态返回后立即再次陷入, 受调试程序不再前进。
 	#[test]

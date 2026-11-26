@@ -36,6 +36,7 @@ class TLBLine(CacheLineBase):
            不匹配表示该条目已被 SFENCE.VMA 失效
     """
 
+    valid: bool = False
     ppn: int = 0
     perm: int = 0
     level: int = 0
@@ -148,7 +149,6 @@ class TLB(CacheBase):
         victim.mdid = mdid
         victim.asid = asid
         victim.valid = True
-        victim.dirty = False
         victim.last_access = self._clock
         self._tag_to_idx[vpn] = idx
 

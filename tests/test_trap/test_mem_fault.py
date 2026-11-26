@@ -843,7 +843,7 @@ class TestBusErrorOnUnmappedAccess:
 
     @pytest.fixture
     def emu(self) -> Emulator:
-        emu = Emulator(num_harts=1)
+        emu = Emulator(harts_num=1)
         return emu
 
     def test_load_from_unmapped_addr_traps(self, emu):

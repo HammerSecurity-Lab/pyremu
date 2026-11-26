@@ -14,9 +14,6 @@ from pyremu.disasm.common import (
 )
 from pyremu.utils.str_aux import fmt_addr
 
-#  R-type 编码表 — funct3 -> (func7 -> mnemonic)
-
-
 _R_FUNCT3_MAP: dict[int, dict[int, str]] = {
     0b000: {0x00: "add", 0x01: "mul", 0x20: "sub"},
     0b001: {
@@ -59,9 +56,6 @@ def dis_rtype(instr: int) -> str:
     return (
         f"{mnemonic:<12} {rd_name(instr)}, {rs1_name(instr)}, {rs2_name(instr)}"
     )
-
-
-#  I-type ALU (op_imm)
 
 
 _IMM_FUNCT3_MAP: dict[int, str] = {

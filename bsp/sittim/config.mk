@@ -15,6 +15,12 @@ SCHED_FREQ ?= 1000
 # 	0: 表示不受限制
 TIME_QUOTA ?= 1000
 
+## 浮点支持
+# 载荷使用浮点指令时置 true: 线程切换时保存与恢复 32 个浮点寄存器与 fcsr.
+# 置 false 时不汇编浮点现场代码, 载荷不得使用浮点指令;
+# 平台未实现 F 与 D 扩展时须置 false.
+FPU_ENABLE ?= true
+
 ## UART 配置
 # MMIO 基址, 与注册 UART 设备的地址相同.
 #   UART_BASE  — 在该地址注册 UART 设备.

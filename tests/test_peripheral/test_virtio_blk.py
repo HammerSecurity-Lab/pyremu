@@ -1000,7 +1000,7 @@ class TestPlicInterrupt:
     def test_completion_raises_plic_irq(
         self, disk_image, mem_read, mem_write, guest_ram
     ):
-        plic = PLIC(num_sources=128, num_contexts=2)
+        plic = PLIC(irqs_num=128, num_contexts=2)
         vblk = VirtIOBlock(
             image_path=disk_image,
             mem_read=mem_read,
@@ -1015,7 +1015,7 @@ class TestPlicInterrupt:
     def test_ack_lowers_plic_irq(
         self, disk_image, mem_read, mem_write, guest_ram
     ):
-        plic = PLIC(num_sources=128, num_contexts=2)
+        plic = PLIC(irqs_num=128, num_contexts=2)
         vblk = VirtIOBlock(
             image_path=disk_image,
             mem_read=mem_read,
@@ -1204,7 +1204,7 @@ class TestIrqReportPath:
     @pytest.fixture
     def emu(self, disk_image: str) -> Emulator:
         cfg = PlatformConfig(
-            num_harts=1,
+            harts_num=1,
             periph=PeripheralConfig(virtio_blk_base=_VBLK_EMU_BASE),
             disk_image=disk_image,
         )

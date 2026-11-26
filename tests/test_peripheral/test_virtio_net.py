@@ -917,7 +917,7 @@ class TestInterrupt:
 
     @pytest.fixture
     def net_with_plic(self, mem_read, mem_write) -> tuple[VirtIONet, PLIC]:
-        plic = PLIC(num_sources=128, num_contexts=2)
+        plic = PLIC(irqs_num=128, num_contexts=2)
         _enable_plic_m_context(plic, VIRTIO_NET_S_IRQ)
         net = VirtIONet(
             mem_read=mem_read,
@@ -991,7 +991,7 @@ class TestInterrupt:
         且一张卡拉高线时另一张卡的源保持不挂起。
         """
         assert VIRTIO_NET_M_IRQ != VIRTIO_NET_S_IRQ
-        plic = PLIC(num_sources=128, num_contexts=2)
+        plic = PLIC(irqs_num=128, num_contexts=2)
         _enable_plic_m_context(plic, VIRTIO_NET_S_IRQ)
         _enable_plic_m_context(plic, VIRTIO_NET_M_IRQ)
         debuggee = VirtIONet(

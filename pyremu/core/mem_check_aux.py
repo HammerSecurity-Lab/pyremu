@@ -646,7 +646,7 @@ class MemoryAccessOps(TrapOps):
             (pa1, first_size), (pa2, second_size) = self._translate_cross_page(
                 addr, size, is_write=True
             )
-            self.clear_reservation()
+            self.clear_all_reservations()
             self.mem_write_phy(pa1, data[:first_size])
             self.mem_write_phy(pa2, data[first_size:])
             return
@@ -683,11 +683,10 @@ class MemoryAccessOps(TrapOps):
             )
             raise AccessFaultError
 
-        # RISC-V spec §8.2: any store by any hart invalidates all LR
-        # reservations on that hart.  Without this, an LR in Python mode
-        # followed by a store (to any address) would leave the reservation
-        # intact, allowing a subsequent SC to succeed when it should fail.
-        self.clear_reservation()
+        # RISC-V 规范 §8.2: 任一 hart 的存储使全部 hart 的 LR/SC 预留失效.
+        # 各 hart 交错执行时, 只清除本 hart 的预留会让另一个 hart 在 LR 之后、
+        # SC 之前的存储不可见.
+        self.clear_all_reservations()
         self.mem_write_phy(pa, data)
 
     #  取指地址翻译 (VA -> PA via itlb -> page walk)

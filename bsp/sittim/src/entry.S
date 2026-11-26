@@ -1,5 +1,3 @@
-// 飞地 S-mode 入口与陷态向量。
-
 .macro SAVE_CONTEXT
     addi sp, sp, -264
     sd   x0,  0(sp)

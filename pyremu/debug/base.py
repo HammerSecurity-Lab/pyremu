@@ -47,6 +47,9 @@ from pyremu.emulator import Emulator
 from pyremu.utils.parse_bin import FirmwareImage
 from pyremu.utils.str_aux import hex_addr
 
+# 未配置路径时使用的文件名, 位于用户主目录下.
+HISTORY_FILE_NAME = ".pyremu_history"
+
 
 def init_sym_mod_dir() -> str | None:
     """符号候选目录的初始值: 进程的当前工作目录; 取不到时取当前用户的主目录.
@@ -58,10 +61,6 @@ def init_sym_mod_dir() -> str | None:
         return os.getcwd()
     except OSError:
         return os.environ.get("HOME") or None
-
-
-# 未配置路径时使用的文件名, 位于用户主目录下.
-HISTORY_FILE_NAME = ".pyremu_history"
 
 
 def history_file_path() -> Path:
@@ -250,7 +249,7 @@ class DebuggerBase(SharedAttrs):
         # 终端 ISIG 关闭后键盘 Ctrl+C (0x03) 作为普通字节透传给受调试程序,
         # 不经信号路径; Ctrl+Q 停止由 termio 的 notify_emu_stop 直连置位
         # stop_flag, 同样不经信号. 此 SIGINT handler 仅覆盖 stdin 未转发的
-        # 场景 (终端仍生成 SIGINT).
+        # 场景.
         signal.signal(signal.SIGINT, self._sigint_run)
 
         if not self._stdin_forward:
@@ -269,8 +268,8 @@ class DebuggerBase(SharedAttrs):
         if os.isatty(self._stdin_fd):
             self._saved_term_attrs = termios.tcgetattr(self._stdin_fd)
             attrs = termios.tcgetattr(self._stdin_fd)
-            # iflag: 清除输入转换; ICRNL 保留 (受调试程序控制台可能未初始化
-            # \r 到 \n 的转换)
+            # iflag: 清除输入转换; ICRNL 保留，用于处理
+            # 受调试程序控制台可能未初始化\r 到 \n 的转换
             attrs[0] = (
                 attrs[0]
                 & ~(
@@ -297,22 +296,23 @@ class DebuggerBase(SharedAttrs):
             attrs[6][termios.VTIME] = 0
             termios.tcsetattr(self._stdin_fd, termios.TCSANOW, attrs)
 
-        # 启动 native termio 线程接管 stdin (事件驱动, 零轮询). 启动失败
-        # (libtermio.so 缺失 / stdin 非 TTY) 时回退到 Python select daemon.
+        # 启动 native termio 线程接管 stdin. 启动失败时
+        # 回退到 Python select daemon.
         if self._emu._termio:
             self._emu._termio.start()
-        # TermIO daemon 已接管 stdin (native 模式), Python daemon 不需要再读.
+        # TermIO daemon 已接管 stdin, Python daemon 不需要再读.
         if self._emu._termio is None or not self._emu._termio.native_active:
             self._start_stdin_daemon()
 
     def _restore_term(self) -> None:
         """恢复 _enter_run_mode 保存的终端属性."""
         with suppress(OSError, termios.error):
-            if self._saved_term_attrs:
-                termios.tcsetattr(
-                    self._stdin_fd, termios.TCSANOW, self._saved_term_attrs
-                )
-                self._saved_term_attrs = None
+            if self._saved_term_attrs is None:
+                return
+            termios.tcsetattr(
+                self._stdin_fd, termios.TCSANOW, self._saved_term_attrs
+            )
+            self._saved_term_attrs = None
 
     @staticmethod
     def _uart_tx(text: str) -> None:
@@ -360,9 +360,7 @@ class DebuggerBase(SharedAttrs):
 
     def _start_stdin_daemon(self) -> None:
         """启动 stdin daemon 线程 (在 cbreak 终端设置之后调用)."""
-        if self._stdin_daemon_running:
-            return
-        if self._emu.uart is None:
+        if self._stdin_daemon_running or self._emu.uart is None:
             return
         self._stdin_daemon_running = True
         self._stdin_daemon_thread = threading.Thread(
@@ -374,10 +372,11 @@ class DebuggerBase(SharedAttrs):
     def _stop_stdin_daemon(self) -> None:
         """停止 stdin daemon 线程 (在恢复终端之前调用)."""
         self._stdin_daemon_running = False
-        if self._stdin_daemon_thread:
-            self._emu._wake_event.set()  # 唤醒 select 使其检查 running 标志
-            self._stdin_daemon_thread.join(timeout=1.0)
-            self._stdin_daemon_thread = None
+        if self._stdin_daemon_thread is None:
+            return
+        self._emu._wake_event.set()  # 唤醒 select 使其检查 running 标志
+        self._stdin_daemon_thread.join(timeout=1.0)
+        self._stdin_daemon_thread = None
 
     def _feed_uart_stdin(self) -> bool:
         """非阻塞读取 stdin 并转发到 UART RX FIFO.
@@ -599,7 +598,7 @@ class DebuggerBase(SharedAttrs):
         self._enter_repl_mode()
         banner = (
             f"[bold]pyremu rvdbg[/] — "
-            f"{self._emu.num_harts} hart(s), "
+            f"{self._emu.harts_num} hart(s), "
             f"RAM {hex_addr(self._emu.bus._ram_base)}-"
             f"{hex_addr(self._emu.bus._ram_end)}, "
             f"固件: {hex_addr(self.hart.pc)}"

@@ -11,7 +11,7 @@
 //! 不在覆盖范围内的一项: 飞地内 [`thread::block_current`] 在没有其它可运行线程时经
 //! [`ecall_aux::enclave_call_suspend`] 让出宿主, 该让出在主机侧没有对应行为, 替身只记录
 //! 调用。故走到该让出的用例以「不产生该调用」为断言, 其余用例在阻塞之前先经
-//! [`thread::clone_thread`] 登记一个可运行线程, 使阻塞按登记切换目标并返回这条路径结束。
+//! [`thread::clone_handler`] 登记一个可运行线程, 使阻塞按登记切换目标并返回这条路径结束。
 //!
 
 #![allow(dead_code)]
@@ -244,7 +244,7 @@ mod tests {
 			sp_before_trap: 0,
 		};
 		let external =
-			thread::clone_thread(&gprs, CLONE_VM | CLONE_THREAD, 0, 0, 0, 0);
+			thread::clone_handler(&gprs, CLONE_VM | CLONE_THREAD, 0, 0, 0, 0);
 		thread::tests::clear_switch();
 		(external - 1) as usize
 	}

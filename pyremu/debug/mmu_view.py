@@ -61,13 +61,12 @@ class MmuViewOps(SharedAttrs):
         )
 
     def cmd_pmp(self) -> None:
-        """显示所有 PMP 条目的保护地址范围与权限 (含原始寄存器值).
+        """显示所有 PMP 条目的保护地址范围与权限.
 
         RWX 列的三个字符依序对应 R、W、X, 未置位的位置写 ``-``; 锁定位可由 cfg
         列的原始字节直接读出.
         """
-        h = self.hart
-        num = h._pmp.num_entries if h._pmp else 0
+        num = self.hart._pmp.num_entries if self.hart._pmp else 0
 
         if num == 0:
             self._console.print("[dim]PMP num_entries=0[/]")
@@ -88,7 +87,7 @@ class MmuViewOps(SharedAttrs):
 
         active_count = 0
         for i in range(num):
-            row, is_active = self._pmp_entry_row(h, i)
+            row, is_active = self._pmp_entry_row(self.hart, i)
             active_count += is_active
             tbl.add_row(*row)
 
@@ -148,13 +147,13 @@ class MmuViewOps(SharedAttrs):
         """按匹配模式与长度给出起始地址、结束地址与长度三列."""
         if a_mode == PMP_A_OFF:
             return "-", "-", "-"
-        if size > 0:
-            return (
-                f"0x{base:016x}",
-                f"0x{mask64(base + size):016x}",
-                fmt_size(size),
-            )
-        return f"0x{base:016x}", "0x0000000000000000", "-"
+        if size <= 0:
+            return f"0x{base:016x}", "0x0000000000000000", "-"
+        return (
+            f"0x{base:016x}",
+            f"0x{mask64(base + size):016x}",
+            fmt_size(size),
+        )
 
     def cmd_satp(self) -> None:
         """显示当前 satp 的 MODE / ASID / PPN 解码."""
@@ -243,12 +242,11 @@ class MmuViewOps(SharedAttrs):
         """读取一级页表项并追加输出; 该级页表不可读时返回 None."""
         raw = self._emu.bus.try_read(table_pa, 4096)
         if raw is None:
-            if level == 1:
-                out.append("[red]根页表不可读[/]")
-            else:
-                out.append(
-                    f"[red]L{level} 页表 (PA=0x{table_pa:016x}) 不可读[/]"
-                )
+            out.append(
+                "[red]根页表不可读[/]"
+                if level == 1
+                else f"[red]L{level} 页表 (PA=0x{table_pa:016x}) 不可读[/]"
+            )
             return None
         pte = int.from_bytes(
             raw[index * 8 : index * 8 + 8], "little", signed=False

@@ -10,7 +10,7 @@ from unittest import mock
 import pytest
 
 from pyremu.disasm import Opc
-from pyremu.generic_ops import (
+from pyremu.nexus import (
     CompressedFields,
     decode_compressed,
     pte_parse,

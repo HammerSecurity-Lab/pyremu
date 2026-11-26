@@ -58,6 +58,9 @@ pub struct FfiClintCtx {
 	/// 加速执行内按本 hart 本轮已执行的指令数 instr_delta 换算 mtime:
 	/// target = time_base_val + instr_delta * timebase_hz * NS_PER_INSTR / NS_PER_SEC
 	pub timebase_hz: u64,
+	/// 指令计数换算 mtime 时不足以整除时间单位的小数部分.
+	/// 由调用方持有并跨轮保留, 使短轮次不丢失累计的计算结果.
+	pub mtime_frac: *mut u64,
 }
 
 /// 跨 FFI 边界的 PLIC 状态. Rust 就地更新优先级、pending、使能、
@@ -71,11 +74,11 @@ pub struct FfiClintCtx {
 pub struct FfiPlicCtx {
 	/// PLIC 的 MMIO 基址; 取 0 表示不存在 PLIC 设备.
 	pub base: u64,
-	/// 中断源个数; 中断源 0 保留, 有效中断源为 1..=num_sources.
-	pub num_sources: u32,
+	/// 中断源个数; 中断源 0 保留, 有效中断源为 1..=irqs_num.
+	pub irqs_num: u32,
 	/// 上下文个数; 每个 hart 通常有 2 个, 分别为 M 模式与 S 模式.
 	pub num_contexts: u32,
-	/// 每个中断源的优先级. 索引范围 0..=num_sources.
+	/// 每个中断源的优先级. 索引范围 0..=irqs_num.
 	pub priority: *mut u8,
 	/// 每个中断源的 pending 标志, 与 Python 设备侧的 set_irq 共享.
 	pub pending: *mut u8,
@@ -83,7 +86,7 @@ pub struct FfiPlicCtx {
 	pub level: *mut u8,
 	/// 每个上下文的中断使能位图: enable[ctx * num_words + word_idx], 每个元素为一个 u32 字,
 	/// 位 i 对应中断源 word_idx * 32 + i; 中断源 0 保留.
-	/// num_words = (num_sources + 31) / 32
+	/// num_words = (irqs_num + 31) / 32
 	pub enable: *mut u32,
 	/// 每个上下文的阈值.
 	pub threshold: *mut u8,
@@ -125,12 +128,14 @@ pub struct FfiUartCtx {
 	pub rx_fifo_len: u32,
 	/// 兼容性字段, 取 -1 表示未设置
 	pub tx_notify_fd: i32,
+	/// 发送输出 eventfd: 每写入一个发送条目后增加其计数, 由终端线程写入 stdout.
+	pub tx_stdout_fd: i32,
 	/// 取非 0 时 Rust 只写发送环形缓冲区, 不调用 libc::write 写标准输出;
-	/// 标准输出由 Python 的 _tx_callback 负责.
+	/// 标准输出由 Python 的 UART 待发送队列提交.
 	pub no_stdout: u8,
 	/// 接收通知标志. TermIO 守护线程把标准输入的新字节写入接收环形缓冲区后置位.
-	/// ``hart_worker`` 每轮读取该标志: IMSIC 独占外部中断线路时置位即结束本轮,
-	/// 退出原因为 ``exit_reason::RX_WAIT``; 进入 WFI 等待前的检查也以该标志作为唤醒条件.
+	/// 进入 WFI 等待前的检查以该标志作为唤醒条件; 字节由接收守护线程搬入
+	/// UART FIFO, 中断经中断控制器在本轮内投递.
 	pub rx_notify: *mut u8,
 }
 
@@ -141,11 +146,21 @@ unsafe impl Sync for FfiUartCtx {}
 /// 跨 FFI 边界的各设备 MMIO 地址范围.
 ///
 /// 由 ``FfiDevicesCtx`` 携带.
+/// 一个设备地址窗口.
+#[repr(C)]
+pub struct DevAddrInfo {
+	pub base: u64,
+	pub end: u64,
+	pub attr: u64,
+	pub data_len: u64,
+	pub data: *const u8,
+}
+
+/// 跨 FFI 传递的设备窗口表.
 #[repr(C)]
 pub struct DevMMIOAddrInfo {
-	pub bases: *const u64,
-	pub ends: *const u64,
-	pub num: u8,
+	pub addrs: *const DevAddrInfo,
+	pub num: u64,
 }
 
 /// 处理受调试程序发起的 ecall.
@@ -161,7 +176,12 @@ pub trait FfiDevCtx: Send + Sync {
 	/// 尝试加速处理 ecall. 返回 ``Some(advance)`` 表示已处理,
 	/// advance 为指令前进的字节数, 通常为 4; 返回 ``None`` 表示未处理,
 	/// 调用方转入通用 trap 投递.
-	fn try_ecall(&self, state: &mut HartState, ext_id: u64, func_id: u64) -> Option<u64>;
+	fn try_ecall(
+		&self,
+		state: &mut HartState,
+		ext_id: u64,
+		func_id: u64,
+	) -> Option<u64>;
 
 	/// 设备名称.
 	fn name(&self) -> &'static str;
@@ -172,7 +192,12 @@ pub trait FfiDevCtx: Send + Sync {
 /// 受调试程序经 SBI 控制台输出字符时不写 UART TXDATA, 因而不退出加速执行;
 /// 发送环形缓冲区不可写入时返回 ``None``, 由调用方转入通用 trap 投递.
 impl FfiDevCtx for FfiUartCtx {
-	fn try_ecall(&self, state: &mut HartState, ext_id: u64, func_id: u64) -> Option<u64> {
+	fn try_ecall(
+		&self,
+		state: &mut HartState,
+		ext_id: u64,
+		func_id: u64,
+	) -> Option<u64> {
 		// SBI 传统 putchar: ext_id 为 0x01, func_id 为 0, a0 为字符.
 		if ext_id != 0x01 || func_id != 0 {
 			return None;
@@ -274,7 +299,7 @@ pub struct FfiExtIrqCtx {
 #[repr(C)]
 pub struct FfiHartCtx {
 	pub states: *mut HartState,
-	pub num_harts: u32,
+	pub harts_num: u32,
 	pub instr_group: *mut InstrToBeExec,
 	pub stop_flag: *const u8,
 	pub ext_irq: *mut FfiExtIrqCtx,
@@ -301,6 +326,12 @@ pub struct FfiDevicesCtx {
 	pub uart: *const FfiUartCtx,
 	pub virtio: *const FfiVirtIoCtx,
 	pub watchdog: *const FfiWatchdogCtx,
+	/// APLIC 的 MMIO 基址; 为 0 时不注册 APLIC.
+	pub aplic_base: u64,
+	/// 按源号索引的 EOI 重投目标表; 空指针表示无 APLIC.
+	pub aplic_eoi: *const u64,
+	pub aplic_num: u32,
+	pub _aplic_pad: u32,
 }
 
 /// 跨 FFI 边界传递的断点配置.
@@ -329,6 +360,7 @@ pub(crate) static EMPTY_UART: FfiUartCtx = FfiUartCtx {
 	rxctrl: 0,
 	rx_fifo_len: 0,
 	tx_notify_fd: -1,
+	tx_stdout_fd: -1,
 	no_stdout: 0,
 	rx_notify: std::ptr::null_mut(),
 };

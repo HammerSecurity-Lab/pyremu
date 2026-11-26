@@ -9,6 +9,7 @@ import pytest
 from pyremu.utils.wrapper import (
     die_if_err,
     print_exc_on_err,
+    raise_as,
     seize_err_if_any,
     seize_val_err,
     silent_on_err,
@@ -180,3 +181,26 @@ class TestPrintExcOnErr:
 
         assert print_exc_on_err(boom)(Plain()) is None
         assert "Traceback (most recent call last)" in capsys.readouterr().out
+
+
+class TestRaiseAs:
+    def test_replaces_exception_and_keeps_cause(self):
+        with pytest.raises(KeyError) as exc_info:
+            with raise_as(ValueError, KeyError("converted")):
+                raise ValueError("original")
+        assert exc_info.value.args == ("converted",)
+        assert isinstance(exc_info.value.__cause__, ValueError)
+        assert str(exc_info.value.__cause__) == "original"
+
+    def test_untouched_exception_propagates(self):
+        with pytest.raises(TypeError):
+            with raise_as(ValueError, KeyError("converted")):
+                raise TypeError("other")
+
+    def test_accepts_multiple_exception_types(self):
+        with pytest.raises(KeyError):
+            with raise_as(
+                (ValueError, TypeError),
+                KeyError("converted"),
+            ):
+                raise TypeError("other")

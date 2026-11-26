@@ -157,7 +157,9 @@ fn imm_c0(h: u64, funct3: u8) -> u64 {
 		}
 		2 | 6 => {
 			// C.LW 与 C.SW: uimm[5:3|2|6]
-			(((h >> 6) & 0x1) << 2) | (((h >> 10) & 0x7) << 3) | (((h >> 5) & 0x1) << 6)
+			(((h >> 6) & 0x1) << 2)
+				| (((h >> 10) & 0x7) << 3)
+				| (((h >> 5) & 0x1) << 6)
 		}
 		1 | 3 | 5 | 7 => {
 			// C.FLD、C.LD、C.FSD 与 C.SD: uimm[5:3|6|7]
@@ -228,11 +230,15 @@ fn imm_c2(h: u64, funct3: u8, bit12: u8, bits_6_2: u64) -> (u64, u64) {
 		}
 		1 | 3 => {
 			// C.FLDSP 与 C.LDSP: uimm[5|4:3|8:6]
-			(((h >> 2) & 0x7) << 6) | (((h >> 12) & 0x1) << 5) | (((h >> 5) & 0x3) << 3)
+			(((h >> 2) & 0x7) << 6)
+				| (((h >> 12) & 0x1) << 5)
+				| (((h >> 5) & 0x3) << 3)
 		}
 		2 => {
 			// C.LWSP: uimm[7:6|5|4:2]
-			(((h >> 2) & 0x3) << 6) | (((h >> 12) & 0x1) << 5) | (((h >> 4) & 0x7) << 2)
+			(((h >> 2) & 0x3) << 6)
+				| (((h >> 12) & 0x1) << 5)
+				| (((h >> 4) & 0x7) << 2)
 		}
 		_ => 0,
 	};
@@ -297,7 +303,8 @@ pub extern "C" fn decode_compressed(half: u16) -> CompressedFields {
 	let sf = ((h >> 10) & 0x3) as u8;
 	let bit65 = ((h >> 5) & 0x3) as u8;
 
-	let (imm, imm2) = decode_comp_imm(h, quadrant, funct3, bit12, bits_6_2, bits_11_7);
+	let (imm, imm2) =
+		decode_comp_imm(h, quadrant, funct3, bit12, bits_6_2, bits_11_7);
 
 	CompressedFields {
 		imm,
@@ -312,6 +319,39 @@ pub extern "C" fn decode_compressed(half: u16) -> CompressedFields {
 		sf,
 		bit12,
 		bit65,
+	}
+}
+
+/// 解码 32 位指令并写入调用方提供的结构体.
+///
+/// # Safety
+///
+/// `out` 必须为空或指向可写的 `DecodedFields`.
+#[no_mangle]
+pub unsafe extern "C" fn decode_fields_into(instr: u32, out: *mut DecodedFields) {
+	if out.is_null() {
+		return;
+	}
+	unsafe {
+		out.write(decode_fields(instr));
+	}
+}
+
+/// 解码 16 位压缩指令并写入调用方提供的结构体.
+///
+/// # Safety
+///
+/// `out` 必须为空或指向可写的 `CompressedFields`.
+#[no_mangle]
+pub unsafe extern "C" fn decode_compressed_into(
+	half: u16,
+	out: *mut CompressedFields,
+) {
+	if out.is_null() {
+		return;
+	}
+	unsafe {
+		out.write(decode_compressed(half));
 	}
 }
 

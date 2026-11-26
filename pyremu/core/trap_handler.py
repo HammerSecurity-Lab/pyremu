@@ -210,14 +210,9 @@ class TrapOps:
         is_interrupt: bool,
     ) -> None:
         """将 trap 投递到 M 模式: 保存上下文到 M 模式 CSR 并跳转 mtvec."""
-        # 保存当前 PC
-        self.mepc_val = self.pc
-
-        # 设置 mcause
-        self.mcause_val = code
-
-        # 设置 mtval
-        self.mtval_val = tval
+        self.mepc_val = self.pc  # 保存当前 PC
+        self.mcause_val = code  # 设置 mcause
+        self.mtval_val = tval  # 设置 mtval
 
         # 更新 mstatus:
         #   MPIE <- MIE
@@ -287,9 +282,12 @@ class TrapOps:
         地址按同一段字节读取.
         """
         bus = self._bus
-        if bus is None or size < 1:
-            return b"\x00" * size
-        if not bus.is_ram_addr(pa) or not bus.is_ram_addr(pa + size - 1):
+        if (
+            bus is None
+            or size < 1
+            or not bus.is_ram_addr(pa)
+            or not bus.is_ram_addr(pa + size - 1)
+        ):
             return b"\x00" * size
         return bus.read_ram_direct(pa, size)
 
@@ -406,14 +404,7 @@ class TrapOps:
         # MPP设置为U模式
         mstatus &= ~MSTATUS_MPP
         self.mstatus_val = mstatus
-
         self.pc = mask64(self.mepc_val)
-
-        # 不在此处清除 _wfi_woken.
-        # _wfi_woken 由 deliver_trap 在从 WFI 唤醒时置位, 意在让紧随其后的
-        # handle_wfi 将 WFI 视为 NOP 并推进 PC, 从而允许 while (...) wfi()
-        # 轮询循环在 trap handler 返回后重新检查状态条件.
-        # 若在此处提前清除, handle_wfi 将看不到该标记, hart 立即重回睡眠.
 
     def trap_sret(
         self,
@@ -424,12 +415,9 @@ class TrapOps:
         在 S/M 模式下合法; U 模式下触发 IllInstr.
         mstatus.TSR=1 时 S 模式执行触发 IllInstr, M 模式不受该位约束.
         """
-        if self.mode == RiscvMode.U:
-            self.deliver_trap(
-                TrapType.IllInstr, tval=0x10200073, is_interrupt=False
-            )
-            return
-        if self.mode == RiscvMode.S and self.mstatus_val & MSTATUS_TSR:
+        if self.mode == RiscvMode.U or (
+            self.mode == RiscvMode.S and self.mstatus_val & MSTATUS_TSR
+        ):
             self.deliver_trap(
                 TrapType.IllInstr, tval=0x10200073, is_interrupt=False
             )
@@ -540,15 +528,15 @@ class TrapOps:
         唤醒时置位 _wfi_woken, 供紧随其后执行的第一条 WFI 按 NOP 处理, 使
         while (cond) wfi(); 形式的循环得以重新检查条件.
         """
-        if not self._waiting or self._halted or self._interrupt_ctrl is None:
-            return False
-
-        hw_mip_bits = self.mip_val & HW_MIP_MASK
-        # 没有任何硬件中断源挂起时不唤醒
-        if hw_mip_bits == 0:
-            return False
-        # 唤醒条件取 mip & mie
-        if (self.mip_val & self.mie_val) == 0:
+        if (
+            not self._waiting
+            or self._halted
+            or self._interrupt_ctrl is None
+            or self.mip_val & HW_MIP_MASK == 0
+            or (self.mip_val & self.mie_val) == 0
+        ):
+            # 2. 没有任何硬件中断源挂起时不唤醒
+            # 3. 唤醒条件取 mip & mie
             return False
 
         self._waiting = False
@@ -624,17 +612,13 @@ class TrapOps:
         # 按优先级找最高优先级的使能中断.
         # 使用模块级预计算常量, 避免每条指令分配 list + 6 tuple.
         for mask, trap_type in INT_PRIORITY:
-            if not (masked & mask):
-                continue
-            # 已委派到 S 的中断: 需检查 S 模式全局使能
-            if (mideleg & mask) and not s_mode_global:
+            if not (masked & mask) or ((mideleg & mask) and not s_mode_global):
+                # 已委派到 S 的中断: 需检查 S 模式全局使能
                 continue
             self.deliver_trap(trap_type, tval=0, is_interrupt=True)
             ret = True
             break
         return ret
-
-    #  Nested-interrupt-enabled 变体
 
     def deliver_trap_nested_enabled(
         self,
@@ -706,10 +690,12 @@ class TrapOps:
         # 更新 mip CSR: 用当前硬件状态替换硬件源位, 保留软件写入位.
         self.update_hw_mip(mip_bits)
 
-        if not has_pending and ext_mip == 0:
-            return False
-
-        if self.mode == RiscvMode.M and not self.mie:
+        if (
+            not has_pending
+            and ext_mip == 0
+            or self.mode == RiscvMode.M
+            and not self.mie
+        ):
             return False
 
         masked = self.mip_val & self.mie_val

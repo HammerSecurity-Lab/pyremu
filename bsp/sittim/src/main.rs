@@ -35,6 +35,10 @@ unsafe extern "C" {
 
 core::arch::global_asm!(include_str!("entry.S"));
 
+// 线程切换的浮点现场保存与恢复. 未启用 fpu 特性时不汇编进映像.
+#[cfg(all(feature = "fpu", target_arch = "riscv64"))]
+core::arch::global_asm!(include_str!("fpu_hw.S"));
+
 /// 阶段一返回给 entry.s 的启动信息。`repr(C)` 确保与汇编的
 /// 寄存器约定一致: satp 映射到 a0, smode_sp 映射到 a1, va_offset 映射到 a2。
 #[repr(C)]

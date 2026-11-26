@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from pyremu import generic_ops
+from pyremu import nexus
 from pyremu.emu.hart import Hart
 from pyremu.utils.mask import mask64, sext12
 
@@ -52,7 +52,7 @@ class AluResult:
 
 def alu_fields(func3: int, func7: int):
     """造一个只带 func3 与 func7 的字段对象."""
-    f = generic_ops.decode_fields(0)
+    f = nexus.decode_fields(0)
     f.func3 = func3
     f.func7 = func7
     return f
@@ -69,24 +69,24 @@ def _alu_result(call) -> AluResult:
 def alu_op(func3: int, func7: int, v1: int, v2: int) -> AluResult:
     """R 型 ALU 的原始字段入口."""
     f = alu_fields(func3, func7)
-    return _alu_result(lambda: generic_ops.exec_alu(f, v1, v2))
+    return _alu_result(lambda: nexus.exec_alu(f, v1, v2))
 
 
 def op_imm(func3: int, func7: int, v1: int, imm: int) -> AluResult:
     """I 型立即数 ALU 的原始字段入口."""
     f = alu_fields(func3, func7)
     f.imm12_se = mask64(sext12(imm))
-    return _alu_result(lambda: generic_ops.exec_op_imm(f, v1))
+    return _alu_result(lambda: nexus.exec_op_imm(f, v1))
 
 
 def op32(func3: int, func7: int, v1: int, v2: int) -> AluResult:
     """RV64 32 位字运算的原始字段入口."""
     f = alu_fields(func3, func7)
-    return _alu_result(lambda: generic_ops.exec_op32(f, v1, v2))
+    return _alu_result(lambda: nexus.exec_op32(f, v1, v2))
 
 
 def op_imm32(func3: int, func7: int, v1: int, imm: int) -> AluResult:
     """I 型 32 位字立即数运算的原始字段入口."""
     f = alu_fields(func3, func7)
     f.imm12_se = mask64(sext12(imm))
-    return _alu_result(lambda: generic_ops.exec_op_imm32(f, v1))
+    return _alu_result(lambda: nexus.exec_op_imm32(f, v1))

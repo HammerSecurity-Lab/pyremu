@@ -14,6 +14,7 @@ from pyremu.core.trap_def import trap_cause_name
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.utils import EXC_NAMES, ip_bits, IRQ_NAMES
 from pyremu.peripheral.power_ctrl import PowerRequest
+from pyremu.platform.devices import stop_request
 from pyremu.utils.str_aux import fmt_instr_count, hex_addr
 
 
@@ -153,8 +154,8 @@ class StatusOps(SharedAttrs):
         except ValueError:
             self._err(f"无效 hart ID: {hart_id_str}")
             return
-        if hid < 0 or hid >= self._emu.num_harts:
-            self._err(f"hart ID 超出范围: 0-{self._emu.num_harts - 1}")
+        if hid < 0 or hid >= self._emu.harts_num:
+            self._err(f"hart ID 超出范围: 0-{self._emu.harts_num - 1}")
             return
         self._show_hart_detail(hid)
 
@@ -174,7 +175,7 @@ class StatusOps(SharedAttrs):
         tbl.add_column("Mode", style="yellow", width=5)
         tbl.add_column("State", width=8)
         tbl.add_column("InstrNum", justify="right")
-        request = self._emu.power_request
+        request = stop_request(self._emu.peripherals)
         for h in harts:
             mark = "*" if h.id == active_hart else " "
             if request is not None:
@@ -198,7 +199,7 @@ class StatusOps(SharedAttrs):
 
     def _show_hart_detail(self, hart_id: int) -> None:
         h = self._emu.harts[hart_id]
-        request = self._emu.power_request
+        request = stop_request(self._emu.peripherals)
         if request is PowerRequest.SHUTDOWN:
             halted_note = " [red]受调试程序已请求关机[/]"
         elif request is PowerRequest.REBOOT:

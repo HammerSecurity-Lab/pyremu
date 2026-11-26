@@ -17,10 +17,11 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import MutableMapping
+import ctypes
 from dataclasses import dataclass
 from typing import Any
 
-from pyremu import generic_ops
+from pyremu import nexus
 from pyremu.configs_gen import PMP_ENTRIES
 from pyremu.utils.mask import mask64
 
@@ -151,6 +152,11 @@ class Pmp:
         self._flat_cfg: bytearray = bytearray(64)
         self._flat_addr: array = array("Q", [0] * 64)
         self._cache_dirty: bool = True
+        # 与 _flat_cfg/_flat_addr 共享存储的 ctypes 视图; 供加速执行引擎
+        # 直接按地址读取, 避免每次检查都复制条目.
+        self._cfg_view = None
+        self._addr_view = None
+        self._refresh_views()
 
     # ---- 属性 ----
 
@@ -190,6 +196,7 @@ class Pmp:
         self._flat_cfg = flat_cfg
         self._flat_addr = flat_addr
         self._cache_dirty = True
+        self._refresh_views()
 
     def rebuild_cache(self) -> None:
         """按条目编号从 CSR 重建 pmpcfg 与 pmpaddr 数组."""
@@ -241,13 +248,37 @@ class Pmp:
         """按条目顺序给出 pmpaddr 取值快照."""
         return self._flat_addr
 
+    @staticmethod
+    def _ctypes_view(buf, elem):
+        """把只读缓冲区包装为与其共享存储的 ctypes 数组; 不支持时返回 None."""
+        if isinstance(buf, ctypes.Array) and buf._type_ is elem:
+            return buf
+        try:
+            return (elem * len(buf)).from_buffer(buf)
+        except TypeError, BufferError:
+            return None
+
+    def _refresh_views(self) -> None:
+        """在缓冲区重新绑定后重建 ctypes 视图."""
+        self._cfg_view = self._ctypes_view(self._flat_cfg, ctypes.c_uint8)
+        self._addr_view = self._ctypes_view(self._flat_addr, ctypes.c_uint64)
+
+    def flat_buffer_ptrs(self) -> tuple[int, int] | None:
+        """给出 cfg 与 addr 缓冲区的地址; 无法共享存储时返回 None."""
+        if self._cfg_view is None or self._addr_view is None:
+            return None
+        return (
+            ctypes.addressof(self._cfg_view),
+            ctypes.addressof(self._addr_view),
+        )
+
     def check(self, info: PmpAccessInfo) -> bool:
         """检查物理地址访问是否允许. 返回 True 表示通过."""
         pmpsplit, mdid = info.pmpsplit, info.mdid
         if mdid != 0 and pmpsplit > 0 and pmpsplit >= self._num_entries:
             return False
 
-        return generic_ops.pmp.check(self, info)
+        return nexus.pmp.check(self, info)
 
     def check_py(self, info: PmpAccessInfo) -> bool:
         """纯 Python PMP 检查, 加速执行库缺失时使用."""

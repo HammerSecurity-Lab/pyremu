@@ -575,8 +575,6 @@ class VirtioMMIO:
             return False, 0
         return handle_request(queue, chain)
 
-    # ---- 中断 ----
-
     @property
     def irq(self) -> int:
         """本设备的中断源编号, 0 表示不投递中断."""
@@ -596,8 +594,6 @@ class VirtioMMIO:
         中断源号为 0 或未给出投递目标时不做动作."""
         if self._irq_resp_fn is not None and self._irq:
             self._irq_resp_fn(self._irq, level)
-
-    # ---- 重置 ----
 
     def reset(self) -> None:
         """设备重置."""

@@ -50,6 +50,11 @@ class L2CacheLine(CacheLineBase):
         default_factory=lambda: bytearray(DEFAULT_LINE_SIZE)
     )
 
+    @property
+    def valid(self) -> bool:
+        """条目有效当且仅当 MESI 状态不为 INVALID."""
+        return self.mesi != MESIState.INVALID
+
 
 class L2Cache(CacheBase):
     """共享 L2 缓存, 组相联 + MESI 协议.
@@ -122,6 +127,12 @@ class L2Cache(CacheBase):
             # 计算物理地址: 由 tag << line_shift 得到缓存行基址
             pa = l2e.tag << self._line_shift
             self._ram_write(pa, bytes(l2e.data))
+
+    def _is_valid(self, entry: CacheLineBase) -> bool:
+        return entry.mesi != MESIState.INVALID  # type: ignore[attr-defined]
+
+    def _invalidate(self, entry: CacheLineBase) -> None:
+        entry.mesi = MESIState.INVALID  # type: ignore[attr-defined]
 
     # ----------------------------------------------------------
     #  地址解析
@@ -250,8 +261,6 @@ class L2Cache(CacheBase):
             self._tag_to_idx.pop(victim.tag, None)
         victim.tag = tag
         victim.data[:] = line_data
-        victim.valid = True
-        victim.dirty = False
         victim.mesi = MESIState.EXCLUSIVE
         victim.mdid = self._current_mdid
         victim.last_access = self._clock
@@ -283,7 +292,6 @@ class L2Cache(CacheBase):
                 if not (e.valid and e.tag == tag):
                     continue
                 e.data[offset : offset + data_len] = data
-                e.dirty = True
                 e.mesi = MESIState.MODIFIED
                 e.mdid = self._current_mdid
                 e.last_access = self._clock
@@ -310,7 +318,6 @@ class L2Cache(CacheBase):
                 if not e.valid or e.tag != cur_tag:
                     continue
                 e.data[cur_offset : cur_offset + len(chunk)] = chunk
-                e.dirty = True
                 e.mesi = MESIState.MODIFIED
                 e.mdid = self._current_mdid
                 e.last_access = self._clock
@@ -366,7 +373,6 @@ class L2Cache(CacheBase):
             self._tag_to_idx.pop(victim.tag, None)
         victim.tag = tag
         victim.data[:] = line_data
-        victim.valid = True
         victim.mesi = MESIState.EXCLUSIVE
         victim.mdid = self._current_mdid
         victim.last_access = self._clock
@@ -374,7 +380,6 @@ class L2Cache(CacheBase):
 
         # 现在写入数据
         victim.data[offset : offset + len(data)] = data
-        victim.dirty = True
         victim.mesi = MESIState.MODIFIED
 
     def _pick_victim_in_set(self, way_entries: list[L2CacheLine]) -> int:
@@ -421,7 +426,6 @@ class L2Cache(CacheBase):
         if e.mesi == MESIState.MODIFIED and self._ram_write:
             pa = e.tag << self._line_shift
             self._ram_write(pa, bytes(e.data))
-        e.valid = False
         e.mesi = MESIState.INVALID
 
     def apply_device_write(self, addr: int, data: bytes) -> int:
@@ -451,7 +455,6 @@ class L2Cache(CacheBase):
             hi = min(end, line_pa + self._line_size) - line_pa
             e.data[lo:hi] = data[lo + line_pa - addr : hi + line_pa - addr]
             e.mesi = MESIState.EXCLUSIVE
-            e.dirty = False
             count += 1
         return count
 
@@ -474,7 +477,6 @@ class L2Cache(CacheBase):
                 # bytearray 直接写入, 避免 bytes() 拷贝
                 self._ram_write(pa, e.data)
             e.mesi = MESIState.EXCLUSIVE
-            e.dirty = False
             count += 1
         return count
 
@@ -492,9 +494,7 @@ class L2Cache(CacheBase):
         count = 0
         for idx in self._tag_to_idx.values():
             e = self._entries[idx]
-            e.valid = False
             e.mesi = MESIState.INVALID
-            e.dirty = False
             count += 1
         self._tag_to_idx.clear()
         return count

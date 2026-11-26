@@ -29,7 +29,8 @@ pub(crate) use self::sv39::{PTE_A, PTE_D, PTE_V};
 pub(crate) use self::sv39::{PTE_R, PTE_U, PTE_W, PTE_X};
 
 pub(crate) use self::ram::{
-	lr_check, lr_clear_all, lr_set, ram_offset, ram_read, ram_write,
+	lr_check, lr_clear_all, lr_set, ram_offset, ram_read, ram_store_conditional,
+	ram_write,
 };
 pub use self::sv39::sv39_walk;
 pub use self::tlb::{
@@ -54,7 +55,7 @@ pub struct WalkCtx {
 	/// LR 把 `lr_reserved[hid]` 置为 `pa`, 任意写入清除全部槽位.
 	/// 该数组在 ``ModuleState`` 中分配, 指针经 FFI 传入.
 	pub lr_reserved: *mut AtomicU64,
-	pub num_harts: u32,
+	pub harts_num: u32,
 }
 
 /// 地址翻译的结果.

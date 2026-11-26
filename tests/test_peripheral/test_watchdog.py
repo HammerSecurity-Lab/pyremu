@@ -85,12 +85,12 @@ def _elapse_ns(dev: HartWatchdog, clock: FakeClock, ns: int) -> None:
 def _make_dev(
     clock: FakeClock,
     recorder: IrqRecorder,
-    num_harts: int = 1,
+    harts_num: int = 1,
     timeout: int = 3 * TIMER_FREQ,
 ) -> HartWatchdog:
     return HartWatchdog(
         irq_sink=(WATCHDOG_IRQ, recorder),
-        num_harts=num_harts,
+        harts_num=harts_num,
         timeout=timeout,
         clock_ns=clock,
     )
@@ -99,19 +99,19 @@ def _make_dev(
 def _make_enabled(
     clock: FakeClock,
     recorder: IrqRecorder,
-    num_harts: int = 1,
+    harts_num: int = 1,
     timeout: int = 3 * TIMER_FREQ,
 ) -> HartWatchdog:
     """构造设备并打开 hart 0 的使能位, 使计数装载为超时周期."""
-    dev = _make_dev(clock, recorder, num_harts=num_harts, timeout=timeout)
+    dev = _make_dev(clock, recorder, harts_num=harts_num, timeout=timeout)
     _write_u32(dev, WDOG_CTRL, CTRL_ENABLE)
     return dev
 
 
-def _emu_cfg(num_harts: int, watchdog_base: int) -> PlatformConfig:
+def _emu_cfg(harts_num: int, watchdog_base: int) -> PlatformConfig:
     """不配置串口的平台, 以免构造 Emulator 时启动终端线程."""
     return make_test_config(
-        num_harts=num_harts,
+        harts_num=harts_num,
         uart_base=0,
         spi_base=0,
         i2c_base=0,
@@ -136,7 +136,7 @@ def recorder() -> IrqRecorder:
 
 @pytest.fixture
 def wdog(clock, recorder) -> HartWatchdog:
-    return _make_dev(clock, recorder, num_harts=2, timeout=TEST_TIMEOUT)
+    return _make_dev(clock, recorder, harts_num=2, timeout=TEST_TIMEOUT)
 
 
 class TestWatchdogRegisters:
@@ -151,7 +151,7 @@ class TestWatchdogRegisters:
     def test_size_covers_all_harts(self, wdog):
         """设备大小为 hart 数乘以寄存器块间距."""
         assert wdog.size == 2 * WDOG_STRIDE
-        assert wdog.num_harts == 2
+        assert wdog.harts_num == 2
 
     def test_register_block_per_hart(self, wdog):
         """第 1 个 hart 的寄存器块从偏移 0x10 起, 与第 0 个互不影响."""
@@ -212,7 +212,7 @@ class TestWatchdogCounting:
 
     def test_disabled_hart_is_not_counted_down(self, clock, recorder):
         """未使能的 hart 计数不递减, 也不置到期标志."""
-        dev = _make_dev(clock, recorder, num_harts=2, timeout=TEST_TIMEOUT)
+        dev = _make_dev(clock, recorder, harts_num=2, timeout=TEST_TIMEOUT)
         _write_u32(dev, WDOG_CTRL, CTRL_ENABLE)
         _elapse_ns(dev, clock, 2 * TEST_TIMEOUT * 10_000)
         assert _u32(dev, WDOG_COUNT) == 0
@@ -267,7 +267,7 @@ class TestWatchdogIrq:
 
         dev = HartWatchdog(
             irq_sink=(WATCHDOG_IRQ, sink),
-            num_harts=1,
+            harts_num=1,
             timeout=1,
             clock_ns=clock,
         )
@@ -285,7 +285,7 @@ class TestWatchdogIrq:
 
     def test_first_expired_hart_raises_level(self, clock, recorder):
         """任一 hart 到期即拉高, 另一未到期的 hart 继续递减."""
-        dev = _make_dev(clock, recorder, num_harts=2, timeout=TEST_TIMEOUT)
+        dev = _make_dev(clock, recorder, harts_num=2, timeout=TEST_TIMEOUT)
         _write_u32(dev, WDOG_STRIDE + WDOG_TIMEOUT, 3 * TEST_TIMEOUT)
         _write_u32(dev, WDOG_CTRL, CTRL_ENABLE)
         _write_u32(dev, WDOG_STRIDE + WDOG_CTRL, CTRL_ENABLE)
@@ -347,7 +347,7 @@ class TestWatchdogNoMsip:
             wdog.tick(time.monotonic_ns() + 1_000_000)
             assert ipis == []
             assert msip_writes == []
-            for hart_id in range(cfg.num_harts):
+            for hart_id in range(cfg.harts_num):
                 msip = emu.clint.read(hart_id * MSIP_STRIDE, 4)
                 assert not int.from_bytes(msip, "little") & 1
             assert not hasattr(wdog, "_clint")

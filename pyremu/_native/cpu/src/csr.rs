@@ -105,7 +105,7 @@ pub const SIP: u16 = 0x144;
 pub const SATP: u16 = 0x180; // 地址翻译与保护
 pub const STIMECMP: u16 = 0x14D;
 
-// AIA IMSIC CSR
+// AIA 的 IMSIC CSR
 pub const MISELECT: u16 = 0x350;
 pub const MIREG: u16 = 0x351;
 pub const SISELECT: u16 = 0x150;
@@ -613,6 +613,7 @@ pub fn csr_write_masked(
             }
             ctx.state.stimecmp = val;
             write_stimecmp(ctx.state, ctx.mtime(), val, ctx.clint.timebase_hz);
+            crate::shared::kick_clock();
             CSR_OK
         }
 
@@ -984,9 +985,10 @@ mod tests {
 		ConcurrentClintCtx {
 			base: 0,
 			mtime: mtime_ptr,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: std::ptr::null(),
 			msip: std::ptr::null(),
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
 			hart_threads: std::cell::Cell::new(std::ptr::null()),
 			hart_states: std::cell::Cell::new(std::ptr::null()),
@@ -1908,9 +1910,9 @@ mod tests {
 		// 准备 S 文件: eidelivery 为 1, eie 与 eip 置位 IID 10 对应的位.
 		ctx.state.imsic_s.present = 1;
 		ctx.state.imsic_s.eidelivery = 1;
-		ctx.state.imsic_s.eip_ext_any.store(1, Ordering::Relaxed);
 		ctx.state.imsic_s.eie[0].store(1 << 10, Ordering::Relaxed);
 		ctx.state.imsic_s.eip[0].store(1 << 10, Ordering::Relaxed);
+		crate::interrupt::imsic::imsic_update_eip_ext_any(&mut ctx.state.imsic_s);
 
 		// csrr stopi 读出主标识 SEI, 高 16 位为 9, 低半为优先级.
 		let (val, st) = csr_read(&mut ctx, 0xDB0);
@@ -1943,9 +1945,9 @@ mod tests {
 
 		ctx.state.imsic_m.present = 1;
 		ctx.state.imsic_m.eidelivery = 1;
-		ctx.state.imsic_m.eip_ext_any.store(1, Ordering::Relaxed);
 		ctx.state.imsic_m.eie[0].store(1 << 10, Ordering::Relaxed);
 		ctx.state.imsic_m.eip[0].store(1 << 10, Ordering::Relaxed);
+		crate::interrupt::imsic::imsic_update_eip_ext_any(&mut ctx.state.imsic_m);
 
 		let (val, st) = csr_read(&mut ctx, 0xFB0);
 		assert_eq!(st, CSR_OK);

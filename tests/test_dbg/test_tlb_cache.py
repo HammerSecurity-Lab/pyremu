@@ -11,7 +11,7 @@ from pyremu.debugger import (
     Debugger,
 )
 from pyremu.emulator import Emulator
-from pyremu.memory.l2cache import L2Cache
+from pyremu.memory.l2cache import L2Cache, MESIState
 from tests.conftest import (
     DbgTestBase,
     make_test_dbg,
@@ -345,7 +345,7 @@ class TestFmtCacheLine:
         assert l2 is not None
         # 取一个有效条目
         e = l2.entries[0]
-        e.valid = True
+        e.mesi = MESIState.EXCLUSIVE
         e.tag = 0x12345
         result = dbg._fmt_cache_line(e, 0, 0, full=False)
         assert "tag=0x" in result
@@ -355,7 +355,7 @@ class TestFmtCacheLine:
         l2 = dbg._emu.bus._l2
         assert l2 is not None
         e = l2.entries[0]
-        e.valid = True
+        e.mesi = MESIState.EXCLUSIVE
         e.tag = 0xABCDE
         result = dbg._fmt_cache_line(e, 0, 0, full=True)
         assert "tag=0x" in result

@@ -18,7 +18,7 @@ class TestStoreImmediateOffset:
 
     @pytest.fixture
     def emu(self):
-        emu = Emulator(num_harts=1)
+        emu = Emulator(harts_num=1)
         emu.harts[0].gprs[2] = 0x80001000  # sp
         emu.harts[0].gprs[10] = 0xCAFEBABEDEADBEEF  # a0 = test value
         return emu
@@ -81,7 +81,7 @@ class TestAuipcSignExtension:
 
     @pytest.fixture
     def emu(self):
-        return Emulator(num_harts=1)
+        return Emulator(harts_num=1)
 
     def _exec_auipc(self, emu, imm20_raw: int):
         """执行 auipc rd, imm20_raw."""
@@ -124,7 +124,7 @@ class TestLoadAlignmentSizes:
 
     @pytest.fixture
     def emu(self):
-        emu = Emulator(num_harts=1)
+        emu = Emulator(harts_num=1)
         # 在 0x80000048-0x8000004F 区域写入已知数据
         test_data = bytes(range(0x48, 0x50))  # 0x48, 0x49, ..., 0x4F
         emu.load_code(0x80000048, test_data)

@@ -33,8 +33,9 @@ from pyremu.debug.types import HartSnapshot, ImageKind, MemWriteTracker
 from pyremu.debug.utils import read_va_bytes
 from pyremu.emulator import Emulator, RunStopReason, TimeoutError
 from pyremu.env_inject import Preloader
-from pyremu.generic_ops import decode_fields
+from pyremu.nexus import decode_fields
 from pyremu.peripheral.power_ctrl import PowerRequest
+from pyremu.platform.devices import stop_request
 from pyremu.utils.mask import mask64
 from pyremu.utils.parse_bin import FirmwareImage
 from pyremu.utils.str_aux import hex_addr
@@ -110,8 +111,8 @@ class ExecutionOps(SharedAttrs):
         """执行一条指令并保存快照 (供后续回滚)."""
         h = self.hart
 
-        # 关机或复位请求置位后不再执行指令, 原因由 cmd_step 报告.
-        if self._emu.power_request is not None or h._halted:
+        # 关机或复位请求置位后不再执行指令, 原因由 _stop_request 报告.
+        if h._halted or self._stop_request():
             return
 
         if h._waiting:
@@ -307,6 +308,18 @@ class ExecutionOps(SharedAttrs):
             self._warn("所有 Hart 已暂停")
         return False
 
+    def _power_request(self) -> PowerRequest | None:
+        """返回关机与复位请求设备置位的请求; 未注册设备或未置位时返回 None."""
+        return stop_request(self._emu.peripherals)
+
+    def _stop_request(self) -> bool:
+        """关机与复位请求设备置位时报告原因并返回 True; 否则返回 False."""
+        request = self._power_request()
+        if request is None:
+            return False
+        self._warn(self._power_request_message(request))
+        return True
+
     @staticmethod
     def _power_request_message(request: PowerRequest) -> str:
         """关机或复位请求置位时的提示文本."""
@@ -323,9 +336,7 @@ class ExecutionOps(SharedAttrs):
         if count <= 0:
             self._err("步数须 > 0")
             return
-        request = self._emu.power_request
-        if request is not None:
-            self._warn(self._power_request_message(request))
+        if self._stop_request():
             return
         self._hart_paused.clear()
 
@@ -389,9 +400,7 @@ class ExecutionOps(SharedAttrs):
         self._run_loop()
 
     def cmd_run(self, n: int = 1) -> None:
-        request = self._emu.power_request
-        if request is not None:
-            self._warn(self._power_request_message(request))
+        if self._stop_request():
             return
         self._console.print(f"[dim]执行 {n} 条指令...[/]")
         self._hart_paused.clear()
@@ -425,7 +434,7 @@ class ExecutionOps(SharedAttrs):
         cfg = emu.config
 
         emu.clint._mtime = 0
-        for i in range(cfg.num_harts):
+        for i in range(cfg.harts_num):
             emu.clint._mtimecmp[i] = 0
             emu.clint._msip[i] = 0
         # 撤销关机或复位请求, 否则新一轮运行在第一条指令之前就停止.
@@ -473,7 +482,7 @@ class ExecutionOps(SharedAttrs):
 
         self.__reset_inner_state()
         self._console.print(
-            f"[dim]已重启 — {cfg.num_harts} hart(s), "
+            f"[dim]已重启 — {cfg.harts_num} hart(s), "
             f"PC = [yellow]{emu.harts[0].pc:#018x}[/][/]"
         )
 

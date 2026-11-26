@@ -52,12 +52,14 @@ fn make_contexts(
 		num: pmp.num,
 	};
 	let dev_val = DevCtx {
-		bases: dev.bases,
-		ends: dev.ends,
-		num: dev.num,
 		virtio_base: dev.virtio_base,
 		virtio_raw: dev.virtio_raw,
 		plic: dev.plic,
+		aplic_base: dev.aplic_base,
+		aplic_eoi: dev.aplic_eoi,
+		aplic_num: dev.aplic_num,
+		addrs: dev.addrs,
+		num: dev.num,
 	};
 	let walk = WalkCtx {
 		ram: mem_val.ram,
@@ -67,7 +69,7 @@ fn make_contexts(
 		shadow_size: mem_val.shadow_size,
 		tlb_flush_cnt: &module.tlb_flush_cnt as *const AtomicU64,
 		lr_reserved: mem.lr_reserved,
-		num_harts: module.wfi_flags.len() as u32,
+		harts_num: module.wfi_flags.len() as u32,
 	};
 	(mem_val, pmp_val, dev_val, walk)
 }
@@ -123,6 +125,7 @@ fn handle_wfi_state(
 		stop_flag,
 		uart.rx_notify,
 		ext_irq,
+		dev.plic,
 	) {
 		// 退出 WFI: 等待期间可能有其余 hart 执行了 SFENCE.VMA,
 		// 故按刷新计数标记陈旧条目.
@@ -143,15 +146,6 @@ fn step_interrupts(
 	sync_mtip(state, clint);
 	sync_msip(state, clint);
 
-	// IMSIC 同步不在每指令执行路径上进行: 加速执行开始时, Python 侧
-	// _native_sync_plic_mip 与 marshal_imsic 已写入正确的 mip 位. 执行期间 IMSIC
-	// 状态只经 CSR 写入改变, 如 stopei 与 mtopei 的 claim、mireg 与 sireg, 这些
-	// 路径经 sync_imsic_one() 就地更新 mip; 跨 hart 的 IPI 也直接置位目标 hart 的 mip.
-	// 清理陈旧的 MEIP 与 SEIP: sync_imsic 不在每条指令的执行路径上执行, 两位的取值
-	// 可能落后于 IMSIC eip; 不清理会投递虚假 SEI, 内核读 stopi 得 0 后转入 STIP,
-	// 形成 SEI 与 STIP 反复投递的空转. 清除只在 imsic_topei_peek 返回 0 时进行,
-	// 因为 IID=1 与 IID=3 的 IPI 也经这两位投递, 清除会丢掉 IPI, 使 SMP 启动停滞
-	// 到定时器介入; 查询只在对应 mip 位已置位时进行.
 	if state.imsic_m.present != 0
 		&& (state.mip.load(Ordering::Acquire) & (1 << 11)) != 0
 	{
@@ -228,6 +222,7 @@ fn step_fetch_instr(
 	mem: &MemCtx,
 	module: &ModuleState,
 	breakpoints: &[u64],
+	dev: &crate::peripheral::DevCtx,
 ) -> Result<(u64, u32), Step> {
 	let pc_before = state.pc;
 	let page_offset = pc_before & 0xfff;
@@ -271,6 +266,7 @@ fn step_fetch_instr(
 		page_offset,
 		fetch_pa,
 		pmp,
+		dev,
 	) {
 		FetchWord::Word(w) => w,
 		FetchWord::NotMainRam => {
@@ -303,17 +299,6 @@ fn step_fetch_instr(
 
 //  每 hart 的工作线程主循环
 
-/// IMSIC 是否独占本 hart 的外部中断线路, 任一中断文件的 eidelivery 非 0 即为独占.
-///
-/// eidelivery 非 0 时 MEIP 与 SEIP 由 IMSIC 的 eip 与 eie 驱动. 该判定决定 RX 通知
-/// 是否提前结束本轮: 独占时字节还需 Python 侧从环形缓冲区写入 UART FIFO, 提前退出
-/// 使该写入尽早发生; 未被占用时内联置位已足够, 无需退出.
-#[inline]
-fn imsic_owns_ext_line(state: &HartState) -> bool {
-	(state.imsic_m.present != 0 && state.imsic_m.eidelivery != 0)
-		|| (state.imsic_s.present != 0 && state.imsic_s.eidelivery != 0)
-}
-
 pub(crate) fn hart_worker(
 	state: &mut HartState,
 	hart_id: u8,
@@ -338,7 +323,6 @@ pub(crate) fn hart_worker(
 	}
 
 	loop {
-		// ---- 停机与外部信号检查 ----
 		if module.stop_flag.load(Ordering::Acquire)
 			|| (!stop_flag.is_null() && (unsafe { *stop_flag != 0 }))
 		{
@@ -346,35 +330,14 @@ pub(crate) fn hart_worker(
 		}
 		// mtime 按本 hart 的指令条数增量推进.
 		// 执行循环持续运行, 仅由外部信号暂停, 即 Ctrl+Q 置位 stop_flag.
-		advance_clock_source(module, clint, state);
 		/*
 			外部中断 (UART, VirtIO 等): 守护线程把数据写入 UART 接收 FIFO 后置位挂起,
 			此处就地置位 SEIP 与 MEIP, 使受调试程序在本次加速执行内处理该中断.
 			仅对未被 IMSIC 占用的线路置位; 无条件置位
 			会使 AIA 模式的指令吞吐量下降到约 1/22.
 		*/
+		advance_clock_source(module, clint, state);
 		sync_ext_irq_mip(state, ext_irq);
-		/*
-			TermIO RX 通知: termio 线程已把标准输入的新字节写入 RX 环形缓冲区.
-			IMSIC 独占外部中断线路时结束本轮, 使 Python 侧把这些字节写入 UART FIFO;
-			未被占用时 sync_ext_irq_mip 已在轮内联置位, 无需退出.
-			退出不等于投递: Python 经 IMSIC._publish_eip 把实时新增的 eip 位写入共享
-			数组, sync_ext_irq_mip 在轮内即可据此置位 SEIP. 退出原因 RX_WAIT 不写入
-			Python 侧的 stop_flag, 调试器不把它当作暂停事件; 通知位由 Python 在每轮
-			结束时清零, 故每个输入突发至多触发一次退出, 不会每轮重复退出.
-		*/
-		if imsic_owns_ext_line(state)
-			&& !uart.rx_notify.is_null()
-			&& (unsafe { *uart.rx_notify != 0 })
-		{
-			module.request_stop(StopInfo {
-				reason: exit_reason::RX_WAIT,
-				hart_id,
-				pc: state.pc,
-				..StopInfo::empty()
-			});
-			return;
-		}
 		if state.halted != 0 {
 			// 已停机的 hart 退出工作函数. 若在此处自旋, 其余 hart 可能在
 			// all_in_wfi 中等待本 hart, 造成引擎死锁.
@@ -414,6 +377,7 @@ pub(crate) fn hart_worker(
 			mem,
 			module,
 			breakpoints,
+			dev,
 		) {
 			Ok(v) => v,
 			Err(Step::Continue) => {
@@ -481,7 +445,7 @@ pub(crate) fn hart_worker(
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::clock::NS_PER_INSTR;
+	use crate::clock::{advance_clock_source, NS_PER_INSTR};
 	use crate::ffi::FfiUartCtx;
 	use crate::instr::exec::{
 		handle_load_concurrent, read_ram_cross_page, write_ram_cross_page,
@@ -605,7 +569,7 @@ mod tests {
 			shadow_size: 0,
 			tlb_flush_cnt: std::ptr::null(),
 			lr_reserved: std::ptr::null_mut(),
-			num_harts: 1,
+			harts_num: 1,
 		};
 		// 宽松 PMP: 单条 TOR 条目覆盖全部地址, 不做限制.
 		let mut _pmp_cfg = vec![0u8; 64];
@@ -659,7 +623,7 @@ mod tests {
 			shadow_size: 0,
 			tlb_flush_cnt: std::ptr::null(),
 			lr_reserved: std::ptr::null_mut(),
-			num_harts: 1,
+			harts_num: 1,
 		};
 		let mut _pmp_cfg = vec![0u8; 64];
 		let mut _pmp_addr = vec![0u64; 64];
@@ -728,7 +692,7 @@ mod tests {
 			shadow_size: 0,
 			tlb_flush_cnt: std::ptr::null(),
 			lr_reserved: std::ptr::null_mut(),
-			num_harts: 1,
+			harts_num: 1,
 		};
 		let mut _pmp_cfg = vec![0u8; 64];
 		let mut _pmp_addr = vec![0u64; 64];
@@ -781,18 +745,20 @@ mod tests {
 			shadow_size: 0,
 			tlb_flush_cnt: std::ptr::null(),
 			lr_reserved: std::ptr::null_mut(),
-			num_harts: 1,
+			harts_num: 1,
 		};
 		let mut _pmp_cfg = vec![0u8; 1];
 		let mut _pmp_addr = vec![0u64; 1];
 		let pmp = make_permissive_pmp(&mut _pmp_cfg, &mut _pmp_addr);
 		let dev = DevCtx {
-			bases: std::ptr::null(),
-			ends: std::ptr::null(),
-			num: 0,
 			virtio_base: 0,
 			virtio_raw: std::ptr::null_mut(),
 			plic: std::ptr::null_mut(),
+			aplic_base: 0,
+			aplic_eoi: std::ptr::null(),
+			aplic_num: 0,
+			addrs: std::ptr::null(),
+			num: 0,
 		};
 		// 为加载指令处理函数构造最小的 CLINT 与 UART 上下文.
 		let _mtime = std::sync::atomic::AtomicU64::new(0);
@@ -801,9 +767,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: &_mtime,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &_mtimecmp,
 			msip: &_msip,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -821,6 +788,7 @@ mod tests {
 			rxctrl: 0,
 			rx_fifo_len: 0,
 			tx_notify_fd: -1,
+			tx_stdout_fd: -1,
 			no_stdout: 0,
 			rx_notify: std::ptr::null_mut(),
 		};
@@ -838,6 +806,7 @@ mod tests {
 			stop_flag: std::sync::atomic::AtomicBool::new(false),
 			stop_info: std::sync::Mutex::new(StopInfo::empty()),
 			wfi_count: std::sync::atomic::AtomicU32::new(0),
+			exited_harts: std::sync::atomic::AtomicU32::new(0),
 			wfi_flags: _wfi_flags.into_boxed_slice(),
 			active_hart_num: 1,
 			tlb_flush_cnt: std::sync::atomic::AtomicU64::new(0),
@@ -848,6 +817,7 @@ mod tests {
 			st_time_val: std::time::Instant::now(),
 			time_base_val: 0,
 			instr_ref_num: Box::new([]),
+			max_progress: std::sync::atomic::AtomicU64::new(0),
 		};
 		// opcode 为 0000011, rd 为 15, func3 为 101 即 LHU, rs1 为 15, imm 为 0x336
 		let instr: u32 = 0x3367d783u32; // lhu a5, 0x336(a5)
@@ -890,18 +860,20 @@ mod tests {
 			shadow_size: 0,
 			tlb_flush_cnt: std::ptr::null(),
 			lr_reserved: std::ptr::null_mut(),
-			num_harts: 1,
+			harts_num: 1,
 		};
 		let mut _pmp_cfg = vec![0u8; 1];
 		let mut _pmp_addr = vec![0u64; 1];
 		let pmp = make_permissive_pmp(&mut _pmp_cfg, &mut _pmp_addr);
 		let dev = DevCtx {
-			bases: std::ptr::null(),
-			ends: std::ptr::null(),
-			num: 0,
 			virtio_base: 0,
 			virtio_raw: std::ptr::null_mut(),
 			plic: std::ptr::null_mut(),
+			aplic_base: 0,
+			aplic_eoi: std::ptr::null(),
+			aplic_num: 0,
+			addrs: std::ptr::null(),
+			num: 0,
 		};
 		let _mtime = std::sync::atomic::AtomicU64::new(0);
 		let _mtimecmp = std::sync::atomic::AtomicU64::new(0);
@@ -909,9 +881,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: &_mtime,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &_mtimecmp,
 			msip: &_msip,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -929,6 +902,7 @@ mod tests {
 			rxctrl: 0,
 			rx_fifo_len: 0,
 			tx_notify_fd: -1,
+			tx_stdout_fd: -1,
 			no_stdout: 0,
 			rx_notify: std::ptr::null_mut(),
 		};
@@ -946,6 +920,7 @@ mod tests {
 			stop_flag: std::sync::atomic::AtomicBool::new(false),
 			stop_info: std::sync::Mutex::new(StopInfo::empty()),
 			wfi_count: std::sync::atomic::AtomicU32::new(0),
+			exited_harts: std::sync::atomic::AtomicU32::new(0),
 			wfi_flags: _wfi_flags.into_boxed_slice(),
 			active_hart_num: 1,
 			tlb_flush_cnt: std::sync::atomic::AtomicU64::new(0),
@@ -956,6 +931,7 @@ mod tests {
 			st_time_val: std::time::Instant::now(),
 			time_base_val: 0,
 			instr_ref_num: Box::new([]),
+			max_progress: std::sync::atomic::AtomicU64::new(0),
 		};
 
 		let instr: u32 = 0x3367d783u32; // lhu a5, 0x336(a5)
@@ -998,9 +974,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: std::ptr::null(),
+			mtime_frac: std::ptr::null(),
 			mtimecmp: std::ptr::null(),
 			msip: std::ptr::null(),
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
 			hart_threads: std::cell::Cell::new(std::ptr::null()),
 			hart_states: std::cell::Cell::new(std::ptr::null()),
@@ -1040,9 +1017,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: std::ptr::null(),
+			mtime_frac: std::ptr::null(),
 			mtimecmp: std::ptr::null(),
 			msip: std::ptr::null(),
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
 			hart_threads: std::cell::Cell::new(std::ptr::null()),
 			hart_states: std::cell::Cell::new(std::ptr::null()),
@@ -1081,9 +1059,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: std::ptr::null(),
 			msip: std::ptr::null(),
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
 			hart_threads: std::cell::Cell::new(std::ptr::null()),
 			hart_states: std::cell::Cell::new(std::ptr::null()),
@@ -1156,9 +1135,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: &*_mtime,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &*_mtimecmp,
 			msip: &*_msip,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -1184,9 +1164,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp_atomic as *const AtomicU64,
 			msip: &msip_atomic as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
 			hart_threads: std::cell::Cell::new(std::ptr::null()),
 			hart_states: std::cell::Cell::new(std::ptr::null()),
@@ -1236,9 +1217,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp_atomic as *const AtomicU64,
 			msip: &msip_atomic as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
 			hart_threads: std::cell::Cell::new(std::ptr::null()),
 			hart_states: std::cell::Cell::new(std::ptr::null()),
@@ -1288,9 +1270,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp_atomic as *const AtomicU64,
 			msip: &msip_atomic as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
 			hart_threads: std::cell::Cell::new(std::ptr::null()),
 			hart_states: std::cell::Cell::new(std::ptr::null()),
@@ -1321,6 +1304,62 @@ mod tests {
 				 实际 {actual}, 期望 {expected}"
 			);
 		}
+	}
+
+	/// mtime 的亚 tick 余数必须跨轮保留. 修复前每轮以当前 mtime 重新起算并
+	/// 丢弃余数, 连续短轮次下 rdtime 长期不前进, 内核的 unaligned access 探测
+	/// 会报 "rdtime lacks granularity".
+	#[test]
+	fn advance_clock_source_carries_sub_tick_remainder_across_rounds() {
+		let timebase_hz = 100_000u64; // 500 条指令一个 tick
+		let mtime_atomic = AtomicU64::new(0);
+		let frac_atomic = AtomicU64::new(0);
+		let mtimecmp_atomic = AtomicU64::new(0);
+		let msip_atomic = AtomicU8::new(0);
+		let clint = ConcurrentClintCtx {
+			base: 0,
+			mtime: &mtime_atomic as *const AtomicU64,
+			mtime_frac: &frac_atomic as *const AtomicU64,
+			mtimecmp: &mtimecmp_atomic as *const AtomicU64,
+			msip: &msip_atomic as *const AtomicU8,
+			harts_num: 1,
+			msip_pending: std::cell::Cell::new(std::ptr::null()),
+			hart_threads: std::cell::Cell::new(std::ptr::null()),
+			hart_states: std::cell::Cell::new(std::ptr::null()),
+			timebase_hz,
+		};
+		let mut state: HartState = unsafe { std::mem::zeroed() };
+		state.mhartid = 0;
+
+		// 第一轮 300 条指令: 不足 500 条, 余数 600_000_000 保留.
+		state.total_instrs = 300;
+		let round1 = ModuleState::new(
+			1,
+			1,
+			0,
+			vec![0u64].into_boxed_slice(),
+			false,
+			0,
+			vec![0u64].into_boxed_slice(),
+		);
+		advance_clock_source(&round1, &clint, &state);
+		assert_eq!(mtime_atomic.load(Ordering::Relaxed), 0);
+		assert_eq!(frac_atomic.load(Ordering::Relaxed), 600_000_000);
+
+		// 第二轮再 300 条指令: 累计余数跨过一个 tick.
+		state.total_instrs = 600;
+		let round2 = ModuleState::new(
+			1,
+			1,
+			0,
+			vec![0u64].into_boxed_slice(),
+			false,
+			0,
+			vec![300u64].into_boxed_slice(),
+		);
+		advance_clock_source(&round2, &clint, &state);
+		assert_eq!(mtime_atomic.load(Ordering::Relaxed), 1);
+		assert_eq!(frac_atomic.load(Ordering::Relaxed), 200_000_000);
 	}
 
 	/// 纯指令计数的 tick 预算为 1e9 除以 NS_PER_INSTR 与 HZ 的乘积, 与 timebase 无关.

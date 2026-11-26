@@ -29,9 +29,9 @@ def _disable_aia_compile_override(monkeypatch):
 # ============================================================
 
 
-def _make_legacy_emu(num_harts: int = 1) -> Emulator:
+def _make_legacy_emu(harts_num: int = 1) -> Emulator:
     cfg = PlatformConfig.basic_machine()
-    cfg.num_harts = num_harts
+    cfg.harts_num = harts_num
     cfg.ram_base = 0x4000_0000
     cfg.prog_cnt = 0x4000_0000
     cfg.rom_base = 0
@@ -46,6 +46,16 @@ def _make_legacy_emu(num_harts: int = 1) -> Emulator:
 
 class TestAiaEmulator:
     """Emulator 在 AIA 模式下正确创建 IMSIC+APLIC, 不创建 PLIC."""
+
+    def test_missing_aia_bases_is_rejected(self):
+        """AIA 模式缺少基址时给出明确错误, 不注册地址为 0 的设备."""
+        cfg = PlatformConfig.basic_aia_machine()
+        cfg.reserved_memory_ranges = []
+        cfg.periph.imsic_m_base = 0
+        cfg.periph.imsic_s_base = 0
+        cfg.periph.aplic_s_base = 0
+        with pytest.raises(SystemExit, match="IMSIC"):
+            Emulator(cfg)
 
     def test_aia_mode_creates_imsic_aplic(self, make_aia_emu):
         """AIA 模式: IMSIC 和 APLIC 存在, PLIC 为 None."""

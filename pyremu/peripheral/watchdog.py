@@ -48,7 +48,7 @@ class HartWatchdog(Device):
         self,
         irq_sink: tuple[int, Callable[[int, bool], None]],
         base: int = 0x1000_4000,
-        num_harts: int = 2,
+        harts_num: int = 2,
         timeout: int = TIMER_FREQ,
         clock_ns: Callable[[], int] = time.monotonic_ns,
     ) -> None:
@@ -60,16 +60,16 @@ class HartWatchdog(Device):
         用例据此注入可控时钟.
         """
         self.base_addr = base
-        self._num_harts = num_harts
+        self._harts_num = harts_num
         self._irq, self._irq_sink = irq_sink
         self._clock_ns = clock_ns
 
         # _lock 保护下列寄存器状态与中断线电平, 覆盖 MMIO 读写与 tick.
         self._lock = threading.Lock()
-        self._ctrl: list[int] = [0] * num_harts
-        self._timeout_val: list[int] = [timeout] * num_harts
-        self._count: list[int] = [0] * num_harts
-        self._is_expired: list[bool] = [False] * num_harts
+        self._ctrl: list[int] = [0] * harts_num
+        self._timeout_val: list[int] = [timeout] * harts_num
+        self._count: list[int] = [0] * harts_num
+        self._is_expired: list[bool] = [False] * harts_num
         self._last_ns = clock_ns()
         self._is_irq_high = False
 
@@ -86,11 +86,11 @@ class HartWatchdog(Device):
 
     @property
     def size(self) -> int:
-        return self._num_harts * _WDOG_STRIDE
+        return self._harts_num * _WDOG_STRIDE
 
     @property
-    def num_harts(self) -> int:
-        return self._num_harts
+    def harts_num(self) -> int:
+        return self._harts_num
 
     def read(self, offset: int, size: int) -> bytes:
         # 寄存器按 4 字节对齐访问; 未对齐的读返回零.
@@ -106,7 +106,7 @@ class HartWatchdog(Device):
     def _read_at(self, offset: int) -> int:
         """读取 *offset* 所在的 32 位寄存器; 超出设备范围时返回 0."""
         hart, reg = divmod(offset, _WDOG_STRIDE)
-        return 0 if hart >= self._num_harts else self._read_word(hart, reg)
+        return 0 if hart >= self._harts_num else self._read_word(hart, reg)
 
     def write(self, offset: int, data: bytes) -> None:
         # 寄存器按 4 字节对齐访问; 未对齐的写不落到任何字段.
@@ -116,7 +116,7 @@ class HartWatchdog(Device):
         with self._lock:
             for i in range(0, len(data), 4):
                 hart, reg = divmod(offset + i, _WDOG_STRIDE)
-                if hart < self._num_harts:
+                if hart < self._harts_num:
                     self._write_word(hart, reg, mask32(val >> (8 * i)))
             level = self._sync_level()
         self._publish(level)
@@ -169,7 +169,7 @@ class HartWatchdog(Device):
             if ticks <= 0:
                 return
             self._last_ns += ticks_to_ns(ticks, TIMER_FREQ)
-            for i in range(self._num_harts):
+            for i in range(self._harts_num):
                 self._tick_hart(i, ticks)
             level = self._sync_level()
         self._publish(level)
@@ -213,7 +213,7 @@ class HartWatchdog(Device):
         now_ns = self._clock_ns()
         deadlines = [
             self._last_ns + ticks_to_ns(self._count[i], TIMER_FREQ)
-            for i in range(self._num_harts)
+            for i in range(self._harts_num)
             if self._ctrl[i] & _CTRL_ENABLE and self._count[i] > 0
         ]
         if not deadlines:

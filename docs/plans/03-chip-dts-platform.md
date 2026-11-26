@@ -1,6 +1,6 @@
 # 计划三 依芯片设备树配置模拟器、总线补充与客机输出串行化
 
-**状态**: 实现中
+**状态**: 实现中 (步骤 1 至 4 已实现, 待 chip.dts 手工复核)
 
 ## Context
 
@@ -15,15 +15,19 @@
 
 ## 步骤
 
-### 1. 客机输出的行原子性与宿主写入不阻塞
+### 1. 客机输出的非阻塞提交 (QEMU 式)
 
-- 每个 hart 一个待写缓冲; 收到 `\n` 时把该行以一次 `os.write` 提交. 缓冲达到上限或该 hart
-  的缓冲在提交周期内没有再增长时, 提交其剩余字节, 使不含换行的提示符仍能显示.
-- 宿主写入改为非阻塞: 先 poll, 超时 0, 不可写时丢弃该行并计数, 与
-  `pyremu/_native/cpu/src/peripheral/uart.rs` 的 `try_write_fd` 的既有做法一致.
-- 加速执行引擎直写 stdout 的路径同样经行缓冲提交, 否则该路径仍会在字节处交错.
-- hart 日志按 hart 分流, 逐字节写入的顺序不变, 不受该改动影响.
-- 丢弃计数在退出时报告, 使输出缺失可见.
+- 按 QEMU 的 chardev 与 serial 设备做法实现, 不做按 hart 的行缓冲: 标准输出
+  只有一个写者, 即 UART 的待发送字节队列. TXDATA 写入入队后立即作一次非阻塞
+  提交; 对端不可写时保留剩余字节, 由终端归档线程、回退轮询线程或执行循环在
+  可写后继续提交, 不阻塞执行线程.
+- 连续 `TX_RETRY_LIMIT` 次提交没有进展时丢弃剩余字节并计数, 与 QEMU 的
+  `MAX_XMIT_RETRY` 在重试耗尽后放弃该字节的做法一致; 丢弃计数在退出时报告.
+- 加速执行引擎不直接写标准输出: `no_stdout` 取 1, 引擎只把 (hart, 字节) 写入
+  发送环形缓冲区, 由 Python 统一消费并提交.
+- 行原子性由受调试程序内的控制台锁保证, 与真实串口及 QEMU 的行为一致; 模拟器
+  不改变字节到达标准输出的顺序.
+- hart 日志按 hart 分流, 逐字节写入的顺序不变; 多串口时的日志命名见计划六.
 
 ### 2. 总线与设备补充
 
@@ -63,9 +67,10 @@
 
 | 文件 | 改动 |
 |------|------|
-| pyremu/peripheral/uart.py | 每 hart 行缓冲、非阻塞写入、丢弃计数 |
-| pyremu/peripheral/termio.py | 归档路径按整行提交 |
-| pyremu/_native/cpu/src/peripheral/uart.rs | 直写路径改经行缓冲 |
+| pyremu/peripheral/uart.py | 待发送队列、非阻塞提交、重试与丢弃计数 |
+| pyremu/termio/bridge.py | 归档线程消费环形缓冲区并交由 UART 提交 |
+| pyremu/emu/native.py | `no_stdout=1`, 每轮消费并提交待发送字节 |
+| pyremu/_native/cpu/src/peripheral/uart.rs | 引擎直写路径默认关闭, 保留兼容分支 |
 | pyremu/peripheral/boot_addr.py | 新增启动地址寄存器 |
 | pyremu/platform/ | 新增字段与窗口不重叠断言 |
 | pyremu/emu/setup.py | 注册启动地址寄存器 |
@@ -74,8 +79,9 @@
 
 ## 验证
 
-- 新增用例: 宿主管道写满时丢弃而不阻塞; 两个 hart 交替写同一串口时控制台按整行出现;
-  启动地址寄存器的读写与越界; 设备树取值覆盖与命令行优先; 参数冲突与地址窗口冲突各一条.
+- 新增用例: 宿主管道写满时保留待发送字节且不阻塞, 重试上限到达后丢弃并计数;
+  两个 hart 交替写同一串口时字节按写入顺序到达; 启动地址寄存器的读写与越界;
+  设备树取值覆盖与命令行优先; 参数冲突与地址窗口冲突各一条.
 - 既有相关用例: `tests/test_peripheral/test_uart.py`、`tests/test_dbg/test_cli.py`、
   `tests/test_emulator.py`、`tests/test_dev_tree/test_dtb.py`.
 - 静态检查: `uv run ruff check .` 与 `uv run ruff format --check .`.

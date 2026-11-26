@@ -159,7 +159,7 @@ class ChipDt:
     其余项树中没有时取 None."""
 
     tree: DT
-    num_harts: int
+    harts_num: int
     periph: ChipPeriph
     irq_vec: ChipIrq
     # 树中没有 /memory 或引导只读存储器节点时取 mk/ 生成的默认区间.
@@ -192,7 +192,7 @@ class ChipDt:
 
         chip = cls(
             tree=tree,
-            num_harts=len(cpu_nodes),
+            harts_num=len(cpu_nodes),
             periph=ChipPeriph(
                 uart=_first_region(nodes, compatibles=_COMPAT_UART),
                 clint=_first_region(nodes, compatibles=_COMPAT_CLINT),

@@ -1,13 +1,198 @@
 //! 并发执行引擎的共享状态: 跨线程传递的 FFI 包装结构与每轮执行共享的模块状态.
 
+#![allow(dead_code)]
+
 use std::cell::Cell;
 use std::sync::{
 	atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
 	Mutex,
 };
 
-use crate::ffi::{FfiClintCtx, FfiPlicCtx, FfiVirtIoCtx};
+use crate::ffi::{DevAddrInfo, FfiClintCtx, FfiPlicCtx, FfiVirtIoCtx};
 use crate::state::{exit_reason, HartState};
+use std::sync::atomic::AtomicPtr;
+use std::thread::Thread;
+
+/// 一轮加速执行的唤醒目标: 每个 hart 的线程句柄切片与 WFI eventfd.
+///
+/// ``fds`` 在 hart 线程创建之前固定, 使唤醒计数先于等待到达也不丢失;
+/// ``threads`` 在线程全部创建后写入, 供未登记 eventfd 时回退到线程 unpark.
+pub(crate) struct WakeTable {
+	threads: AtomicPtr<Thread>,
+	fds: *const i32,
+	num: u32,
+}
+
+unsafe impl Send for WakeTable {}
+unsafe impl Sync for WakeTable {}
+
+/// 当前一轮的唤醒目标表. 由 ``run_harts`` 持有, 在全部线程 join 之后清除;
+/// 其它线程只在本轮存续期间读取.
+static WAKE_TABLE: AtomicPtr<WakeTable> = AtomicPtr::new(std::ptr::null_mut());
+/// 看门狗线程的句柄, 停止与设备事件时一并唤醒.
+static KICK_WATCHDOG: Mutex<Option<Thread>> = Mutex::new(None);
+/// 系统时钟线程的句柄. 定时器比较值变化与停止请求时唤醒它重新计算截止.
+static KICK_CLOCK: Mutex<Option<Thread>> = Mutex::new(None);
+
+/// 登记本轮的 WFI eventfd 表, 返回须在 join 之后交给
+/// ``unpublish_wake_table`` 的表指针.
+pub(crate) fn publish_wake_table(fds: *const i32, num: u32) -> *mut WakeTable {
+	let table = Box::into_raw(Box::new(WakeTable {
+		threads: AtomicPtr::new(std::ptr::null_mut()),
+		fds,
+		num,
+	}));
+	WAKE_TABLE.store(table, Ordering::Release);
+	table
+}
+
+/// 在线程全部创建后登记线程句柄切片.
+pub(crate) fn set_wake_threads(table: *mut WakeTable, ptr: *const Thread) {
+	if table.is_null() {
+		return;
+	}
+	unsafe {
+		(*table)
+			.threads
+			.store(ptr as *mut Thread, Ordering::Release)
+	};
+}
+
+/// 清除本轮登记并释放表; 须在 join 之后调用.
+pub(crate) fn unpublish_wake_table(table: *mut WakeTable) {
+	if table.is_null() {
+		return;
+	}
+	let _ = WAKE_TABLE.compare_exchange(
+		table,
+		std::ptr::null_mut(),
+		Ordering::AcqRel,
+		Ordering::Acquire,
+	);
+	*KICK_WATCHDOG.lock().unwrap() = None;
+	*KICK_CLOCK.lock().unwrap() = None;
+	// 本轮全部线程已结束, 不再有读者.
+	unsafe { drop(Box::from_raw(table)) };
+}
+
+/// 返回当前登记的唤醒目标表.
+fn wake_table() -> Option<&'static WakeTable> {
+	let p = WAKE_TABLE.load(Ordering::Acquire);
+	if p.is_null() {
+		return None;
+	}
+	Some(unsafe { &*p })
+}
+
+/// 返回指定 hart 的 eventfd; 编号越界或未登记时返回 None.
+fn wake_fd(hart: usize) -> Option<i32> {
+	let table = wake_table()?;
+	if hart >= table.num as usize || table.fds.is_null() {
+		return None;
+	}
+	let fd = unsafe { *table.fds.add(hart) };
+	if fd < 0 {
+		return None;
+	}
+	Some(fd)
+}
+
+/// 向指定 hart 的 eventfd 写入一次唤醒计数; 未登记时返回 false.
+pub(crate) fn write_wake_fd(hart: usize) -> bool {
+	let Some(fd) = wake_fd(hart) else {
+		return false;
+	};
+	let one: u64 = 1;
+	unsafe {
+		libc::write(fd, &one as *const u64 as *const libc::c_void, 8);
+	}
+	true
+}
+
+/// 唤醒指定 hart 的 WFI 等待. eventfd 的计数在写入后保留, 因此唤醒在 hart
+/// 进入等待之前到达也不会丢失; 未登记 eventfd 时回退到线程 unpark.
+pub(crate) fn kick_hart(hart: usize) {
+	if write_wake_fd(hart) {
+		return;
+	}
+	let Some(table) = wake_table() else {
+		return;
+	};
+	let ptr = table.threads.load(Ordering::Acquire);
+	if ptr.is_null() || hart >= table.num as usize {
+		return;
+	}
+	let slice = unsafe { std::slice::from_raw_parts(ptr, table.num as usize) };
+	slice[hart].unpark();
+}
+
+/// 等待指定 hart 的 WFI eventfd; 未登记时回退到线程 park.
+pub(crate) fn wait_wake(hart: usize) {
+	match wake_fd(hart) {
+		Some(fd) => wait_fd(fd),
+		None => std::thread::park(),
+	}
+}
+
+/// 在 eventfd 上阻塞并读出一次唤醒计数.
+fn wait_fd(fd: i32) {
+	let mut pfd = libc::pollfd {
+		fd,
+		events: libc::POLLIN,
+		revents: 0,
+	};
+	loop {
+		let rc = unsafe { libc::poll(&mut pfd, 1, -1) };
+		let is_interrupted =
+			std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR);
+		if rc >= 0 || !is_interrupted {
+			break;
+		}
+	}
+	let mut count = 0u64;
+	unsafe {
+		libc::read(fd, &mut count as *mut u64 as *mut libc::c_void, 8);
+	}
+}
+
+/// 唤醒全部 hart 与看门狗线程.
+///
+/// 每个 hart 同时写 eventfd 与 unpark: WFI 在 eventfd 上阻塞, 而其它线程可能
+/// 仍以 park 等待; 两种唤醒方式都不改变中断状态, 多余的唤醒只引起一次重查.
+pub(crate) fn kick_all() {
+	if let Some(table) = wake_table() {
+		let ptr = table.threads.load(Ordering::Acquire);
+		let num = table.num as usize;
+		for hid in 0..num {
+			write_wake_fd(hid);
+			if !ptr.is_null() {
+				let slice = unsafe { std::slice::from_raw_parts(ptr, num) };
+				slice[hid].unpark();
+			}
+		}
+	}
+	if let Some(t) = KICK_WATCHDOG.lock().unwrap().as_ref() {
+		t.unpark();
+	}
+	kick_clock();
+}
+
+/// 登记看门狗线程.
+pub(crate) fn set_kick_watchdog(handle: Thread) {
+	*KICK_WATCHDOG.lock().unwrap() = Some(handle);
+}
+
+/// 登记系统时钟线程.
+pub(crate) fn set_clock_thread(handle: Thread) {
+	*KICK_CLOCK.lock().unwrap() = Some(handle);
+}
+
+/// 唤醒系统时钟线程, 使其重新计算定时器截止.
+pub(crate) fn kick_clock() {
+	if let Some(t) = KICK_CLOCK.lock().unwrap().as_ref() {
+		t.unpark();
+	}
+}
 
 //  FFI 裸指针的 Send 与 Sync 包装类型
 //
@@ -45,12 +230,14 @@ unsafe impl Sync for SharedPmpCtx {}
 /// 包装设备 MMIO 指针的 Send 与 Sync 类型.
 #[derive(Clone, Copy)]
 pub(crate) struct SharedDevCtx {
-	pub bases: *const u64,
-	pub ends: *const u64,
-	pub num: u8,
 	pub virtio_base: u64,
 	pub virtio_raw: *mut FfiVirtIoCtx,
 	pub plic: *mut FfiPlicCtx,
+	pub aplic_base: u64,
+	pub aplic_eoi: *const u64,
+	pub aplic_num: u32,
+	pub addrs: *const DevAddrInfo,
+	pub num: u64,
 }
 unsafe impl Send for SharedDevCtx {}
 unsafe impl Sync for SharedDevCtx {}
@@ -72,13 +259,15 @@ pub struct ConcurrentClintCtx {
 	/// 共享 mtime 计数器, 由 ``advance_clock_source`` 按已执行的指令条数
 	/// 推进, 据此换算受调试程序的 mtime.
 	pub mtime: *const AtomicU64,
+	/// 指令计数换算 mtime 的亚 tick 余数, 由调用方跨轮持有.
+	pub mtime_frac: *const AtomicU64,
 	/// 每个 hart 的 mtimecmp 寄存器, 按 hart_id 索引.
 	pub mtimecmp: *const AtomicU64,
 	/// 每个 hart 的 MSIP 电平字节, 按 hart_id 索引.
 	pub msip: *const AtomicU8,
 	/// mtime 时钟源频率, 单位为 Hz; 为 0 时表示禁用时钟源.
 	pub timebase_hz: u64,
-	pub num_harts: u32,
+	pub harts_num: u32,
 	pub msip_pending: Cell<*const AtomicU64>,
 	pub hart_threads: Cell<*const std::thread::Thread>,
 	/// 每个 hart 的 ``HartState`` 数组.
@@ -107,17 +296,18 @@ impl ConcurrentClintCtx {
 	/// 调用方必须保证底层 ctypes 数组的生命周期长于本结构.
 	/// 在 x86-64 上把 ``*mut u64`` 转换为 ``*const AtomicU64`` 是合法的,
 	/// 因为两种类型的大小与对齐相同.
-	pub unsafe fn from_ffi(raw: &FfiClintCtx, num_harts: u32) -> Self {
+	pub unsafe fn from_ffi(raw: &FfiClintCtx, harts_num: u32) -> Self {
 		ConcurrentClintCtx {
 			base: raw.base,
 			mtime: raw.mtime as *const AtomicU64,
 			mtimecmp: raw.mtimecmp as *const AtomicU64,
 			msip: raw.msip as *const AtomicU8,
 			timebase_hz: raw.timebase_hz,
-			num_harts,
+			harts_num,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
+			mtime_frac: raw.mtime_frac as *const AtomicU64,
 		}
 	}
 
@@ -180,6 +370,8 @@ pub struct ModuleState {
 	pub stop_info: Mutex<StopInfo>,
 	/// 当前处于 WFI 自旋等待的 hart 数量.
 	pub wfi_count: AtomicU32,
+	/// 已退出的 hart 线程数, 供时钟与看门狗线程在全部 hart 结束后退出.
+	pub exited_harts: AtomicU32,
 	/// 每个 hart 的 WFI 状态标志, 下标为 hart_id.
 	/// hart 进入 WFI 时把自身槽位置为 1, 离开时置为 0.
 	pub wfi_flags: Box<[AtomicU8]>,
@@ -215,16 +407,19 @@ pub struct ModuleState {
 	/// ``sync_mtip`` 与 ``sync_msip`` 调用之间对 ``HartState.mip`` 的非原子读改写竞争.
 	pub msip_pending: Box<[AtomicU64]>,
 	pub st_time_val: std::time::Instant,
-	/// ``marshal_hart`` 写入的 mtime 基准值.
+	/// ``marshall_hart`` 写入的 mtime 基准值.
 	pub time_base_val: u64,
-	/// 每 hart 在本轮加速执行开始时的指令计数, 由 ``marshal_hart`` 记录.
+	/// 每 hart 在本轮加速执行开始时的指令计数, 由 ``marshall_hart`` 记录.
 	/// ``advance_clock_source`` 用 ``state.total_instrs - instr_ref_num[hid]``
 	pub instr_ref_num: Box<[u64]>,
+	/// 本轮已换算为 mtime 的最大指令增量. 各 hart 以取最大值的方式推进它,
+	/// 只有领先的增量才计入 mtime.
+	pub max_progress: AtomicU64,
 }
 
 impl ModuleState {
 	pub fn new(
-		num_harts: u32,
+		harts_num: u32,
 		active_hart_num: u32,
 		init_flush_cnt: u64,
 		init_flush_cnt_per_hart: Box<[u64]>,
@@ -232,22 +427,23 @@ impl ModuleState {
 		time_base_val: u64,
 		instr_ref_num: Box<[u64]>,
 	) -> Self {
-		let mut v = Vec::with_capacity(num_harts as usize);
-		let mut gv = Vec::with_capacity(num_harts as usize);
-		let mut rv = Vec::with_capacity(num_harts as usize);
-		let mut mv = Vec::with_capacity(num_harts as usize * MSIP_PENDING_STRIDE);
-		for hid in 0..num_harts as usize {
+		let mut v = Vec::with_capacity(harts_num as usize);
+		let mut gv = Vec::with_capacity(harts_num as usize);
+		let mut rv = Vec::with_capacity(harts_num as usize);
+		let mut mv = Vec::with_capacity(harts_num as usize * MSIP_PENDING_STRIDE);
+		for hid in 0..harts_num as usize {
 			v.push(AtomicU8::new(0));
 			gv.push(AtomicU64::new(init_flush_cnt_per_hart[hid]));
 			rv.push(AtomicU64::new(0));
 		}
-		for _ in 0..num_harts as usize * MSIP_PENDING_STRIDE {
+		for _ in 0..harts_num as usize * MSIP_PENDING_STRIDE {
 			mv.push(AtomicU64::new(0));
 		}
 		ModuleState {
 			stop_flag: AtomicBool::new(false),
 			stop_info: Mutex::new(StopInfo::empty()),
 			wfi_count: AtomicU32::new(0),
+			exited_harts: AtomicU32::new(0),
 			wfi_flags: v.into_boxed_slice(),
 			active_hart_num,
 			tlb_flush_cnt: AtomicU64::new(init_flush_cnt),
@@ -258,6 +454,7 @@ impl ModuleState {
 			st_time_val: std::time::Instant::now(),
 			time_base_val,
 			instr_ref_num,
+			max_progress: AtomicU64::new(0),
 		}
 	}
 
@@ -269,6 +466,7 @@ impl ModuleState {
 		if let Ok(mut guard) = self.stop_info.lock() {
 			*guard = info;
 		}
+		kick_all();
 	}
 
 	/// 判定未停机的 hart 是否全部处于 WFI 等待.

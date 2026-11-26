@@ -28,8 +28,8 @@ class _TestStatusDbg(DbgTestBase, StatusOps):
         self._instr_count = 0
 
 
-def _make_sdbg(num_harts=1, ram_size=0x10000):
-    emu = Emulator(num_harts=num_harts, ram_size=ram_size, prog_cnt=0x1000)
+def _make_sdbg(harts_num=1, ram_size=0x10000):
+    emu = Emulator(harts_num=harts_num, ram_size=ram_size, prog_cnt=0x1000)
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestStatusDbg(emu, hart_id=0)
 
@@ -165,7 +165,7 @@ class TestCmdStatus:
         dbg.cmd_status()
 
     def test_overview_multi_hart(self):
-        dbg = _make_sdbg(num_harts=4)
+        dbg = _make_sdbg(harts_num=4)
         dbg.cmd_status()
 
     def test_detail(self):
@@ -195,12 +195,12 @@ class TestCmdStatus:
 
     def test_status_multi_hart_overview(self):
         """多 hart 时 info 无参数显示全部 hart 概览."""
-        dbg = make_test_dbg(num_harts=4)
+        dbg = make_test_dbg(harts_num=4)
         dbg.cmd_status()  # 不抛异常即通过
 
     def test_status_detail(self):
         """info <hart_id> 显示指定 hart 详情."""
-        dbg = make_test_dbg(num_harts=2)
+        dbg = make_test_dbg(harts_num=2)
         dbg.cmd_status("1")  # 查看 hart 1
 
     def test_status_invalid_hart_id(self):

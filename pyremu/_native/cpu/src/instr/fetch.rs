@@ -8,6 +8,7 @@ use crate::instr::handlers::{pmp_ok, PmpCtx};
 use crate::instr::Step;
 use crate::mem::access::ram_offset;
 use crate::mem::translate::{rwx_exec, translate_va, TranslateFault, WalkCtx};
+use crate::peripheral::DevCtx;
 use crate::shared::{ModuleState, StopInfo};
 use crate::state::{exit_reason, riscv_mode, HartState};
 use crate::trap::{deliver_trap, exc_code, mcause_val};
@@ -120,8 +121,27 @@ pub(crate) fn fetch_instr_word(
 	page_offset: u64,
 	fetch_pa: u64,
 	pmp: &PmpCtx,
+	dev: &DevCtx,
 ) -> FetchWord {
 	if page_offset < 0xffe {
+		if let Some(d) = dev.find(fetch_pa) {
+			if (d.attr & 4) == 0 || d.data.is_null() {
+				return FetchWord::NotMainRam;
+			}
+			let ofs = match fetch_pa.checked_sub(d.base) {
+				Some(v) if v + 4 <= d.data_len => v,
+				_ => return FetchWord::NotMainRam,
+			};
+			return unsafe {
+				let p = d.data.add(ofs as usize);
+				FetchWord::Word(
+					(*p as u32)
+						| ((*p.add(1) as u32) << 8)
+						| ((*p.add(2) as u32) << 16)
+						| ((*p.add(3) as u32) << 24),
+				)
+			};
+		}
 		return match fetch_instr(mem.ram, mem.ram_size, mem.ram_base, fetch_pa) {
 			Some(w) => FetchWord::Word(w),
 			None => FetchWord::NotMainRam,
@@ -169,6 +189,26 @@ pub(crate) fn fetch_instr_word(
 		)
 		.is_none()
 	{
+		if dev.find(fetch_pa).is_some() || dev.find(fetch_pa2).is_some() {
+			let half = |pa: u64| -> Option<u32> {
+				let d = dev.find(pa)?;
+				if (d.attr & 4) == 0 || d.data.is_null() {
+					return None;
+				}
+				let ofs = pa.checked_sub(d.base)?;
+				if ofs.checked_add(2)? > d.data_len {
+					return None;
+				}
+				Some(unsafe {
+					let p = d.data.add(ofs as usize);
+					(*p as u32) | ((*p.add(1) as u32) << 8)
+				})
+			};
+			return match (half(fetch_pa), half(fetch_pa2)) {
+				(Some(a), Some(b)) => FetchWord::Word(a | (b << 16)),
+				_ => FetchWord::NotMainRam,
+			};
+		}
 		return FetchWord::NotMainRam;
 	}
 	// 从两个物理页各读 2 字节, 按小端拼接.

@@ -59,7 +59,7 @@ TEST_PERIPH_BASES: dict[str, int] = {
 
 def make_test_config(
     *,
-    num_harts: int = 1,
+    harts_num: int = 1,
     ram_base: int = TEST_RAM_BASE,
     ram_size: int | None = None,
     prog_cnt: int | None = None,
@@ -76,7 +76,7 @@ def make_test_config(
     periph = dict(TEST_PERIPH_BASES)
     periph.update(periph_fields)
     config = PlatformConfig(
-        num_harts=num_harts,
+        harts_num=harts_num,
         ram_base=ram_base,
         prog_cnt=ram_base if prog_cnt is None else prog_cnt,
         periph=PeripheralConfig(**periph),
@@ -92,7 +92,7 @@ def make_test_config(
 
 def make_test_emu(
     *,
-    num_harts: int = 1,
+    harts_num: int = 1,
     ram_size: int | None = None,
     ram_base: int = TEST_RAM_BASE,
     prog_cnt: int | None = None,
@@ -102,7 +102,7 @@ def make_test_emu(
     """按测试平台配置构造 Emulator, 参数含义同 make_test_config."""
     return Emulator(
         make_test_config(
-            num_harts=num_harts,
+            harts_num=harts_num,
             ram_size=ram_size,
             ram_base=ram_base,
             prog_cnt=prog_cnt,
@@ -176,7 +176,7 @@ class DbgTestBase:
 
 def make_test_dbg(
     *,
-    num_harts: int = 1,
+    harts_num: int = 1,
     ram_size: int = 0x10000,
     prog_cnt: int = 0x1000,
     image: FirmwareImage | None = None,
@@ -189,7 +189,7 @@ def make_test_dbg(
     PeripheralConfig 的字段名传入, 用于启用默认配置未注册的外设.
     """
     emu = make_test_emu(
-        num_harts=num_harts,
+        harts_num=harts_num,
         ram_size=ram_size,
         prog_cnt=prog_cnt,
         **periph_fields,
@@ -246,9 +246,9 @@ def legacy_plic():
 def make_aia_config():
     """返回 AIA 平台配置构造器, 按 hart 数构造."""
 
-    def _make(num_harts: int = 1) -> PlatformConfig:
+    def _make(harts_num: int = 1) -> PlatformConfig:
         cfg = PlatformConfig.basic_aia_machine()
-        cfg.num_harts = num_harts
+        cfg.harts_num = harts_num
         cfg.reserved_memory_ranges = []
         cfg.periph.imsic_m_base = AIA_IMSIC_M_BASE
         cfg.periph.imsic_s_base = AIA_IMSIC_S_BASE
@@ -263,8 +263,8 @@ def make_aia_config():
 def make_aia_emu(make_aia_config):
     """返回按 hart 数创建 AIA 模式 Emulator的构造器."""
 
-    def _make(num_harts: int = 1) -> Emulator:
-        return Emulator(make_aia_config(num_harts))
+    def _make(harts_num: int = 1) -> Emulator:
+        return Emulator(make_aia_config(harts_num))
 
     return _make
 

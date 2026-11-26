@@ -22,6 +22,10 @@ CARGO_FLAGS += --features diagnostic
 endif
 
 FIRM_FLAGS := --features firm
+# 浮点现场保存. 打开时线程切换保存与恢复 FPR 与 fcsr, 并汇编 fpu_hw.S.
+ifneq ($(filter-out 0 false,$(FPU_ENABLE)),)
+FIRM_FLAGS += --features fpu
+endif
 
 phony = all
 

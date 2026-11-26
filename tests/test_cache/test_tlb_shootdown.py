@@ -92,7 +92,7 @@ class TestTlbSyncCounter:
         有中断或外部事件唤醒, 用例将无法推进.
         """
         cfg = PlatformConfig(
-            num_harts=2, ram_base=0x80000000, ram_size=64 * 1024 * 1024
+            harts_num=2, ram_base=0x80000000, ram_size=64 * 1024 * 1024
         )
         emu = Emulator(cfg, bootargs="")
         h0, h1 = emu.harts
@@ -117,7 +117,7 @@ class TestTlbSyncCounter:
     def test_basic_amo_cross_hart_visibility(self):
         """H0 的 amoadd 写入应对 H1 的 lw 立即可见."""
         cfg = PlatformConfig(
-            num_harts=2, ram_base=0x80000000, ram_size=64 * 1024 * 1024
+            harts_num=2, ram_base=0x80000000, ram_size=64 * 1024 * 1024
         )
         emu = Emulator(cfg, bootargs="")
         h0, h1 = emu.harts
@@ -329,7 +329,7 @@ class TestSfenceVmaBroadcast:
 
     def test_flush_all_harts_tlbs(self):
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 
@@ -350,7 +350,7 @@ class TestSfenceVmaBroadcast:
 
     def test_tlb_native_roundtrip(self):
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=128 * 1024 * 1024,
         )
@@ -362,5 +362,5 @@ class TestSfenceVmaBroadcast:
 
         emu.step()
 
-        # TLB entries are preserved across marshal/unmarshal
+        # TLB entries are preserved across marshall/unmarshall
         assert h0.itlb.lookup(0x100) is not None, "TLB entry lost after batch"

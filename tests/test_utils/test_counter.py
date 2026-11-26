@@ -5,7 +5,7 @@
 
 """顺序编号计数器的用例."""
 
-from pyremu.utils.counter import Counter
+from pyremu.basic_types import Counter
 
 
 class TestCounter:

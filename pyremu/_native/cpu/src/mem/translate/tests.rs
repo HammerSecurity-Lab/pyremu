@@ -270,7 +270,7 @@ fn sv39_walk_sets_a_bit_on_leaf() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let result = walk_with_no_pmp(&ctx, satp, 0x1000, rwx_read());
@@ -292,7 +292,7 @@ fn sv39_walk_sets_d_bit_on_write() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let result = walk_with_no_pmp(&ctx, satp, 0x2000, rwx_write());
@@ -328,7 +328,7 @@ fn sv39_walk_leaves_intermediate_ptes_untouched() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let _result = walk_with_no_pmp(&ctx, satp, 0x3000, rwx_write());
@@ -373,7 +373,7 @@ fn sv39_walk_rejects_reserved_bits() {
 			shadow_size: 0,
 			tlb_flush_cnt: std::ptr::null(),
 			lr_reserved: std::ptr::null_mut(),
-			num_harts: 1,
+			harts_num: 1,
 		};
 		assert!(
 			walk_with_no_pmp(&ctx, satp, 0x3000, rwx_read()).is_none(),
@@ -403,7 +403,7 @@ fn sv39_walk_rejects_misaligned_superpage_ppn() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 	assert!(
 		walk_with_no_pmp(&ctx, satp, 0x4000_0000, rwx_read()).is_some(),
@@ -435,7 +435,7 @@ fn sv39_walk_allows_fetch_of_xonly_leaf() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	// 取指必须成功, 且翻译到正确的物理地址.
@@ -480,7 +480,7 @@ fn sv39_walk_honors_mxr_for_data_read_of_xonly_leaf() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let mxr = 1u64 << 19;
@@ -538,7 +538,7 @@ fn sv39_walk_honors_mxr_for_data_read_of_xonly_superpage() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let mxr = 1u64 << 19;
@@ -586,7 +586,7 @@ fn sv39_walk_accepts_1g_root_leaf() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let result = walk_with_no_pmp(&ctx, satp, va, rwx_read())
@@ -745,7 +745,7 @@ fn mmode_bypasses_sv39_even_when_satp_is_sv39() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let pmp = no_pmp();
@@ -776,7 +776,7 @@ fn mmode_mprv1_with_mpp_s_uses_sv39() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let pmp = no_pmp();
@@ -805,7 +805,7 @@ fn dmode_bypasses_sv39_translation() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let pmp = no_pmp();
@@ -835,7 +835,7 @@ fn dmode_fetch_bypasses_sv39() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let pmp = no_pmp();
@@ -869,7 +869,7 @@ fn pte_read_denied_by_pmp_is_access_fault() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
@@ -933,7 +933,7 @@ fn pte_ad_write_denied_by_pmp_is_access_fault() {
 		shadow_size: 0,
 		tlb_flush_cnt: std::ptr::null(),
 		lr_reserved: std::ptr::null_mut(),
-		num_harts: 1,
+		harts_num: 1,
 	};
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };

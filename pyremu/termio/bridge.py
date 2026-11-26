@@ -5,11 +5,10 @@
 独立于 CPU 模拟单轮加速执行循环, 以 Rust 后台线程持续把 stdin 转发到 RX 环形缓冲
 并把 TX 环形缓冲转发到 stdout。:
 
-- **单一所有者**: 线程运行期间, Rust 线程是唯一的控制台写者, 对照
-  ``fd_chr_write`` 是唯一 TX 出口。UART 行缓冲仅归档 hart 日志文件,
-  控制台回显经 ``UART.set_console_echo(False)`` 关闭,
-  使 stdout 只由 Rust 线程写。
-- **单写者索引**: ``tx_drain`` 由 Rust 线程独占; Python 日志消费者维护
+- **单一所有者**: 终端线程接管期间, Rust 终端线程是唯一的标准输出写者,
+  按 tx_stdout_fd 的计数从发送环形缓冲区写出; Python 的日志消费者只把条目
+  记入 hart 日志, 不提交标准输出。回退路径下由 UART 待发送队列提交。
+- **单写者索引**: ``tx_drain`` 由 Rust 终端线程独占; Python 日志消费者维护
   独立的 ``_tx_log_rd``; ``rx_wr`` 由 Rust 写, ``rx_rd`` 由 Python 写,
   该索引发布消费进度供 Rust 做容量控制 — 缓冲满时 Rust 停止读取 stdin。
 - **终端属性**: Rust 侧保存/设置/恢复 termios 与 fcntl 阻塞标志, 对照
@@ -23,7 +22,7 @@ Usage:
     native = term.start()  # True: Rust 线程接管终端; False: Python 回退
     # 把 RX 环形缓冲的字节写入 UART RX buffer, 每单轮加速执行前调用
     term.drain_rx()
-    # 把 TX 环形缓冲的条目写入 UART 行缓冲/日志, 每单轮加速执行后调用
+    # 把 TX 环形缓冲的条目记入 hart 日志, 每单轮加速执行后调用
     term.drain_tx_logs()
     term.stop()            # 停止线程 + 恢复终端 + 读出残留数据
 """
@@ -33,7 +32,6 @@ from __future__ import annotations
 import atexit
 from contextlib import suppress
 import ctypes
-import fcntl
 import os
 import select
 import threading
@@ -42,7 +40,7 @@ from typing import Any, Callable, TYPE_CHECKING
 if TYPE_CHECKING:
     from pyremu.peripheral.uart import UART
 
-from pyremu.generic_ops import (
+from pyremu.nexus import (
     termio_attach,
     termio_available,
     termio_is_running,
@@ -51,6 +49,9 @@ from pyremu.generic_ops import (
 )
 from pyremu.termio.keys import translate_host_keys
 from pyremu.utils.mask import mask32
+
+RX_CAP = 0x10000  # 64 KiB — 容纳批量粘贴/快速输入突发
+TX_CAP = 0x40000  # 256 KiB 字节容量
 
 
 class TerminalIO:
@@ -62,8 +63,6 @@ class TerminalIO:
 
     # 环形缓冲容量必须为 2 的幂: 索引按 u32 单调环绕, 槽位 = 索引 % 容量,
     # 容量需整除 2^32, 否则索引跨 u32 环绕时槽位错位。
-    RX_CAP = 0x10000  # 64 KiB — 容纳批量粘贴/快速输入突发
-    TX_CAP = 0x40000  # 256 KiB 字节容量
 
     def __init__(
         self,
@@ -78,7 +77,7 @@ class TerminalIO:
         self._wake_event = wake_event
         self._stdin_fd, self._stdout_fd = stdio_fds
         self._ext_irq = ext_irq  # FfiExtIrqCtx or None
-        # 设备中断注入回调 (``DeviceIrqSink``): 同步 PLIC 挂起状态并写穿
+        # 设备中断注入回调 (``DeviceIrqSink``): 同步 PLIC 挂起状态并设置
         # 持久数组, 使 batch 内 Rust 内联仲裁能立即看到新到达的 UART 数据。
         # 为 None 时退化为仅置 ext_irq 通知位, 供独立使用场景。
         self._on_irq = on_irq
@@ -86,7 +85,7 @@ class TerminalIO:
         # 发送环形缓冲区 — CPU hart 线程写入受调试程序的 TXDATA 时使用,
         # 每个条目为 [hart_id, byte]; Rust termio 线程经 tx_drain 读出后写入
         # stdout, Python 经 _tx_log_rd 归档日志。
-        self._tx_buf = (ctypes.c_uint8 * self.TX_CAP)()
+        self._tx_buf = (ctypes.c_uint8 * TX_CAP)()
         # 写索引, 由 CPU 引擎独占, 按 u32 单调递增
         self._tx_wr = ctypes.c_uint32(0)
         self._tx_drain = ctypes.c_uint32(0)  # 读出索引, 由 Rust termio 线程独占
@@ -94,7 +93,7 @@ class TerminalIO:
 
         # 接收环形缓冲区 — Rust termio 线程读取 stdin 后写入,
         # Python drain_rx 读出。
-        self._rx_buf = (ctypes.c_uint8 * self.RX_CAP)()
+        self._rx_buf = (ctypes.c_uint8 * RX_CAP)()
         self._rx_wr = ctypes.c_uint32(0)  # 写索引, 由 Rust termio 线程独占
         # 读索引, 由 Python 独占, Rust 读取该索引做容量控制
         self._rx_rd = ctypes.c_uint32(0)
@@ -114,8 +113,8 @@ class TerminalIO:
         self._fallback_thread: threading.Thread | None = None
         self._fallback_running = False
 
-        # tx_notify, rx_notify, rx_drain所使用的并发通信管道
-        self._create_pipes()
+        # tx_notify, rx_notify, rx_drain 所使用的并发通信 eventfd
+        self._create_notify_fds()
         self._tx_drain_lock = threading.Lock()
         self._tx_drain_running = False
         self._tx_drain_thread: threading.Thread | None = None
@@ -132,17 +131,22 @@ class TerminalIO:
 
     @property
     def tx_notify_w(self) -> int:
-        """TX 通知管道写端 fd, 传给 Rust 的 UartInfo.tx_notify_fd.
+        """TX 通知的 eventfd, 传给 Rust 的 UartInfo.tx_notify_fd.
 
-        注意: Rust CPU 引擎实际从不写此 fd, 它在 state.rs 中恒为 -1, 通知仅保留
-        接口形态; 后台线程在 poll 超时后无条件读出一次, 详见 _tx_archive_loop.
+        Rust CPU 引擎每写入一个发送条目后向该 fd 写 8 字节计数器, 唤醒发送
+        归档线程. 计数器不会因消费端未运行而丢失写入.
         """
-        return self._tx_notify_w
+        return self._tx_notify_fd
 
     @property
     def tx_buf(self):
         """TX 环形缓冲区 ."""
         return self._tx_buf
+
+    @property
+    def tx_stdout_fd(self) -> int:
+        """终端线程写 stdout 的 eventfd, 传给 UartInfo.tx_stdout_fd."""
+        return self._tx_stdout_fd
 
     @property
     def tx_wr(self):
@@ -179,12 +183,12 @@ class TerminalIO:
         if self._is_running():
             return self._native_active
 
-        # 必须先重建管道, 否则 daemon 线程在 poll.register(-1) 抛未捕获异常.
+        # 必须先重建 eventfd, 否则 daemon 线程在 poll.register(-1) 抛未捕获异常.
         if self._tx_notify_r < 0:
-            self._create_pipes()
+            self._create_notify_fds()
 
         # 受调试程序从 RXDATA 读出字节后由 UART 回调 drain_rx, 就地写入接收环形
-        # 缓冲区中剩余的字节, 不必等守护线程被唤醒或超时.
+        # 缓冲区中剩余的字节, 不必等守护线程被唤醒.
         if self._uart is not None:
             self._uart.set_rx_room_notifier(self.drain_rx)
 
@@ -195,6 +199,7 @@ class TerminalIO:
             return False
         self._native_active = True
         self._uart.set_console_echo(False)
+        self._uart.set_console_submit(False)
         if not self._atexit_registered:
             # 进程异常退出时恢复终端
             atexit.register(self.stop)
@@ -208,7 +213,7 @@ class TerminalIO:
 
         顺序敏感: Rust 线程退出前会最终把 TX 条目读出并写入 stdout,
         此时 tx_drain 追平 tx_wr, 故残留条目须先以"回显关闭"状态归档日志
-        以免重复输出, 最后才把控制台回显交还给 Python 行缓冲。
+        以免重复输出, 最后才把控制台回显交还给 UART 的待发送队列。
         """
         # 先解除 UART 的槽位通知回调 — 停止受理新的 stdin 数据
         if self._uart is not None:
@@ -222,7 +227,7 @@ class TerminalIO:
             self._stop_flag.value = 1
             self._wake_event.set()
             # 唤醒阻塞在 poll(-1) 的 Rust 线程, 使其看到 stop_flag 退出 —
-            # 修复 join 挂起 (线程仅在 drain 管道或 stdin 可读时从 poll 返回).
+            # 线程仅在接收排空 eventfd 或 stdin 可读时从 poll 返回.
             self._notify_rx_drained()
             termio_stop()
         elif self._fallback_running:
@@ -233,66 +238,66 @@ class TerminalIO:
 
         # 读出 RX 与 TX 日志中尚未处理的数据
         self.drain_rx()
-        if self._native_active:
-            self.drain_tx_logs_archive_only()
-        else:
-            self.drain_tx_logs()
+        self.drain_tx_logs()
+        if self._uart is not None:
+            self._uart.flush_tx_pending()
         if self._native_active:
             self._native_active = False
             self._uart.set_console_echo(True)
-        # 显式关闭全部管道 fd — 否则长进程/测试套件中会积累到 3k+ fd,
-        # 触发 select() fd>=1024.
-        self._close_pipes()
+            self._uart.set_console_submit(True)
+        # 显式关闭全部 eventfd — 否则长进程/测试套件中会积累到 3k+ fd,
+        # 触发 select() fd>=1024 的上限.
+        self._close_notify_fds()
 
-    def _close_pipes(self) -> None:
-        """关闭 __init__ 中创建的全部管道 fd.
+    def _close_notify_fds(self) -> None:
+        """关闭 __init__ 中创建的四个 eventfd.
 
         关闭后对应属性置 -1, 故 __del__ 再次调用时不再重复关闭.
         Rust 线程持有的 fd 副本在 termio_stop() 已先行终止,
         关闭 Python 侧 fd 不会影响已退出线程.
         """
-        for name in (
+        names = (
             "_tx_notify_r",
             "_tx_notify_w",
             "_rx_notify_r",
             "_rx_notify_w",
             "_rx_drain_r",
             "_rx_drain_w",
-        ):
+            "_tx_stdout_fd",
+        )
+        closed: set[int] = set()
+        for name in names:
             fd = getattr(self, name, -1)
-            if fd < 0:
-                continue
-            with suppress(OSError):
-                os.close(fd)
+            if fd >= 0 and fd not in closed:
+                with suppress(OSError):
+                    os.close(fd)
+                closed.add(fd)
             setattr(self, name, -1)
+        self._tx_notify_fd = -1
+        self._rx_notify_fd = -1
+        self._rx_drain_fd = -1
+        self._tx_stdout_fd = -1
 
-    def _create_pipes(self) -> None:
-        """创建三对管道, 写端设为非阻塞.
+    def _create_notify_fds(self) -> None:
+        """创建四个 eventfd, 置为非阻塞.
 
-        ``stop()`` 关闭管道时会把 fd 属性置为 -1。调试器在 REPL 与运行模式之间
-        往返切换, 会反复调用 ``start()`` 和 ``stop()``; 第二次 ``start()``
-        必须先重建管道, 否则 daemon 线程拿到 -1, 在 ``poll.register(-1)`` 处
-        抛未捕获的 ValueError。
+        读写两端由同一个 fd 表示; ``_r`` 与 ``_w`` 两个属性名保留给既有调用方
+        与调试器诊断使用. ``stop()`` 关闭 eventfd 时把属性置为 -1, 调试器在
+        REPL 与运行模式之间往返调用 ``start()`` 时必须重建.
         """
-        self._tx_notify_r, self._tx_notify_w = os.pipe()
-        # 写端非阻塞: 管道满时 Rust 不卡死, 通知丢失可接受
-        fl_w = fcntl.fcntl(self._tx_notify_w, fcntl.F_GETFL)
-        fcntl.fcntl(self._tx_notify_w, fcntl.F_SETFL, fl_w | os.O_NONBLOCK)
-        # 读端阻塞: daemon 线程 select/poll 等待
-
-        self._rx_notify_r, self._rx_notify_w = os.pipe()
-        fl_rx = fcntl.fcntl(self._rx_notify_w, fcntl.F_GETFL)
-        fcntl.fcntl(self._rx_notify_w, fcntl.F_SETFL, fl_rx | os.O_NONBLOCK)
-
-        self._rx_drain_r, self._rx_drain_w = os.pipe()
-        fl_dr = fcntl.fcntl(self._rx_drain_w, fcntl.F_GETFL)
-        fcntl.fcntl(self._rx_drain_w, fcntl.F_SETFL, fl_dr | os.O_NONBLOCK)
+        self._tx_notify_fd = os.eventfd(0, os.EFD_NONBLOCK)
+        self._rx_notify_fd = os.eventfd(0, os.EFD_NONBLOCK)
+        self._rx_drain_fd = os.eventfd(0, os.EFD_NONBLOCK)
+        self._tx_stdout_fd = os.eventfd(0, os.EFD_NONBLOCK)
+        self._tx_notify_r = self._tx_notify_w = self._tx_notify_fd
+        self._rx_notify_r = self._rx_notify_w = self._rx_notify_fd
+        self._rx_drain_r = self._rx_drain_w = self._rx_drain_fd
 
     def __del__(self) -> None:
-        """对象回收时释放 fd: 未显式 stop() 的实例也在此关闭管道,
+        """对象回收时释放 fd: 未显式 stop() 的实例也在此关闭 eventfd,
         避免测试或进程泄漏 fd."""
         with suppress(Exception):
-            self._close_pipes()
+            self._close_notify_fds()
 
     def pause(self) -> None:
         """暂停 I/O 线程."""
@@ -303,15 +308,22 @@ class TerminalIO:
         """恢复 I/O 线程."""
         self._pause_flag.value = 0
 
+    @staticmethod
+    def _notify_eventfd(fd: int) -> None:
+        """向 eventfd 写 1 个计数, 唤醒等待方; fd 无效时忽略."""
+        if fd < 0:
+            return
+        with suppress(OSError):
+            os.write(fd, (1).to_bytes(8, "little"))
+
     def _notify_rx_drained(self) -> None:
-        """向管道写端写 1 字节, 唤醒 Rust termio 线程.
+        """向接收排空 eventfd 写 1 个计数, 唤醒 Rust termio 线程.
 
         用于两种场景: (1) drain_rx 消费了 ring buffer 后, 让 Rust
-        投递 recv 中剩余字节; (2) stop 时唤醒阻塞在 poll(-1) 的线程使其看到
-        stop_flag 退出, 修复 join 挂起。写端非阻塞, 满则通知丢失可接受。
+        投递 recv 中剩余字节; (2) stop 时唤醒阻塞在 poll 的线程使其看到
+        stop_flag 退出.
         """
-        with suppress(OSError):
-            os.write(self._rx_drain_w, b"\x01")
+        self._notify_eventfd(self._rx_drain_fd)
 
     def drain_rx(self) -> bool:
         """将 Rust 线程写入的 RX 环形缓冲数据转移到 Python UART 模型.
@@ -338,14 +350,13 @@ class TerminalIO:
         if wr == rd:
             return False
         pending = mask32(wr - rd)
-        cap = self.RX_CAP
         had_input = False
         drained = 0
         # 只消费 UART FIFO 能接受的数量; 剩余留在环形缓冲区等下次读出
         for _ in range(pending):
             if not self._uart.can_rx():
                 break
-            b = self._rx_buf[rd % cap]
+            b = self._rx_buf[rd % RX_CAP]
             rd = mask32(rd + 1)
             self._uart.preload(bytes([b]))
             drained += 1
@@ -384,10 +395,11 @@ class TerminalIO:
         return had_input
 
     def drain_tx_logs(self) -> None:
-        """把 CPU 引擎写入 TX 环形缓冲的 (hart, byte) 条目归入 UART 行缓冲.
+        """把 CPU 引擎写入 TX 环形缓冲的 (hart, 字节) 条目交给 UART.
 
-        本消费者维护独立读索引 ``_tx_log_rd``; 控制台是否回显由
-        ``UART._console_echo`` 决定。
+        每个字节经 ``UART.consume_tx_byte`` 记入 hart 日志与待发送队列,
+        由 UART 统一非阻塞提交到标准输出. 本消费者维护独立读索引
+        ``_tx_log_rd``.
 
         线程安全: 持有 ``_tx_drain_lock``, 允许 TX drain daemon 线程与
         主线程 (``_native_flush_uart``) 并发调用。
@@ -395,43 +407,11 @@ class TerminalIO:
         with self._tx_drain_lock:
             self._drain_tx_logs_locked()
 
-    def drain_tx_logs_archive_only(self) -> None:
-        """读出 TX ring buffer, 归档 hart 日志并写入 UART 行缓冲.
-
-        用于 Rust libc::write 已即时输出到 stdout 的场景; 此处只保证
-        ring buffer 不溢出 + hart 日志完整 + ``tx_data()`` 可读, 不重复
-        输出到控制台 (``record_tx_byte`` 仅追加内存缓冲, 不触发回调).
-        """
-        if self._uart is None:
-            return
-        with self._tx_drain_lock:
-            ecap = self.TX_CAP // 2
-            wr = self._tx_wr.value
-            pending = mask32(wr - self._tx_log_rd)
-            if pending == 0:
-                return
-            if pending > ecap:
-                self._tx_log_rd = mask32(wr - ecap)
-                pending = ecap
-            rd = self._tx_log_rd
-            uart = self._uart
-            for _ in range(pending):
-                idx = rd % ecap
-                hid = self._tx_buf[2 * idx]
-                byte = self._tx_buf[2 * idx + 1]
-                log_f = uart._hart_log_file(hid)
-                if log_f is not None:
-                    log_f.write(chr(byte))
-                # 回填 UART 行缓冲 (tx_data 调试/测试用) — 不触发 stdout
-                uart.record_tx_byte(byte)
-                rd = mask32(rd + 1)
-            self._tx_log_rd = rd
-
     def _drain_tx_logs_locked(self) -> None:
         """drain_tx_logs 的锁内实现."""
         if self._uart is None:
             return
-        ecap = self.TX_CAP // 2
+        ecap = TX_CAP // 2
         wr = self._tx_wr.value
         pending = mask32(wr - self._tx_log_rd)
         if pending == 0:
@@ -445,21 +425,17 @@ class TerminalIO:
             idx = rd % ecap
             hid = self._tx_buf[2 * idx]
             byte = self._tx_buf[2 * idx + 1]
-            # Hart 日志文件: 直接从 ring buffer 写入, 不经 UART 行缓冲
-            log_f = uart._hart_log_file(hid)
-            if log_f is not None:
-                log_f.write(chr(byte))
-            # UART MMIO 写 — 触发 _tx_callback -> 控制台即时输出
-            uart.write(0, bytes([byte]))
+            uart.consume_tx_byte(hid, byte)
             rd = mask32(rd + 1)
         self._tx_log_rd = rd
+        uart.flush_tx_pending()
 
     def start_tx_archive_thread(self) -> None:
         """启动 TX 归档 daemon: 事件驱动地将 ring buffer 写入 hart 日志."""
         if self._tx_archive_running:
             return
         if self._tx_notify_r < 0:
-            # 管道已被 stop() 关闭且未重建，抛出 ValueError而不启动.
+            # eventfd 已被 stop() 关闭且未重建, 抛出 ValueError而不启动.
             return
         self._tx_archive_running = True
         self._tx_archive_thread = threading.Thread(
@@ -471,69 +447,55 @@ class TerminalIO:
     def stop_tx_archive_thread(self) -> None:
         """停止 TX 归档 daemon, 最终读出残留数据."""
         self._tx_archive_running = False
+        self._notify_eventfd(self._tx_notify_fd)
         if self._tx_archive_thread is not None:
             self._tx_archive_thread.join(timeout=1.0)
             self._tx_archive_thread = None
-        self.drain_tx_logs_archive_only()
+        self.drain_tx_logs()
 
-    def _drain_notify_pipe(self, notify_r: int) -> bool:
-        """非阻塞读出通知管道中的积压字节.
+    def _drain_notify_fd(self, notify_fd: int) -> bool:
+        """非阻塞读出 eventfd 的累计计数.
 
-        读端默认阻塞, 直接 ``os.read`` 会因管道为空挂起 daemon, 故先切非阻塞.
-        返回 ``False`` 表示管道已失效, 调用方应停止
-        poll 该 fd; 返回 ``True`` 表示本次排空正常完成, 后续可能还有通知.
+        返回 ``False`` 表示 fd 已失效, 调用方应停止 poll.
         """
+        if notify_fd < 0:
+            return False
         try:
-            os.set_blocking(notify_r, False)
-            try:
-                while True:
-                    if os.read(notify_r, 256) == b"":
-                        return False  # 写端已关闭 (EOF)
-            except BlockingIOError:
-                pass
-            finally:
-                os.set_blocking(notify_r, True)
+            while True:
+                os.read(notify_fd, 8)
+        except BlockingIOError:
+            return True
         except OSError:
             return False
-        return True
+        return False
 
     def _tx_archive_loop(self) -> None:
-        """TX 归档 daemon 入口: 轮询 + 事件驱动将 ring buffer 写入 hart 日志.
+        """发送归档线程入口: 等待 eventfd 后读出发送环形缓冲区.
 
-        与单轮加速执行循环完全异步。Rust 引擎实际从不写 ``tx_notify_fd``
-        , 通知管道永远不会可读 —— 纯事件驱动会导致
-        daemon 在 poll 超时后直接落入阻塞 ``os.read`` 而永久挂起, ring buffer
-        永不归档。故每次 poll 超时后
-        无条件 drain 一次, 通知仅作即时唤醒加速; drain 前先按非阻塞方式清空
-        管道, 防止空管道阻塞 daemon 线程。
-
-        等待通知用 ``select.poll`` 而非 ``select.select``: select() 只能 watch
-        fd < FD_SETSIZE (1024), 对高位 fd 抛 ``ValueError: filedescriptor out of
-        range``, 捕获即 break 会使 daemon 静默死亡。
-        长进程/测试套件中 fd 会持续增长。
+        引擎每写入一个条目后增加 eventfd 的计数. 等待上限取
+        ``TX_ARCHIVE_WAIT_MS``, 超时后仍读出一次: 通知或调度延迟不得使输出
+        只能等到下一次 MMIO 退出才提交. 等待通知用 select.poll, 因为 select()
+        不能监视编号不小于 1024 的 fd.
         """
-        notify_r = self._tx_notify_r
-        if notify_r < 0:
+        notify_fd = self._tx_notify_fd
+        if notify_fd < 0:
             return
         poll = select.poll()
-        poll.register(notify_r, select.POLLIN)
+        poll.register(notify_fd, select.POLLIN)
         while self._tx_archive_running:
             try:
-                ready = poll.poll(200)  # 0.2s 轮询周期 (毫秒)
+                ready = poll.poll()
             except ValueError, OSError:
                 break
             if not self._tx_archive_running:
                 break
             if ready:
-                # 通知仅作即时唤醒; 归档不依赖它,
-                # 管道失效的返回值得忽略.
-                self._drain_notify_pipe(notify_r)
-            # 无条件轮询归档 — Rust 不写通知管道, 必须靠 0.2s 周期追上.
-            self.drain_tx_logs_archive_only()
+                self._drain_notify_fd(notify_fd)
+            self.drain_tx_logs()
 
     def start_tx_drain_thread(self) -> None:
         if self._tx_drain_running or self._tx_notify_r < 0:
-            # 管道已被 stop() 关闭且未重建: 线程启动即抛 ValueError, 不启动.
+            # eventfd 已被 stop() 关闭且未重建: 线程启动即抛 ValueError, 不启动.
             return
         self._tx_drain_running = True
         self._tx_drain_thread = threading.Thread(
@@ -545,6 +507,7 @@ class TerminalIO:
     def stop_tx_drain_thread(self) -> None:
         """停止 TX drain daemon 线程, 并最终读出残留数据."""
         self._tx_drain_running = False
+        self._notify_eventfd(self._tx_notify_fd)
         if self._tx_drain_thread is not None:
             self._tx_drain_thread.join(timeout=1.0)
             self._tx_drain_thread = None
@@ -553,13 +516,13 @@ class TerminalIO:
     def _tx_drain_loop(self) -> None:
         """TX drain daemon 线程入口: 阻塞等待 Rust 通知 -> 排空 ring buffer.
 
-        Rust 每写一个 TX 字节后写 1 字节到 _tx_notify_w -> poll 唤醒 ->
-        drain_tx_logs() 走完整 UART 回调链 -> TermProxy writer -> stdout.
+        Rust 每写一个 TX 条目后向 _tx_notify_fd 增加 1 个计数, poll 唤醒,
+        随后 drain_tx_logs() 走完整 UART 回调链 -> TermProxy writer -> stdout.
         零轮询, 完全事件驱动. 等待通知用 poll.
         """
         notify_r = self._tx_notify_r
         if notify_r < 0:
-            # 管道已被 stop() 关闭, 无法 poll
+            # eventfd 已被 stop() 关闭, 无法 poll
             return
         poll = select.poll()
         poll.register(notify_r, select.POLLIN)
@@ -571,7 +534,7 @@ class TerminalIO:
                 poll.poll(-1)
             except ValueError, OSError:
                 break
-            if not self._tx_drain_running or not self._drain_notify_pipe(
+            if not self._tx_drain_running or not self._drain_notify_fd(
                 notify_r
             ):
                 # 写端已关闭, 退出线程, 避免无限忙转
@@ -579,15 +542,11 @@ class TerminalIO:
             # 排空 ring buffer -> UART 回调 -> TermProxy -> stdout
             self.drain_tx_logs()
 
-    # ----------------------------------------------------------
-    #  RX daemon — 独立线程, 与指令执行完全解耦
-    # ----------------------------------------------------------
-
     def start_rx_daemon(self) -> None:
         """启动接收守护线程: 持续把接收环形缓冲区的字节写入 UART FIFO.
 
-        Rust termio 线程写 stdin 到接收环形缓冲区后置 _rx_notify=1,
-        守护线程检测到后调用 drain_rx() 把字节写入 UART FIFO 并置位中断.
+        Rust termio 线程写 stdin 到接收环形缓冲区后增加接收通知 eventfd 的计数,
+        守护线程被唤醒后调用 drain_rx() 把字节写入 UART FIFO 并置位中断.
         指令执行循环完全不需要参与数据搬运.
         """
         if (
@@ -595,7 +554,8 @@ class TerminalIO:
             or self._stdin_fd < 0
             or self._rx_notify_r < 0
         ):
-            # 测试环境下给出的是占位文件描述符, 或管道已被 stop() 关闭且未重建:
+            # 测试环境下给出的是占位文件描述符,
+            # 或 eventfd 已被 stop() 关闭且未重建:
             # 无法 poll
             return
         self._rx_daemon_running = True
@@ -608,6 +568,7 @@ class TerminalIO:
     def stop_rx_daemon(self) -> None:
         """停止接收守护线程, 最后排空一次剩余的字节."""
         self._rx_daemon_running = False
+        self._notify_eventfd(self._rx_notify_fd)
         if self._rx_daemon_thread:
             self._rx_daemon_thread.join(timeout=1.0)
             self._rx_daemon_thread = None
@@ -617,54 +578,44 @@ class TerminalIO:
         self,
         notify_r: int,
         poll: select.poll,
-        timeout_ms: int = 500,
+        timeout_ms: int = -1,
     ) -> bool:
-        """单次接收守护线程迭代: 等待通知, 随后写入 UART FIFO.
+        """单次接收守护线程迭代: 等待 eventfd, 随后写入 UART FIFO.
 
-        写入在每次迭代都执行, 通知只用来缩短等待:
-        - 通知到达时 poll 立即返回, 随后写入, 并置位唤醒事件.
-        - 通知字节可能丢失: Rust termio 线程的写端非阻塞, 突发输入时管道已满,
-          该次写返回 EAGAIN, 通知未发出; 或守护线程恰好读完管道后新数据在轮询
-          间隔内到达, 通知写在 poll 返回之前完成, 字节留在管道中而管道已不可读.
-          仅靠通知唤醒会让输入留在接收环形缓冲区, 键入速度较快时回显停滞.
-          输入由 poll 超时后的那一次写入 UART FIFO,
-          最迟时刻为 timeout_ms.
+        - eventfd 就绪时 poll 返回, 读出累计计数后写入 UART FIFO,
+          并置位唤醒事件.
         - 接收环形缓冲区为空时 drain_rx 不写入任何字节.
-        - Rust termio 线程识别 Ctrl+Q 时同样向该管道写 1 字节,
+        - Rust termio 线程识别 Ctrl+Q 时同样增加该 eventfd 计数,
           该路径不向接收环形缓冲区写入, 唤醒事件因此不依赖 drain_rx 的写入结果.
 
         Args:
-            notify_r: 通知管道读端 fd.
+            notify_r: 接收通知 eventfd.
             poll: 已注册 notify_r 的 select.poll 实例.
-            timeout_ms: 轮询超时, 单位ms。
+            timeout_ms: 等待毫秒数, 默认 -1 表示不设上限.
 
         Returns:
-            False — 通知管道已失效, 调用方应停止 poll 该 fd.
+            False — eventfd 已失效, 调用方应停止 poll 该 fd.
         """
         try:
             ready = poll.poll(timeout_ms)
         except ValueError, OSError:
             return False
         if ready:
-            if not self._drain_notify_pipe(notify_r):
-                return False  # 管道已失效: 停止 poll 该 fd
+            if not self._drain_notify_fd(notify_r):
+                return False  # fd 已失效: 停止 poll 该 fd
             self._wake_event.set()
-        # 无论有无通知都写入一次 — 通知字节可能丢失, 写入不依赖它.
         self.drain_rx()
         return True
 
     def _rx_daemon_loop(self) -> None:
-        """接收守护线程入口: 循环调用 _rx_daemon_tick, 直到通知管道失效.
+        """接收守护线程入口: 循环调用 _rx_daemon_tick, 直到 eventfd 失效.
 
-        Rust termio 线程写接收环形缓冲区后向 _rx_notify_w 写 1 字节 -> poll
-        立即返回 -> drain_rx() 把字节写入 UART FIFO。突发输入时通知字节可能丢失
-        , 故每次 poll 超时后也写入一次, 保证输入
-        最迟 0.5s 内写入.
-        等待通知用 poll, 不用 select.
+        Rust termio 线程写入接收环形缓冲区后增加 eventfd 计数, poll 随即返回,
+        由 drain_rx() 把字节写入 UART FIFO. 等待通知用 poll.
         """
         notify_r = self._rx_notify_r
         if notify_r < 0:
-            # 管道已被 stop() 关闭, 无法 poll
+            # fd 已由 stop() 关闭, 无法 poll
             return
         poll = select.poll()
         poll.register(notify_r, select.POLLIN)
@@ -682,11 +633,11 @@ class TerminalIO:
         h.stdin_fd = self._stdin_fd
         h.stdout_fd = self._stdout_fd
         h.rx_buf = ctypes.addressof(self._rx_buf) or 0
-        h.rx_cap = self.RX_CAP  # Rust termio 线程读取 stdin -> ring buffer
+        h.rx_cap = RX_CAP  # Rust termio 线程读取 stdin -> ring buffer
         h.rx_wr = ctypes.addressof(self._rx_wr)
         h.rx_rd = ctypes.addressof(self._rx_rd)
         h.tx_buf = ctypes.addressof(self._tx_buf) or 0
-        h.tx_cap = self.TX_CAP // 2  # 条目容量 (非字节容量)
+        h.tx_cap = TX_CAP // 2  # 条目容量 (非字节容量)
         h.tx_wr = ctypes.addressof(self._tx_wr)
         h.tx_drain = ctypes.addressof(self._tx_drain)
         h.stop_flag = ctypes.addressof(self._stop_flag)
@@ -694,6 +645,7 @@ class TerminalIO:
         h.rx_notify = ctypes.addressof(self._rx_notify)
         h.rx_notify_fd = self._rx_notify_w
         h.rx_drain_fd = self._rx_drain_r
+        h.tx_stdout_fd = self._tx_stdout_fd
         return h
 
     def _preload_stdin_chunk(self) -> bool:
@@ -728,7 +680,9 @@ class TerminalIO:
                 break
             if not self._fallback_running:
                 break
-            if not ready or self._uart is None:
+            if self._uart is not None:
+                self._uart.flush_tx_pending()
+            if not ready:
                 continue
             self._preload_stdin_chunk()
 

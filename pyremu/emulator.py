@@ -37,12 +37,13 @@ from pyremu.emu.load import LoadOps
 from pyremu.emu.native import NativeOps
 from pyremu.emu.run import RunOps, RunStopReason, TimeoutError
 from pyremu.emu.setup import SetupOps
-from pyremu.generic_ops import FfiExtIrqCtx
+from pyremu.emu.wfi import WfiOps
 from pyremu.interrupt.aplic import APLIC
 from pyremu.interrupt.clint import CLINT
 from pyremu.interrupt.imsic import IMSIC
 from pyremu.interrupt.irq_sink import DeviceIrqSink
 from pyremu.interrupt.plic import PLIC
+from pyremu.nexus import FfiExtIrqCtx, kick_harts
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from pyremu.utils import dev_tree
 from pyremu.utils.str_aux import fmt_hexdump
@@ -51,7 +52,7 @@ from pyremu.utils.wrapper import silent_on_err
 __all__ = ["Emulator", "RunStopReason", "TimeoutError"]
 
 
-class Emulator(LoadOps, NativeOps, RunOps, SetupOps):
+class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
     """多核 RISC-V 模拟器.
 
     管理 N 个 hart, 共享总线、中断控制器和外设.
@@ -78,7 +79,7 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps):
     ) -> None:
         """根据 *config* 初始化模拟器.
 
-        兼容 kwargs 传参方式: ``Emulator(num_harts=4, ram_base=0, ...)`` 等价于
+        兼容 kwargs 传参方式: ``Emulator(harts_num=4, ram_base=0, ...)`` 等价于
         用对应字段构建 Minimal PlatformConfig.
         *config* 传入时忽略 **kwargs.
         """
@@ -94,7 +95,7 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps):
             bootargs
             if bootargs is not None
             else (
-                "earlycon=sbi console=ttySIF0 "
+                "earlycon=sbi console=ttySIF0 irqaffinity=0 "
                 "random.trust_bootloader=on "
                 "ro init=/bin/zsh TERM=xterm-256color"
             )
@@ -151,7 +152,7 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps):
         # 共享总线
         self.bus = self._create_bus(config)
         # CLINT 设备
-        self.clint = CLINT(num_harts=config.num_harts)
+        self.clint = CLINT(harts_num=config.harts_num)
         self.clint.base_addr = config.periph.clint_base
         self.bus.add_device(self.clint.base_addr, self.clint)
         # 统一声明外部中断设备为 None, 由 _setup_interrupt_controllers
@@ -162,7 +163,9 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps):
         # 设备中断投递目标: 设备经 on_irq 持有本对象, 不持有 Emulator 的绑定
         # 方法, 理由见 DeviceIrqSink. 中断源编号与中断控制器的对应关系由
         # _setup_interrupt_controllers 经 set_fallback 与 bind 登记.
-        self._irq_sink = DeviceIrqSink(self._native_ext_irq, self._wake_event)
+        self._irq_sink = DeviceIrqSink(
+            self._native_ext_irq, self._wake_event, kick=kick_harts
+        )
         # 外设与看门狗均由 _setup_peripherals 按配置填充, 基址取 0 时保持 None.
         self._declare_device_slots()
         self._peripherals: dict[str, object] = {}
@@ -220,8 +223,8 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps):
         return self._bootargs
 
     @property
-    def num_harts(self) -> int:
-        return self._cfg.num_harts
+    def harts_num(self) -> int:
+        return self._cfg.harts_num
 
     @property
     def cycle(self) -> int:
@@ -277,6 +280,7 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps):
         """
         self._native_stop_flag.value = 1
         self._wake_event.set()
+        kick_harts()
 
     def add_breakpoint(self, addr: int) -> None:
         """登记连续执行的停止地址.

@@ -29,7 +29,7 @@ class TestCLINTRegisters:
 
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
-        self.clint = CLINT(num_harts=4)
+        self.clint = CLINT(harts_num=4)
         return self.clint
 
     def test_read_msip_initial_zero(self):
@@ -116,7 +116,7 @@ class TestCLINTPartialWidthAccess:
 
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
-        self.clint = CLINT(num_harts=4)
+        self.clint = CLINT(harts_num=4)
         return self.clint
 
     def test_read_disarmed_mtimecmp_each_width(self):
@@ -175,7 +175,7 @@ class TestCLINTBusIntegration:
 
     def test_bus_write_to_msip(self):
         """通过总线写 MSIP 触发 IPI."""
-        clint = CLINT(num_harts=4)
+        clint = CLINT(harts_num=4)
         bus = Bus(ram_size=1024 * 1024)
         bus.add_device(CLINT_BASE, clint)
 
@@ -186,7 +186,7 @@ class TestCLINTBusIntegration:
 
     def test_bus_read_device_addr_detected(self):
         """Bus.is_device_addr 应检测 CLINT 地址."""
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         bus = Bus(ram_size=1024 * 1024)
         bus.add_device(CLINT_BASE, clint)
         assert bus.is_device_addr(CLINT_BASE)
@@ -213,10 +213,10 @@ class TestCLINTMmioPath:
     @staticmethod
     def _make_hart_with_clint(
         hart_id: int = 0,
-        num_harts: int = 2,
+        harts_num: int = 2,
     ):
         """创建带 Bus + CLINT 的 Hart, M-mode."""
-        clint = CLINT(num_harts=num_harts)
+        clint = CLINT(harts_num=harts_num)
         clint.base_addr = CLINT_BASE
         bus = Bus(ram_size=1024 * 1024, ram_base=0x8000_0000)
         bus.add_device(CLINT_BASE, clint)
@@ -283,7 +283,7 @@ class TestCLINTMmioPath:
 
     def test_store_to_other_hart_msip_sets_correct_bit(self):
         """Hart 0 store 到 CLINT MSIP[hart1] 使 _msip[1] 置位, _msip[0] 不变."""
-        h, clint, bus = self._make_hart_with_clint(hart_id=0, num_harts=4)
+        h, clint, bus = self._make_hart_with_clint(hart_id=0, harts_num=4)
 
         # 目标: CLINT MSIP[hart3] (offset = MSIP_OFFSET + 3 * 4)
         msip_addr = CLINT_BASE + MSIP_OFFSET + 3 * 4
@@ -308,7 +308,7 @@ class TestCLINTMmioPath:
         回归: 若只清零 _msip 但 mip CSR 未同步, check_pending_interrupts
         仍会看到过时的 MSIP=1 导致虚假中断投递与 MSIP 风暴.
         """
-        h, clint, bus = self._make_hart_with_clint(hart_id=0, num_harts=2)
+        h, clint, bus = self._make_hart_with_clint(hart_id=0, harts_num=2)
 
         # Step 1: 通过 MMIO store 置位 MSIP[0]
         msip_addr = CLINT_BASE + MSIP_OFFSET
@@ -344,7 +344,7 @@ class TestHardwareMipClear:
     def test_msip_cleared_after_clint_write_zero(self):
         """CLINT MSIP 写 0 后, check_pending_interrupts 应清除 mip.MSIP."""
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
 
         # 设置为 M 模式, 使能 MSIE, mtvec 指向有效地址
@@ -388,7 +388,7 @@ class TestHardwareMipClear:
     def test_mtip_cleared_after_mtimecmp_disabled(self):
         """mtimecmp=0 (禁用) 后, MTIP 不再挂起."""
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
 
         h0.mode = RiscvMode.M
@@ -431,7 +431,7 @@ class TestHardwareMipClear:
         每次 ~5500 traps/10s, 900s 内共投递 214K 次 MSIP 中断.
         """
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
 
         h0.mode = RiscvMode.M
@@ -465,7 +465,7 @@ class TestHardwareMipClear:
     def test_cross_hart_msip_no_storm(self):
         """跨 hart 完整流程: Hart 0 发 IPI, Hart 1 收到后清除, 不重入."""
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 

@@ -10,8 +10,8 @@ RISC-V AIA Incoming MSI Controller (IMSIC).
 外部 + 软件中断 MSI 身份 (identity 1-2047)。
 
     M-file 范围 (base = 0x2400_0000):
-        base + hart_id * 0x1000 + 0x0000  M-file seteipnum (写即设 eip[val])
-        base + hart_id * 0x1000 + 0x0008  M-file clreipnum (写即清 eip[val])
+        base + hart_id * 0x1000 + 0x0000  M-file seteipnum，写即设 eip[val]
+        base + hart_id * 0x1000 + 0x0008  M-file clreipnum，写即清 eip[val]
 
     S-file 范围 (base = 0x2800_0000):
         base + hart_id * 0x1000 + 0x0000  S-file seteipnum
@@ -25,7 +25,7 @@ Linux 内核通过 ``local->msi_pa = base + hart * 0x1000`` 计算 MSI 目标地
 到 mip 寄存器。CLINT 保留处理软件中断 (MSIP via msip MMIO) 和定时器 (MTIP)。
 
 用法:
-    imsic = IMSIC(num_harts=4, m_base_addr=0x2400_0000, s_base_addr=0x2800_0000)
+    imsic = IMSIC(harts_num=4, m_base_addr=0x2400_0000, s_base_addr=0x2800_0000)
     imsic.set_ip_number(hart_id=0, priv='M', eip_num=10)
     mip_bits = imsic.get_pending_mip(hart_id=0)  # -> MEIP | SEIP
 """
@@ -37,19 +37,19 @@ import threading
 from pyremu.memory.bus import Device
 from pyremu.utils.mask import mask32
 
-# 每 hart MSI doorbell 页大小 (AIA spec: IMSIC_MMIO_PAGE_SZ = 4 KiB)
+# 每 hart MSI doorbell 页大小
 _PAGE_STRIDE = 0x1000
 
-# MMIO 寄存器 (per interrupt file page)
+# MMIO 寄存器
 _EIPNUM_SET_OFF = 0x0000  # seteipnum — 写入 eip_num 即置 pending
 _EIPNUM_CLR_OFF = 0x0008  # clreipnum — 写入 eip_num 即清 pending
 
-# CSR select 索引 (RISC-V AIA 规范 v1.0, 与 Linux/OpenSBI 一致)
+# CSR select 索引
 _SEL_EIDELIVERY = 0x70
 _SEL_EITHRESHOLD = 0x72
 _SEL_EIP_BASE = 0x80  # eip0 .. eip63
 _SEL_EIP_END = 0xBF
-# Per-bit eip/eie CSR indirect access (AI 规范, siselect=0x58 等)
+# Per-bit eip/eie CSR indirect access
 # 写入 minor IID 到 sireg 时 set/clear 对应 eip/eie 位.
 _SEL_SETEIPNUM = 0x58
 _SEL_CLREIPNUM = 0x59
@@ -62,16 +62,10 @@ _SEL_EIE_END = 0xFF
 # 中断文件总数 (per hart: M + S)
 _FILES_PER_HART = 2
 
-# 优先级模型: 中断号即优先级 (简化, 与 RISC-V AIA default map 兼容)
+# 中断号即优先级
 # 返回的 topei 值 = (IID << 16) | priority
 _MAX_INTERRUPT_IDS = 2048
 _EIP_WORDS = 64  # 2048 bits / 32 bits per word
-
-# IMSIC minor identity 用作 OpenSBI 的 IPI doorbell 值 (AIA spec §3.2.1)
-# 这些是 MINOR identity (外部中断编号), 不是 MAJOR identity (中断 cause)。
-# ``IMSIC_IPI_ID = 1`` 是 OpenSBI 的约定: IPI 即向目标 hart 的 M-file 写
-# ``seteipnum = 1`` 的普通 MSI, 作为外部中断 (MEIP) 投递, 经 MTOPEI 发现。
-# IID=3 仅为对称保留, OpenSBI 实际不使用 (始终用 minor identity 1)。
 IID_S_IPI = 1  # OpenSBI IPI minor identity (M-file)
 IID_M_IPI = 3  # legacy M-file IPI minor identity
 # 外部中断起始 identity. 1 与 3 是软件中断 identity, 设备 MSI 的 eiid 取本值
@@ -86,7 +80,14 @@ class _ImsicFile:
     eip 与 eie 为 u32 列表; 中断号除以 32 的商为索引, 除以 32 的余数为位号.
     """
 
-    __slots__ = ("eip", "eie", "eidelivery", "eithreshold", "_any_ext")
+    __slots__ = (
+        "eip",
+        "eie",
+        "eidelivery",
+        "eithreshold",
+        "_any_ext",
+        "_pending_words",
+    )
 
     def __init__(self) -> None:
         self.eip: list[int] = [0] * _EIP_WORDS
@@ -94,6 +95,19 @@ class _ImsicFile:
         self.eidelivery: int = 0
         self.eithreshold: int = 0
         self._any_ext: bool = False  # cached: any external (>=6) eip bit set
+        # 按字记录 eip 与 eie 中是否存在外部中断, 与 Rust 侧的摘要一致.
+        self._pending_words: int = 0
+
+    def _refresh_word(self, word: int) -> None:
+        """重算第 word 个字的摘要位."""
+        bits = self.eip[word] & self.eie[word]
+        if word == 0:
+            bits &= ~((1 << IID_M_IPI) | (1 << IID_S_IPI))
+        mask = 1 << word
+        if bits:
+            self._pending_words |= mask
+        else:
+            self._pending_words &= ~mask
 
     def _update_any_ext(self) -> None:
         """Recompute _any_ext after eip modification.
@@ -101,11 +115,12 @@ class _ImsicFile:
         All IMSIC interrupts (software IID=1,3 and external IID>=6)
         contribute to _any_ext.  IPIs route through MEIP/SEIP per AIA spec.
         """
+        any_ext = False
         for i in range(_EIP_WORDS):
             if self.eip[i]:
-                self._any_ext = True
-                return
-        self._any_ext = False
+                any_ext = True
+            self._refresh_word(i)
+        self._any_ext = any_ext
 
     def set_pending(self, eip_num: int) -> None:
         """置挂起位; 全部中断号 (含软件中断) 都使 _any_ext 置位."""
@@ -114,6 +129,7 @@ class _ImsicFile:
             bit = eip_num & 31
             self.eip[word] |= 1 << bit
             self._any_ext = True
+            self._refresh_word(word)
 
     def clear_pending(self, eip_num: int) -> None:
         """清 pending 位."""
@@ -121,6 +137,7 @@ class _ImsicFile:
             word = eip_num >> 5
             bit = eip_num & 31
             self.eip[word] &= ~(1 << bit)
+            self._refresh_word(word)
             self._update_any_ext()
 
     def _bit_is_set(self, eip_num: int) -> bool:
@@ -243,7 +260,7 @@ class _ImsicFile:
         ext_mask = mask32(~sw_mask)
         if not self._any_ext:
             return 0
-        # 从高优先级 (高 IID) 向低扫描
+        # 从高优先级向低扫描
         for i in range(_EIP_WORDS - 1, -1, -1):
             pending_enabled = self.eip[i] & self.eie[i]
             if i == 0:
@@ -302,10 +319,12 @@ class _ImsicFile:
         self._update_any_ext()
 
     def _write_eie_word(self, idx: int, val: int) -> None:
-        """写入 eie 的两个 32 位字."""
+        """写入 eie 的两个 32 位字, 并更新摘要."""
         self.eie[idx] = mask32(val)
+        self._refresh_word(idx)
         if idx + 1 < _EIP_WORDS:
             self.eie[idx + 1] = mask32(val >> 32)
+            self._refresh_word(idx + 1)
 
     def _write_numbered_bit(self, select: int, val: int) -> None:
         """按中断号置位或清除 eip/eie 的单个比特."""
@@ -316,14 +335,17 @@ class _ImsicFile:
         bit = 1 << (eip_num & 31)
         if select == _SEL_SETEIPNUM:
             self.eip[word] |= bit
-            self._update_any_ext()
+            self._any_ext = True
+            self._refresh_word(word)
         elif select == _SEL_CLREIPNUM:
             self.eip[word] &= ~bit
             self._update_any_ext()
         elif select == _SEL_SETEIENUM:
             self.eie[word] |= bit
+            self._refresh_word(word)
         elif select == _SEL_CLREIENUM:
             self.eie[word] &= ~bit
+            self._refresh_word(word)
 
 
 class IMSIC(Device):
@@ -336,32 +358,36 @@ class IMSIC(Device):
     M-file 和 S-file 使用独立地址范围, 每 hart stride 0x1000.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917
         self,
-        num_harts: int,
+        harts_num: int,
         m_base_addr: int = 0x2400_0000,
         s_base_addr: int = 0x2800_0000,
-        ipi_target=None,  # callable(hart_id) — CLINT.send_ipi 或兼容接口
+        ipi_target=None,
+        kick=None,
+        wake=None,
     ) -> None:
-        self.num_harts = num_harts
+        self.harts_num = harts_num
         self.m_base_addr = m_base_addr
         self.s_base_addr = s_base_addr
 
-        # IPI 路由目标 (CLINT)
+        # IPI 路由目标
         self._ipi_target = ipi_target
+        self._kick = kick
+        self._wake = wake
 
         # 每 hart 的 M/S interrupt file: _files[hart_id] = (m_file, s_file)
         self._files: list[tuple[_ImsicFile, _ImsicFile]] = [
-            (_ImsicFile(), _ImsicFile()) for _ in range(num_harts)
+            (_ImsicFile(), _ImsicFile()) for _ in range(harts_num)
         ]
         # 总 MMIO 覆盖范围: M 区 + S 区, 每 hart stride 0x1000.
-        # M 区和 S 区大小均对齐到 2^ceil(log2(num_harts)) * 0x1000
+        # M 区和 S 区大小均对齐到 2^ceil(log2(harts_num)) * 0x1000
         # 以满足 OpenSBI imsic_data_check 的 power-of-2 对齐要求.
-        if num_harts > 1:
-            _hib = (num_harts - 1).bit_length()
+        if harts_num > 1:
+            _hib = (harts_num - 1).bit_length()
         else:
             _hib = 0
-        self._padded_file_count = 1 << _hib  # >= num_harts 的 2 的幂
+        self._padded_file_count = 1 << _hib  # >= harts_num 的 2 的幂
         self._padded_region = self._padded_file_count * _PAGE_STRIDE
         self.size = 2 * self._padded_region  # M 区 + S 区
         self.base_addr = m_base_addr  # 保留旧接口兼容
@@ -376,26 +402,24 @@ class IMSIC(Device):
         # 未启用加速执行引擎时为 None. 见 bind_ffi_states / _publish_eip.
         self._ffi_states = None
 
-    # ----------------------------------------------------------
-    #  内部辅助
-    # ----------------------------------------------------------
-
-    def _resolve(self, offset: int) -> tuple[int, _ImsicFile, int] | None:
-        """根据 MMIO 偏移解析 (hart_id, file, offset_within_file).
-
+    def _resolve_mmio_ofs(
+        self, offset: int
+    ) -> tuple[int, _ImsicFile, int] | None:
+        """
+        根据 MMIO 偏移解析 (hart_id, file, offset_within_file).
         contiguous layout (padded to power-of-2):
           - M-files: offset [0,              padded_region)
           - S-files: offset [padded_region,  2*padded_region)
-        padded_region = 2^ceil(log2(num_harts)) * 0x1000.
+        padded_region = 2^ceil(log2(harts_num)) * 0x1000.
         每范围内 stride = 0x1000 (IMSIC_MMIO_PAGE_SZ).
-        仅 hart_id < num_harts 有效; 补齐区域返回 None.
+        仅 hart_id < harts_num 有效; 补齐区域返回 None.
         """
         region = self._padded_region
 
         if 0 <= offset < region:
             # M-file 范围
             hart_id = offset // _PAGE_STRIDE
-            if hart_id >= self.num_harts:
+            if hart_id >= self.harts_num:
                 return None  # padding slot
             off = offset % _PAGE_STRIDE
             return (hart_id, self._files[hart_id][0], off)
@@ -403,7 +427,7 @@ class IMSIC(Device):
             # S-file 范围
             rel = offset - region
             hart_id = rel // _PAGE_STRIDE
-            if hart_id >= self.num_harts:
+            if hart_id >= self.harts_num:
                 return None  # padding slot
             off = rel % _PAGE_STRIDE
             return (hart_id, self._files[hart_id][1], off)
@@ -415,7 +439,7 @@ class IMSIC(Device):
         priv: str,
     ) -> _ImsicFile | None:
         """返回指定 hart + privilege 的 interrupt file."""
-        if not (0 <= hart_id < self.num_harts):
+        if not (0 <= hart_id < self.harts_num):
             return None
         mf, sf = self._files[hart_id]
         if priv == "M":
@@ -423,10 +447,6 @@ class IMSIC(Device):
         if priv == "S":
             return sf
         return None
-
-    # ----------------------------------------------------------
-    #  Device 接口 (MMIO)
-    # ----------------------------------------------------------
 
     def read(self, offset: int, size: int) -> bytes:
         """IMSIC MMIO 读 — seteipnum/clreipnum 为只写, 返回 0."""
@@ -436,23 +456,18 @@ class IMSIC(Device):
         """IMSIC MMIO 写 — seteipnum / clreipnum.
 
         所有 IMSIC 中断 (软件 IPI IID=1,3 和外部 IID>=6) 通过
-        MEIP/SEIP 外部中断线投递，符合 AIA 规范。get_pending_mip()
-        将 eip 映射到 mip.MEIP/mip.SEIP，check_pending_interrupts
-        检测到后投递 MEI/SEI trap。M-mode handler 通过 CSR_MTOPEI
-        读取中断 identity 并 dispatch。
+        MEIP/SEIP 外部中断线投递。
+        get_pending_mip()将 eip 映射到mip.MEIP/mip.SEIP，
+        check_pending_interrupts 检测到后投递 MEI/SEI trap。
+        M-mode handler 通过 CSR_MTOPEI读取中断 identity 并 dispatch。
 
-        **直接映射, 无跨文件路由**: ``seteipnum = N`` 在被寻址的 interrupt
-        file 中置 ``eip[N]`` 并驱动该文件的 external 中断线 (M-file -> MEIP,
-        S-file -> SEIP)。写入的值是 MINOR identity (外部中断编号), 不是 MAJOR
-        identity (中断 cause)。OpenSBI 通过向目标 hart 的 M-file 写 minor
-        identity 1 (``IMSIC_IPI_ID``) 发送 IPI, 接收方 M-mode 经 ``MTOPEI``
-        读取并 dispatch 到 ``sbi_ipi_process``; 若将 M-file 的 IID=1 路由到
-        S-file 会丢失 M-mode IPI, 导致次级 hart 在 SMP 启动时无法唤醒。
+        seteipnum = N在被寻址的 interrupt file 中置
+        ``eip[N]`` 并驱动该文件的 external 中断线写入MINOR外部中断编号。
 
-        *offset* 是相对于 device.base_addr 的偏移 (Bus 约定).
+        *offset* 是相对于 device.base_addr 的偏移.
         """
         with self._lock:
-            resolved = self._resolve(offset)
+            resolved = self._resolve_mmio_ofs(offset)
             if resolved is None:
                 return
             _hart_id, file, file_off = resolved
@@ -461,12 +476,10 @@ class IMSIC(Device):
 
             if file_off == _EIPNUM_SET_OFF:
                 file.set_pending(val32)
+                priv = "M" if file is self._files[_hart_id][0] else "S"
+                self._publish_mip(_hart_id, priv)
             elif file_off == _EIPNUM_CLR_OFF:
                 file.clear_pending(val32)
-
-    # ----------------------------------------------------------
-    #  外部中断查询 (供 check_pending_interrupts 使用)
-    # ----------------------------------------------------------
 
     def get_pending_mip(self, hart_id: int) -> int:
         """返回该 hart 的中断 pending bits.
@@ -481,12 +494,12 @@ class IMSIC(Device):
         by the legacy PLIC path or Rust ext_irq drain.
         """
         with self._lock:
-            if not (0 <= hart_id < self.num_harts):
+            if not (0 <= hart_id < self.harts_num):
                 return 0
             mip = 0
 
-            # 直接读内层 _ImsicFile.peek_topei (不加锁), 避免与 self.peek_topei
-            # 的锁产生 re-entrant 死锁.
+            # 直接读内层 _ImsicFile.peek_topei
+            # 避免与 self.peek_topei 的锁产生 re-entrant 死锁.
             mf, sf = self._files[hart_id]
             if mf.peek_topei() != 0:
                 mip |= 1 << 11  # MEIP
@@ -508,14 +521,10 @@ class IMSIC(Device):
                 sf is not None and sf.eidelivery != 0
             )
 
-    # ----------------------------------------------------------
-    #  MSI 注入
-    # ----------------------------------------------------------
-
     def bind_ffi_states(self, states) -> None:
         """绑定加速引擎使用的 hart 状态 ctypes 数组 (无 native 时为 None).
 
-        绑定后 set_ip_number / clear_ip_number 会把 eip 即时写穿到共享数组,
+        绑定后 set_ip_number / clear_ip_number 会把 eip 即时设置到共享数组,
         使加速引擎在单轮加速执行内即可依据 live eip 投递外部中断 (见
         _publish_eip 与 Rust sync_ext_irq_mip).
         """
@@ -524,7 +533,7 @@ class IMSIC(Device):
 
     def _publish_eip(self, hart_id: int, priv: str) -> None:
         states = self._ffi_states
-        if states is None or not (0 <= hart_id < self.num_harts):
+        if states is None or not (0 <= hart_id < self.harts_num):
             return
         file = self._file_for(hart_id, priv)
         if file is None:
@@ -536,6 +545,19 @@ class IMSIC(Device):
         # 仅外部中断门控位; 软件中断 (IID 1/3) 由 Rust 侧 IPI 快路径覆盖,
         # 不看该标志. 取"任一位非零"这一保守上界即可, 宁多扫不得漏判.
         mirror.eip_ext_any = int(file._any_ext)
+
+    def _publish_mip(self, hart_id: int, priv: str) -> None:
+        """把 eip 变化同步到目标 hart 的 mip 并唤醒其线程."""
+        states = self._ffi_states
+        if states is None or not (0 <= hart_id < self.harts_num):
+            return
+        bit = 1 << (11 if priv == "M" else 9)
+        state = states[hart_id]
+        state.mip = state.mip | bit
+        if self._kick is not None:
+            self._kick()
+        if self._wake is not None:
+            self._wake()
 
     def reset(self) -> None:
         """恢复上电复位状态: 清空每个 hart 的 M 文件与 S 文件."""
@@ -560,6 +582,7 @@ class IMSIC(Device):
             if file is not None:
                 file.set_pending(eip_num)
                 self._publish_eip(hart_id, priv)
+                self._publish_mip(hart_id, priv)
 
     def clear_ip_number(self, hart_id: int, priv: str, eip_num: int) -> None:
         """清除指定 hart 的指定 privilege IMSIC file 的 pending 位.
@@ -573,10 +596,6 @@ class IMSIC(Device):
             if file is not None:
                 file.clear_pending(eip_num)
                 self._publish_eip(hart_id, priv)
-
-    # ----------------------------------------------------------
-    #  mtopi / stopi IID claim — 完整覆盖全部 6 个主要 IID
-    # ----------------------------------------------------------
 
     def claim_mtopi_iid(self, hart_id: int, iid: int) -> int:
         """M-mode mtopi claim: 认领 IID 并返回需清除的 mip 位掩码.
@@ -606,7 +625,7 @@ class IMSIC(Device):
     def claim_stopi_iid(self, hart_id: int, iid: int) -> int:
         """S-mode stopi claim: 认领 IID 并返回需清除的 mip 位掩码.
 
-        覆盖全部 S 模式 IID (AIA 规范):
+        覆盖全部 S 模式 IID:
           IID=0: no-op
           IID=1 (SSIP):  清 IMSIC S-file eip[1] + mip.SSIP
           IID=5 (STIP):  清 mip.STIP (bump stimecmp 由调用方负责)
@@ -628,10 +647,6 @@ class IMSIC(Device):
             sf.clear_pending(iid)
             return 1 << iid
 
-    # ----------------------------------------------------------
-    #  CSR 接口 (供 hart.py write_csr / read_csr 调用)
-    # ----------------------------------------------------------
-
     def csr_read(self, hart_id: int, priv: str, select: int) -> int:
         """根据 miselect/siselect 读 IMSIC 寄存器."""
         with self._lock:
@@ -646,10 +661,6 @@ class IMSIC(Device):
             file = self._file_for(hart_id, priv)
             if file is not None:
                 file.csr_write(select, val)
-
-    # ----------------------------------------------------------
-    #  topei (mtopei / stopei) 读
-    # ----------------------------------------------------------
 
     def peek_topei(self, hart_id: int, priv: str) -> int:
         """返回 (IID << 16) | priority, 不修改 pending 位 (mtopi 用)."""

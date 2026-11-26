@@ -595,7 +595,7 @@ class TestIdlePoll:
 
 class TestHartAccess:
     def test_hart_property_follows_active_hart(self):
-        dbg, emu, _ = make_test_dbg_buffered(num_harts=2)
+        dbg, emu, _ = make_test_dbg_buffered(harts_num=2)
         dbg._hart_id = 1
         assert dbg.hart is emu.harts[1]
 
@@ -847,17 +847,17 @@ class TestDebuggerInit:
     """调试器初始化."""
 
     def test_default_hart_id(self):
-        emu = make_test_emu(num_harts=2, prog_cnt=0x1000)
+        emu = make_test_emu(harts_num=2, prog_cnt=0x1000)
         dbg = Debugger(emulator=emu)
         assert dbg._hart_id == 0
 
     def test_explicit_hart_id(self):
-        emu = make_test_emu(num_harts=4, prog_cnt=0x1000)
+        emu = make_test_emu(harts_num=4, prog_cnt=0x1000)
         dbg = Debugger(emulator=emu, hart_id=2)
         assert dbg._hart_id == 2
 
     def test_hart_property(self):
-        emu = make_test_emu(num_harts=3, prog_cnt=0x1000)
+        emu = make_test_emu(harts_num=3, prog_cnt=0x1000)
         dbg = Debugger(emulator=emu, hart_id=1)
         assert dbg.hart is emu.harts[1]
 
@@ -966,7 +966,7 @@ class TestPostPowerRequest:
 
     def test_status_overview_shows_off(self):
         """概览的 State 列为 off."""
-        dbg, emu, buf = make_test_dbg_buffered(num_harts=2)
+        dbg, emu, buf = make_test_dbg_buffered(harts_num=2)
         emu.bus.write(POWER_BASE, (0x7777).to_bytes(4, "little"))
         dbg.cmd_status()
         assert "off" in buf.getvalue()

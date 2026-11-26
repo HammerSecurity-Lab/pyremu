@@ -12,6 +12,7 @@ from rich.console import Console
 from pyremu.debug.device_map import DeviceMapOps
 from pyremu.memory.bus import Bus
 from pyremu.peripheral.virtio_net import VirtIONet
+from pyremu.platform.specs import UnsupportedDevice
 from pyremu.utils.str_aux import hex_addr
 from tests.conftest import DbgTestBase, make_test_dbg_buffered, make_test_emu
 
@@ -37,7 +38,9 @@ class TestUnsupportedDevices:
     def test_unsupported_declared_device_is_listed(self):
         emu = make_test_emu()
         emu.config.periph.unsupported_devices = (
-            ("/foo@1c000000", "vendor,foo", 0x1C000000, 0x1000),
+            UnsupportedDevice(
+                "/foo@1c000000", "vendor,foo", 0x1C000000, 0x1000
+            ),
         )
         out = _capture(_TestDeviceDbg(emu))
         assert "未支持" in out

@@ -60,8 +60,8 @@ class DispatchOps(SharedAttrs):
 
     def cmd_hart(self, hart_id: int) -> None:
         """切换活跃 hart."""
-        if not (0 <= hart_id < self._emu.num_harts):
-            self._err(f"Hart ID 超出范围 [0, {self._emu.num_harts - 1}]")
+        if not (0 <= hart_id < self._emu.harts_num):
+            self._err(f"Hart ID 超出范围 [0, {self._emu.harts_num - 1}]")
             return
         self._hart_id = hart_id
         self._snapshot = None
@@ -249,7 +249,7 @@ class DispatchOps(SharedAttrs):
         banner = Panel.fit(
             "\n".join(
                 [
-                    f"Harts: [bold cyan]{self._emu.num_harts}[/]   "
+                    f"Harts: [bold cyan]{self._emu.harts_num}[/]   "
                     f"Active Hart(s): [bold cyan]{self._hart_id}[/]",
                     f"Prog Cnt: [bold yellow]{self._emu.prog_cnt:#018x}[/]  "
                     f"RAM: [dim]{fmt_size(self._emu.bus.ram_size)}"

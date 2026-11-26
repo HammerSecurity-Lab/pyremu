@@ -56,7 +56,7 @@ class TestIpiLifecycle:
 
     def test_ipi_set_peek_claim_clear(self):
         """S-file seteipnum(1) -> peek sees IID=1 -> claim clears eip."""
-        imsic = IMSIC(num_harts=2, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=2, m_base_addr=_IMSIC_M_BASE)
         s_base = 2 * _PAGE_STRIDE  # N=2, S-files after M-files
         imsic.write(s_base + _EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
 
@@ -75,7 +75,7 @@ class TestIpiLifecycle:
 
     def test_peek_does_not_claim(self):
         """peek_topei should NOT clear eip — idempotent."""
-        imsic = IMSIC(num_harts=1, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
         s_base = 1 * _PAGE_STRIDE
         imsic.write(s_base + _EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
 
@@ -86,7 +86,7 @@ class TestIpiLifecycle:
 
     def test_eidelivery_zero_ipi_visible(self):
         """With eidelivery=0, IPI should still be visible via peek_topei."""
-        imsic = IMSIC(num_harts=1, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
         s_base = 1 * _PAGE_STRIDE
         imsic.write(s_base + _EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
         assert imsic.peek_topei(0, "S") != 0
@@ -95,7 +95,7 @@ class TestIpiLifecycle:
     def test_mfile_ipi_stays_in_mfile(self):
         """M-file seteipnum + IID=1 -> stays in M-file
         (no cross-file routing)."""
-        imsic = IMSIC(num_harts=2, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=2, m_base_addr=_IMSIC_M_BASE)
         imsic.write(
             0 * _PAGE_STRIDE, (1).to_bytes(4, "little")
         )  # M-file, IID=1
@@ -110,7 +110,7 @@ class TestIpiLifecycle:
 
     def test_external_interrupt_blocked_without_eidelivery(self):
         """External IID blocked when eidelivery=0; IPI IIDs still visible."""
-        imsic = IMSIC(num_harts=1, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
         s_base = 1 * _PAGE_STRIDE
         # External IID=10 with eidelivery=0
         imsic.write(s_base + _EIPNUM_SET_OFF, (10).to_bytes(4, "little"))
@@ -144,7 +144,7 @@ class TestCrossHartIpi:
     def test_hart0_sends_ipi_to_hart1_sfile(self):
         """Write to hart 1's S-file seteipnum -> hart 1 sees IPI,
         hart 0 does not."""
-        imsic = IMSIC(num_harts=2, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=2, m_base_addr=_IMSIC_M_BASE)
         s_base = 2 * _PAGE_STRIDE
         target = s_base + 1 * _PAGE_STRIDE + _EIPNUM_SET_OFF
         imsic.write(target, (1).to_bytes(4, "little"))
@@ -155,7 +155,7 @@ class TestCrossHartIpi:
 
     def test_mfile_ipi_stays_in_target_mfile(self):
         """M-file seteipnum for hart 1 + IID=1 stays in hart 1's M-file."""
-        imsic = IMSIC(num_harts=2, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=2, m_base_addr=_IMSIC_M_BASE)
         target = 1 * _PAGE_STRIDE + _EIPNUM_SET_OFF  # hart 1 M-file
         imsic.write(target, (1).to_bytes(4, "little"))
 
@@ -166,7 +166,7 @@ class TestCrossHartIpi:
 
     def test_set_ip_number_all_harts_independent(self):
         """set_ip_number to hart 2 leaves harts 0,1,3 unaffected."""
-        imsic = IMSIC(num_harts=4, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=4, m_base_addr=_IMSIC_M_BASE)
         imsic.set_ip_number(2, "S", IID_S_IPI)
         assert imsic.peek_topei(2, "S") != 0
         for h in (0, 1, 3):
@@ -189,7 +189,7 @@ class TestIpiCsrLevel:
     def test_stopi_read_after_ipi(self, make_aia_emu):
         """stopi (0xDB0) read -> IID=9 (SEI); write stopi to claim ->
         next read returns 0."""
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         imsic = emu.imsic
         h1 = emu.harts[1]
         h1.mode = RiscvMode.S
@@ -216,7 +216,7 @@ class TestIpiCsrLevel:
         SSI 没有 handler，IPI 丢失，发送方 hart 卡死在
         smp_call_function_many_cond 等待目标 hart 应答。
         """
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         imsic = emu.imsic
         h1 = emu.harts[1]
         h1.mode = RiscvMode.S
@@ -241,7 +241,7 @@ class TestIpiCsrLevel:
     def test_stopi_read_idempotent_no_auto_claim(self, make_aia_emu):
         """stopi read does NOT auto-claim —
         same IID returned on repeated reads."""
-        emu = make_aia_emu(num_harts=1)
+        emu = make_aia_emu(harts_num=1)
         imsic = emu.imsic
         h = emu.harts[0]
         h.mode = RiscvMode.S
@@ -256,7 +256,7 @@ class TestIpiCsrLevel:
 
     def test_stopi_zero_when_no_interrupts(self, make_aia_emu):
         """stopi returns 0 when no interrupts are pending."""
-        emu = make_aia_emu(num_harts=1)
+        emu = make_aia_emu(harts_num=1)
         h = emu.harts[0]
         h.mode = RiscvMode.S
         h.mip_val = 0
@@ -269,7 +269,7 @@ class TestIpiCsrLevel:
 
     def test_stopei_read_auto_claims(self, make_aia_emu):
         """stopei (0x15C) read auto-claims: second read returns 0."""
-        emu = make_aia_emu(num_harts=1)
+        emu = make_aia_emu(harts_num=1)
         imsic = emu.imsic
         h = emu.harts[0]
         h.mode = RiscvMode.S
@@ -286,7 +286,7 @@ class TestIpiCsrLevel:
 
     def test_mtopi_read_after_mfile_ipi(self, make_aia_emu):
         """mtopi (0xFB0) sees IID=11 (MEI) for M-mode IPI (minor 3)."""
-        emu = make_aia_emu(num_harts=1)
+        emu = make_aia_emu(harts_num=1)
         imsic = emu.imsic
         h = emu.harts[0]
         h.mode = RiscvMode.M
@@ -302,7 +302,7 @@ class TestIpiCsrLevel:
 
     def test_mtopei_read_auto_claims(self, make_aia_emu):
         """mtopei (0x35C) read auto-claims IMSIC M-file."""
-        emu = make_aia_emu(num_harts=1)
+        emu = make_aia_emu(harts_num=1)
         imsic = emu.imsic
         h = emu.harts[0]
         h.mode = RiscvMode.M
@@ -320,7 +320,7 @@ class TestIpiCsrLevel:
     def test_ipi_raises_seip_trap(self, make_aia_emu):
         """set_ip_number -> check_pending_interrupts fires for target hart."""
 
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         imsic = emu.imsic
         h1 = emu.harts[1]
         h1.mode = RiscvMode.S
@@ -352,7 +352,7 @@ class TestCsrStateConsistency:
 
     def test_eidelivery_roundtrip(self):
         """miselect=0x70 -> mireg write 1 -> mireg read 1."""
-        imsic = IMSIC(num_harts=1, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
         imsic.csr_write(0, "M", 0x70, 1)
         assert imsic.csr_read(0, "M", 0x70) == 1
 
@@ -361,13 +361,13 @@ class TestCsrStateConsistency:
 
     def test_eie_roundtrip_through_csr(self):
         """miselect=0xC0 -> mireg write -> mireg read."""
-        imsic = IMSIC(num_harts=1, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
         imsic.csr_write(0, "M", 0xC0, 0xDEAD)
         assert imsic.csr_read(0, "M", 0xC0) == 0xDEAD
 
     def test_eip_visible_through_csr_after_seteipnum(self):
         """seteipnum -> eip visible via mireg read."""
-        imsic = IMSIC(num_harts=1, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
         imsic.csr_write(0, "M", 0x70, 1)  # eidelivery=1
         imsic.set_ip_number(0, "M", 3)
 
@@ -377,7 +377,7 @@ class TestCsrStateConsistency:
     def test_eie_controls_external_interrupt_visibility(self):
         """External interrupt needs eie: topei returns 0 when eie bit is
         clear."""
-        imsic = IMSIC(num_harts=1, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
         imsic.csr_write(0, "M", 0x70, 1)  # eidelivery=1
         imsic.set_ip_number(0, "M", 10)  # external IID=10
 
@@ -401,11 +401,11 @@ class TestImsicAddressing:
 
     def test_mfile_offset_maps_to_correct_hart(self):
         """M-file offset = hart_id * 0x1000 -> correct (hart_id, M-file)."""
-        imsic = IMSIC(num_harts=4, m_base_addr=_IMSIC_M_BASE)
+        imsic = IMSIC(harts_num=4, m_base_addr=_IMSIC_M_BASE)
         # _resolve maps MMIO offset -> (hart_id, file, file_off)
         for h in range(4):
             off = h * _PAGE_STRIDE
-            resolved = imsic._resolve(off)
+            resolved = imsic._resolve_mmio_ofs(off)
             assert resolved is not None
             hart_id, file, file_off = resolved
             assert hart_id == h, (
@@ -418,11 +418,11 @@ class TestImsicAddressing:
     def test_sfile_offset_maps_to_correct_hart(self):
         """S-file offset = N*0x1000 + hart_id * 0x1000 ->
         correct (hart_id, S-file)."""
-        num_harts = 4
-        imsic = IMSIC(num_harts=num_harts, m_base_addr=_IMSIC_M_BASE)
-        for h in range(num_harts):
-            off = num_harts * _PAGE_STRIDE + h * _PAGE_STRIDE
-            resolved = imsic._resolve(off)
+        harts_num = 4
+        imsic = IMSIC(harts_num=harts_num, m_base_addr=_IMSIC_M_BASE)
+        for h in range(harts_num):
+            off = harts_num * _PAGE_STRIDE + h * _PAGE_STRIDE
+            resolved = imsic._resolve_mmio_ofs(off)
             assert resolved is not None
             hart_id, file, file_off = resolved
             assert hart_id == h, (
@@ -440,25 +440,25 @@ class TestEmulatorIPI:
     """多 hart 间 IPI (核间中断) — 参数化 hart 数量, 多目标同时接收."""
 
     @staticmethod
-    def _ipi_targets(num_harts: int, max_targets: int = 3):
+    def _ipi_targets(harts_num: int, max_targets: int = 3):
         """返回应开启中断的 target hart 列表 (跳过 hart 0)."""
-        return list(range(1, min(num_harts, max_targets + 1)))
+        return list(range(1, min(harts_num, max_targets + 1)))
 
     # fmt: off
-    @pytest.mark.parametrize("num_harts", [4, 8, 9, 10, 12, 16])
+    @pytest.mark.parametrize("harts_num", [4, 8, 9, 10, 12, 16])
     # fmt: on
-    def test_ipi_pending_detection(self, num_harts: int):
+    def test_ipi_pending_detection(self, harts_num: int):
         """CLINT send_ipi -> 多个目标 hart 同时检测到待处理 MSIP."""
         emu = Emulator(
-            num_harts=num_harts,
+            harts_num=harts_num,
             prog_cnt=0x1000,
             ram_base=0,
             ram_size=0x6000,
         )
         emu.load_code(0x1000, b"\x13\x00\x00\x00" * 10)
 
-        targets = self._ipi_targets(num_harts)
-        assert len(targets) >= 2, f"需要至少 2 个 target, num_harts={num_harts}"
+        targets = self._ipi_targets(harts_num)
+        assert len(targets) >= 2, f"需要至少 2 个 target, harts_num={harts_num}"
 
         for tid in targets:
             emu.harts[tid].mie = True
@@ -474,23 +474,23 @@ class TestEmulatorIPI:
             interrupted = emu.harts[tid].check_pending_interrupts()
             assert interrupted, (
                 f"hart {tid} 应检测到 MSIP "
-                f"(num_harts={num_harts})"
+                f"(harts_num={harts_num})"
             )
 
         # hart 0 未开启 MSIE, check 应返回 False (中断不使能)
         emu.harts[0].mie = True
         emu.harts[0].csrs["mie"].val = 0  # 无任何使能位
         assert not emu.harts[0].check_pending_interrupts(), (
-            f"hart 0 未使能 MSIE, 不应检测到中断 (num_harts={num_harts})"
+            f"hart 0 未使能 MSIE, 不应检测到中断 (harts_num={harts_num})"
         )
 
     # fmt: off
-    @pytest.mark.parametrize("num_harts", [4, 8, 9, 10, 12, 16])
+    @pytest.mark.parametrize("harts_num", [4, 8, 9, 10, 12, 16])
     # fmt: on
-    def test_ipi_diverges_hart_pc(self, num_harts: int):
+    def test_ipi_diverges_hart_pc(self, harts_num: int):
         """多目标 hart 收到 IPI 后跳转 mtvec; 未开启中断的 hart 正常推进 PC."""
         emu = Emulator(
-            num_harts=num_harts,
+            harts_num=harts_num,
             prog_cnt=0x1000,
             ram_base=0,
             ram_size=0x6000,
@@ -500,7 +500,7 @@ class TestEmulatorIPI:
         for h in emu.harts:
             assert h.pc == 0x1000
 
-        targets = self._ipi_targets(num_harts)
+        targets = self._ipi_targets(harts_num)
         for tid in targets:
             emu.harts[tid].mie = True
             emu.harts[tid].csrs["mie"].val = 1 << 3
@@ -514,37 +514,37 @@ class TestEmulatorIPI:
         # targets: PC 应跳转到 mtvec
         for tid in targets:
             assert emu.harts[tid].pc == 0x80000000, (
-                f"hart {tid} 应跳转到 mtvec (num_harts={num_harts}), "
+                f"hart {tid} 应跳转到 mtvec (harts_num={harts_num}), "
                 f"PC={emu.harts[tid].pc:#x}"
             )
 
         # hart 0 (未开启中断): PC 正常 +4
         assert emu.harts[0].pc == 0x1004, (
-            f"hart 0 应正常推进 PC (num_harts={num_harts})"
+            f"hart 0 应正常推进 PC (harts_num={harts_num})"
         )
 
         # 编号最大的非 target hart (若存在): PC 也应正常 +4
         non_target = targets[-1] + 1
-        if non_target < num_harts:
+        if non_target < harts_num:
             assert emu.harts[non_target].pc == 0x1004, (
                 f"hart {non_target} (非 target) 应正常推进 PC "
-                f"(num_harts={num_harts})"
+                f"(harts_num={harts_num})"
             )
 
     # fmt: off
-    @pytest.mark.parametrize("num_harts", [4, 8, 9, 10, 12, 16])
+    @pytest.mark.parametrize("harts_num", [4, 8, 9, 10, 12, 16])
     # fmt: on
-    def test_ipi_causes_trap_context_save(self, num_harts: int):
+    def test_ipi_causes_trap_context_save(self, harts_num: int):
         """多 target 同时收 IPI, 每个 hart 的 mepc/mcause/MIE 独立正确."""
         emu = Emulator(
-            num_harts=num_harts,
+            harts_num=harts_num,
             prog_cnt=0x1000,
             ram_base=0,
             ram_size=0x6000,
         )
         emu.load_code(0x1000, b"\x13\x00\x00\x00" * 10)
 
-        targets = self._ipi_targets(num_harts)
+        targets = self._ipi_targets(harts_num)
         saved_pcs = {}
         for tid in targets:
             h = emu.harts[tid]
@@ -574,7 +574,7 @@ class TestEmulatorIPI:
 
         # hart 0 没有中断使能, 不应 trap
         assert emu.harts[0].mcause_val == 0, (
-            f"hart 0 不应 trap (num_harts={num_harts})"
+            f"hart 0 不应 trap (harts_num={harts_num})"
         )
 
 
@@ -582,23 +582,23 @@ class TestCrossHartMsip:
     """Hart 0 通过 CLINT 向 Hart 1 发送 MSIP."""
 
     def test_msip_write_target_sees_pending(self):
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         set_msip(clint, 1, 1)
         has_pending, bits, _ = clint.check_interrupt(1)
         assert has_pending, "MSIP[1]=1 时 check_interrupt(1) 应为 True"
         assert bits & (1 << 3), f"MSIP bit missing: {bits:#x}"
 
     def test_msip_clear_target_sees_clear(self):
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         set_msip(clint, 1, 1)
         assert clint.check_interrupt(1)[0]
         set_msip(clint, 1, 0)
         assert not clint.check_interrupt(1)[0], "清除后仍 pending"
 
     def test_msip_native_roundtrip(self):
-        """Rust batch 中 MSIP 状态经 marshal/unmarshal 保持一致."""
+        """Rust batch 中 MSIP 状态经 marshall/unmarshall 保持一致."""
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=128 * 1024 * 1024,
         )
@@ -607,7 +607,7 @@ class TestCrossHartMsip:
         emu.step()
         assert emu.clint._msip[1] == 1, f"MSIP[1]={emu.clint._msip[1]}"
 
-    def test_msip_reset_during_batch_survives_unmarshal(self):
+    def test_msip_reset_during_batch_survives_unmarshall(self):
         """batch 期间新 IPI 的电平必须保留到下一轮, 不得被旧电平清除.
 
         旧实现以 batch 前的 MSIP 电平清除 CLINT._msip, 而该电平在 batch 开始前
@@ -617,7 +617,7 @@ class TestCrossHartMsip:
         等待确认, 形成 TLB-shootdown 死锁。
         """
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=64 * 1024 * 1024,
         )
@@ -657,7 +657,7 @@ class TestMsipClearViaMemWritePhy:
     def test_msip_clear_via_bus_write(self):
         """通过 Bus.write 写 CLINT MSIP=0 后, 再次检查挂起中断不再投递."""
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         bus.add_device(0x02000000, clint)
         h0 = make_hart(0, bus, clint, make_pmp())
 
@@ -691,7 +691,7 @@ class TestMsipClearViaMemWritePhy:
         再经 Bus.write 到 CLINT.write. 专用于检测 mem_write_phy/Bus 层路由缺陷.
         """
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         bus.add_device(0x02000000, clint)
         h0 = make_hart(0, bus, clint, make_pmp())
 
@@ -721,7 +721,7 @@ class TestMsipClearViaMemWritePhy:
     def test_msip_clear_preserves_mtip(self):
         """清零 MSIP 时不应影响 MTIP 等其他中断位."""
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         bus.add_device(0x02000000, clint)
         h0 = make_hart(0, bus, clint, make_pmp())
 
@@ -757,7 +757,7 @@ class TestMsipClearViaMemWritePhy:
     def test_msip_double_set_clear_viamem_write_phy(self):
         """连续两次 MSIP 置位后清零, 每次清零后都不应重入."""
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         bus.add_device(0x02000000, clint)
         h0 = make_hart(0, bus, clint, make_pmp())
 
@@ -790,7 +790,7 @@ class TestMsipClearViaMemWritePhy:
         这是本次诊断发现的实际缺陷路径.
         """
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         bus.add_device(0x02000000, clint)
         h0 = make_hart(0, bus, clint, make_pmp())
 
@@ -825,7 +825,7 @@ class TestCrossHartMemWritePhyIpi:
     def test_cross_hart_ipi_viamem_write_phy(self):
         """Hart 0 通过 mem_write_phy 发 IPI, Hart 1 收到后清除, 不重入."""
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         bus.add_device(0x02000000, clint)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())

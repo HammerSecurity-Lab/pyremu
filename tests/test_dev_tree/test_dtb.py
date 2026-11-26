@@ -225,7 +225,7 @@ class TestDeviceTree:
 
     def test_load_dtb_blob_sets_a1(self):
         """load_dtb_blob 写入 DTB 并设置所有 hart 的 a1."""
-        emu = Emulator(make_test_config(num_harts=2, ram_size=16 * 1024 * 1024))
+        emu = Emulator(make_test_config(harts_num=2, ram_size=16 * 1024 * 1024))
         dtb = emu.build_default_dtb()
         addr = 0x80FF0000
         emu.load_dtb_blob(addr, dtb)
@@ -239,7 +239,7 @@ class TestDeviceTree:
     def test_load_dtb_generates_and_loads(self):
         """load_default_dtb 生成并加载 DTB, a1 指向该地址."""
         emu = Emulator(
-            make_test_config(num_harts=1, ram_size=128 * 1024 * 1024)
+            make_test_config(harts_num=1, ram_size=128 * 1024 * 1024)
         )
         addr = 0x87FF0000
         emu.load_default_dtb(addr)
@@ -279,7 +279,7 @@ class TestLoadPlacement:
     RAM_SIZE = 16 * 1024 * 1024
 
     def _emu(self) -> Emulator:
-        return Emulator(num_harts=1, ram_size=self.RAM_SIZE)
+        return Emulator(harts_num=1, ram_size=self.RAM_SIZE)
 
     def test_dtb_outside_windows_is_rejected(self):
         emu = self._emu()

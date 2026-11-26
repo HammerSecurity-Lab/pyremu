@@ -38,13 +38,16 @@ pub struct TermIoHandle {
 	/// 接收通知标志: 本线程写入接收环形缓冲区后设置 1,
 	/// CPU 引擎在每个指令边界检查该标志, 以对应投递外部中断.
 	pub rx_notify: *mut AtomicU8,
-	/// 接收通知管道的写端文件描述符: 本线程写入环形缓冲区后向该端写 1 字节,
-	/// 唤醒 Python 侧的接收守护线程, 该线程由 select 事件驱动, 不做轮询.
+	/// 接收通知 eventfd: 本线程写入环形缓冲区后向其增加 1 个计数,
+	/// 唤醒 Python 侧的接收守护线程, 该线程由 poll 事件驱动, 不做轮询.
 	pub rx_notify_fd: RawFd,
-	/// 接收管道的读端文件描述符. Python 消费环形缓冲区并推进 rx_rd 后
-	/// 向管道写端写 1 字节, 唤醒本线程投递接收缓冲区中剩余的可转发字节.
-	/// 环形缓冲区满时本线程等待其被消费, 反压由此解除. 写端由 Python 持有.
+	/// 接收排空 eventfd. Python 消费环形缓冲区并推进 rx_rd 后
+	/// 向其增加 1 个计数, 唤醒本线程投递接收缓冲区中剩余的可转发字节.
+	/// 环形缓冲区满时本线程等待其被消费, 反压由此解除.
 	pub rx_drain_fd: RawFd,
+	/// 发送输出 eventfd. CPU 引擎每写入一个发送条目后增加其计数,
+	/// 本线程据此把发送环形缓冲区写入 stdout.
+	pub tx_stdout_fd: RawFd,
 }
 
 // 安全前提: 所有指针由 Python 的 ctypes 数组持有, 在线程生命周期内保持有效;
@@ -61,6 +64,11 @@ struct SavedTerm {
 //  全局线程描述符与 SIGCONT 处理所需的辅助状态
 
 static THREAD_HANDLE: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+/// 发送输出线程. 与输入线程分离, stdout 阻塞时不影响键盘输入.
+static TX_THREAD_HANDLE: Mutex<Option<std::thread::JoinHandle<()>>> =
+	Mutex::new(None);
+/// 发送输出 eventfd 的副本, 停止时用于唤醒输出线程.
+static TX_STDOUT_FD: AtomicI32 = AtomicI32::new(-1);
 
 /// 停止标志的指针副本, ``terminal_io_stop`` 据此自行置位, 不依赖 Python 先设置.
 static STOP_PTR: AtomicPtr<AtomicU8> = AtomicPtr::new(std::ptr::null_mut());
@@ -213,25 +221,38 @@ fn drain_tx(h: &TermIoHandle, chunk: &mut [u8]) {
 //  所有输入先保留在接收缓冲区; 解析器每次在至多 6 字节内逐字节判定具体的输入
 //  当无法判定时, 例如半个 ESC 序列, 保留在接收缓冲区中作为下一轮解析的开头
 
+/// 向 eventfd 写入 1 个计数, 唤醒等待方; fd 无效时忽略.
+/// eventfd 要求写入 8 字节整数, 写入值累加到计数上.
+#[inline]
+fn notify_eventfd(fd: RawFd) {
+	if fd < 0 {
+		return;
+	}
+	let one: u64 = 1;
+	let _ = unsafe {
+		libc::write(
+			fd,
+			&one as *const u64 as *const libc::c_void,
+			std::mem::size_of::<u64>(),
+		)
+	};
+}
+
 /// 直接设置 CPU 引擎的停止标志, 而不经过 Python.
 /// 主线程阻塞于 run_parallel 时信号处理函数不执行, 该路径使引擎的看门狗与
 /// 逐指令检查仍能即时看到停止请求. 独立成函数以便单元测试.
 ///
-/// 除设置停止标志外, 还向接收通知管道写 1 字节. 全部 hart 处于 WFI 时引擎不执行
-/// 指令, 逐指令的检查不会发生, Python 主线程阻塞在唤醒事件上; 该字节唤醒 Python
-/// 侧的接收守护线程, 由守护线程置位该事件. 接收通知管道的写端为非阻塞, 管道满时
-/// 写操作返回 EAGAIN, 此时守护线程本就会被已有的通知唤醒.
+/// 除设置停止标志外, 还向接收通知 eventfd 增加 1 个计数. 全部 hart 处于 WFI 时
+/// 引擎不执行指令, 逐指令的检查不会发生, Python 主线程阻塞在唤醒事件上;
+/// 该计数唤醒 Python 侧的接收守护线程, 由守护线程置位该事件. 计数不会被丢弃,
+/// 消费端未运行时写入同样保留.
 #[inline]
 fn notify_emu_stop(h: &TermIoHandle) {
 	let stop = EMU_STOP_PTR.load(Ordering::Acquire);
 	if !stop.is_null() {
 		unsafe { (*stop).store(1, Ordering::Release) };
 	}
-	if h.rx_notify_fd >= 0 {
-		let _ = unsafe {
-			libc::write(h.rx_notify_fd, &1u8 as *const u8 as *const libc::c_void, 1)
-		};
-	}
+	notify_eventfd(h.rx_notify_fd);
 }
 
 /// 判定以 ESC 开头的序列是否完整, 暂留用缓冲区至多 6 字节.
@@ -388,18 +409,9 @@ fn deliver_rx(h: &TermIoHandle, recv: &mut Vec<u8>, deliverable: usize) -> usize
 	if delivered > 0 {
 		rx_wr.store(wr, Ordering::Release);
 		unsafe { &*h.rx_notify }.store(1, Ordering::Release);
-		// 向通知管道写 1 字节, 事件驱动地唤醒 Python 侧的接收守护线程.
-		// 该 fd 由 Python 用 os.pipe() 创建并设为非阻塞; 管道满时写操作返回
-		// EAGAIN, 丢失通知可以接受, 守护线程仍会经 drain_rx 追上.
-		if h.rx_notify_fd >= 0 {
-			let _ = unsafe {
-				libc::write(
-					h.rx_notify_fd,
-					&1u8 as *const u8 as *const libc::c_void,
-					1,
-				)
-			};
-		}
+		// 向接收通知 eventfd 增加 1 个计数, 事件驱动地唤醒 Python 侧的
+		// 接收守护线程. 计数不会被丢弃, 不依赖消费端的读取时刻.
+		notify_eventfd(h.rx_notify_fd);
 		recv.drain(0..delivered);
 	}
 	delivered
@@ -411,7 +423,6 @@ fn termio_thread(h: TermIoHandle, saved: SavedTerm) {
 	let stop = unsafe { &*h.stop_flag };
 	let drain_rd = h.rx_drain_fd;
 	let mut recv: Vec<u8> = Vec::with_capacity(4096);
-	let mut chunk = [0u8; 4096];
 	let mut stdin_eof = false;
 
 	while stop.load(Ordering::Acquire) == 0 {
@@ -449,18 +460,73 @@ fn termio_thread(h: TermIoHandle, saved: SavedTerm) {
 			notify_emu_stop(&h);
 		}
 		let _ = deliver_rx(&h, &mut recv, deliverable);
-		drain_tx(&h, &mut chunk);
 	}
 	// 退出循环前仍尝试把接收缓冲区中的可投递字节写入接收环形缓冲区,
 	// 不完整的 ESC 多字节序列保留在接收缓冲区, 不作转发.
 	let (deliverable, _) = scan_rx(&mut recv);
 	let _ = deliver_rx(&h, &mut recv, deliverable);
-	drain_tx(&h, &mut chunk);
 	unsafe {
 		libc::tcsetattr(h.stdin_fd, libc::TCSANOW, &saved.oldtty);
 		libc::fcntl(h.stdin_fd, libc::F_SETFL, saved.old_fl0);
 		libc::fcntl(h.stdout_fd, libc::F_SETFL, saved.old_fl1);
 	}
+}
+
+/// 复制句柄的全部字段, 供输入线程与输出线程各自持有一份.
+fn dup_handle(h: &TermIoHandle) -> TermIoHandle {
+	TermIoHandle {
+		stdin_fd: h.stdin_fd,
+		stdout_fd: h.stdout_fd,
+		rx_buf: h.rx_buf,
+		rx_cap: h.rx_cap,
+		rx_wr: h.rx_wr,
+		rx_rd: h.rx_rd,
+		tx_buf: h.tx_buf,
+		tx_cap: h.tx_cap,
+		tx_wr: h.tx_wr,
+		tx_drain: h.tx_drain,
+		stop_flag: h.stop_flag,
+		pause_flag: h.pause_flag,
+		rx_notify: h.rx_notify,
+		rx_notify_fd: h.rx_notify_fd,
+		rx_drain_fd: h.rx_drain_fd,
+		tx_stdout_fd: h.tx_stdout_fd,
+	}
+}
+
+/// 发送输出线程: 等待发送输出 eventfd, 把发送环形缓冲区写入 stdout.
+/// 本线程独占 stdout 与 ``tx_drain``; 阻塞在 stdout 上时不影响输入线程.
+fn termio_tx_thread(h: TermIoHandle) {
+	let stop = unsafe { &*h.stop_flag };
+	let mut chunk = [0u8; 4096];
+	while stop.load(Ordering::Acquire) == 0 {
+		let mut pfd = libc::pollfd {
+			fd: h.tx_stdout_fd,
+			events: libc::POLLIN,
+			revents: 0,
+		};
+		let ret = unsafe { libc::poll(&mut pfd, 1, -1) };
+		if ret < 0 {
+			if unsafe { *libc::__errno_location() } == libc::EINTR {
+				continue;
+			}
+			break;
+		}
+		drain_fd(h.tx_stdout_fd);
+		drain_tx(&h, &mut chunk);
+	}
+	drain_tx(&h, &mut chunk);
+}
+
+/// 在句柄启用发送输出 eventfd 时启动输出线程.
+fn spawn_tx_thread(h: &TermIoHandle) {
+	if h.tx_stdout_fd < 0 || h.tx_buf.is_null() {
+		return;
+	}
+	let hc = dup_handle(h);
+	TX_STDOUT_FD.store(hc.tx_stdout_fd, Ordering::Release);
+	let jh = std::thread::spawn(move || termio_tx_thread(hc));
+	*TX_THREAD_HANDLE.lock().unwrap() = Some(jh);
 }
 
 /// 简化版输入输出线程, 不设置终端属性.
@@ -480,6 +546,11 @@ fn termio_thread_simple(h: TermIoHandle, old_stdin_fl: libc::c_int) {
 			std::thread::sleep(std::time::Duration::from_millis(5));
 			continue;
 		}
+		let stdin_fd = if !stdin_eof && h.rx_cap > 0 {
+			h.stdin_fd
+		} else {
+			-1
+		};
 		let mut pfds = [
 			libc::pollfd {
 				fd: drain_rd,
@@ -487,13 +558,12 @@ fn termio_thread_simple(h: TermIoHandle, old_stdin_fl: libc::c_int) {
 				revents: 0,
 			},
 			libc::pollfd {
-				fd: h.stdin_fd,
+				fd: stdin_fd,
 				events: libc::POLLIN,
 				revents: 0,
 			},
 		];
-		let nfds: libc::nfds_t = if !stdin_eof && h.rx_cap > 0 { 2 } else { 1 };
-		let ret = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, -1) };
+		let ret = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
 		if ret < 0 {
 			if unsafe { *libc::__errno_location() } == libc::EINTR {
 				continue;
@@ -501,9 +571,9 @@ fn termio_thread_simple(h: TermIoHandle, old_stdin_fl: libc::c_int) {
 			break;
 		}
 		drain_fd(drain_rd);
-		if nfds == 2 && (pfds[1].revents & libc::POLLIN) != 0 {
+		if stdin_fd >= 0 && (pfds[1].revents & libc::POLLIN) != 0 {
 			stdin_eof = !read_stdin_into(&h, &mut recv);
-		} else if nfds == 2
+		} else if stdin_fd >= 0
 			&& (pfds[1].revents & (libc::POLLHUP | libc::POLLERR)) != 0
 		{
 			stdin_eof = true;
@@ -513,10 +583,6 @@ fn termio_thread_simple(h: TermIoHandle, old_stdin_fl: libc::c_int) {
 			notify_emu_stop(&h);
 		}
 		let _ = deliver_rx(&h, &mut recv, deliverable);
-		// 本线程只负责把标准输入转发到接收环形缓冲区. ``no_stdout`` 为 0 时
-		// stdout 已由 CPU 引擎就地经 try_write_fd 输出; 此处不得再调用 drain_tx,
-		// 否则键盘输入唤醒后会重复输出发送环形缓冲区中的内容, 且键盘输入不再
-		// 投递给受调试程序.
 	}
 	let (deliverable, _) = scan_rx(&mut recv);
 	let _ = deliver_rx(&h, &mut recv, deliverable);
@@ -569,6 +635,7 @@ pub extern "C" fn terminal_io_start(handle: *const TermIoHandle) -> i32 {
 		rx_notify: h.rx_notify,
 		rx_notify_fd: h.rx_notify_fd,
 		rx_drain_fd: h.rx_drain_fd,
+		tx_stdout_fd: h.tx_stdout_fd,
 	};
 
 	// ---- 终端初始化 ----
@@ -584,7 +651,7 @@ pub extern "C" fn terminal_io_start(handle: *const TermIoHandle) -> i32 {
 	unsafe {
 		libc::fcntl(hc.stdin_fd, libc::F_SETFL, old_fl0 | libc::O_NONBLOCK);
 		libc::fcntl(hc.stdout_fd, libc::F_SETFL, old_fl1 | libc::O_NONBLOCK);
-		// 把管道的读端设为非阻塞: drain_fd 循环读到 EAGAIN 即停止.
+		// 把接收排空 eventfd 设为非阻塞: drain_fd 循环读到 EAGAIN 即停止.
 		if hc.rx_drain_fd >= 0 {
 			let df = libc::fcntl(hc.rx_drain_fd, libc::F_GETFL);
 			if df >= 0 {
@@ -626,6 +693,7 @@ pub extern "C" fn terminal_io_start(handle: *const TermIoHandle) -> i32 {
 		old_fl0,
 		old_fl1,
 	};
+	spawn_tx_thread(&hc);
 	let jh = std::thread::spawn(move || {
 		termio_thread(hc, saved);
 	});
@@ -663,6 +731,7 @@ pub extern "C" fn terminal_io_attach(handle: *const TermIoHandle) -> i32 {
 		rx_notify: h.rx_notify,
 		rx_notify_fd: h.rx_notify_fd,
 		rx_drain_fd: h.rx_drain_fd,
+		tx_stdout_fd: h.tx_stdout_fd,
 	};
 	let old_fl = unsafe { libc::fcntl(hc.stdin_fd, libc::F_GETFL) };
 	if old_fl >= 0 {
@@ -670,7 +739,7 @@ pub extern "C" fn terminal_io_attach(handle: *const TermIoHandle) -> i32 {
 			libc::fcntl(hc.stdin_fd, libc::F_SETFL, old_fl | libc::O_NONBLOCK)
 		};
 	}
-	// 把排空管道的读端设为非阻塞: drain_fd 循环读到 EAGAIN 即停止.
+	// 把接收排空 eventfd 设为非阻塞: drain_fd 循环读到 EAGAIN 即停止.
 	if hc.rx_drain_fd >= 0 {
 		let df = unsafe { libc::fcntl(hc.rx_drain_fd, libc::F_GETFL) };
 		if df >= 0 {
@@ -680,6 +749,7 @@ pub extern "C" fn terminal_io_attach(handle: *const TermIoHandle) -> i32 {
 		}
 	}
 	STOP_PTR.store(hc.stop_flag, Ordering::Release);
+	spawn_tx_thread(&hc);
 	let jh = std::thread::spawn(move || {
 		termio_thread_simple(hc, old_fl);
 	});
@@ -697,6 +767,12 @@ pub extern "C" fn terminal_io_stop() {
 	if !stop.is_null() {
 		unsafe { &*stop }.store(1, Ordering::Release);
 	}
+	notify_eventfd(TX_STDOUT_FD.load(Ordering::Acquire));
+	let tx = TX_THREAD_HANDLE.lock().unwrap().take();
+	if let Some(handle) = tx {
+		let _ = handle.join();
+	}
+	TX_STDOUT_FD.store(-1, Ordering::Release);
 	let jh = THREAD_HANDLE.lock().unwrap().take();
 	if let Some(handle) = jh {
 		let _ = handle.join();
@@ -716,7 +792,9 @@ pub extern "C" fn terminal_io_set_emu_stop_flag(ptr: *mut AtomicU8) {
 /// 输入输出线程正在运行时返回 1, 否则返回 0.
 #[no_mangle]
 pub extern "C" fn terminal_io_is_running() -> i32 {
-	if THREAD_HANDLE.lock().unwrap().is_some() {
+	if THREAD_HANDLE.lock().unwrap().is_some()
+		|| TX_THREAD_HANDLE.lock().unwrap().is_some()
+	{
 		1
 	} else {
 		0
@@ -732,7 +810,7 @@ mod tests {
 	/// 定义位于 pyremu/_native/__init__.py. 修改任一侧时必须同步另一侧.
 	#[test]
 	fn test_handle_layout_locked() {
-		assert_eq!(size_of::<TermIoHandle>(), 104);
+		assert_eq!(size_of::<TermIoHandle>(), 112);
 		assert_eq!(offset_of!(TermIoHandle, stdin_fd), 0);
 		assert_eq!(offset_of!(TermIoHandle, stdout_fd), 4);
 		assert_eq!(offset_of!(TermIoHandle, rx_buf), 8);
@@ -748,6 +826,7 @@ mod tests {
 		assert_eq!(offset_of!(TermIoHandle, rx_notify), 88);
 		assert_eq!(offset_of!(TermIoHandle, rx_notify_fd), 96);
 		assert_eq!(offset_of!(TermIoHandle, rx_drain_fd), 100);
+		assert_eq!(offset_of!(TermIoHandle, tx_stdout_fd), 104);
 	}
 
 	#[test]
@@ -810,7 +889,7 @@ mod tests {
 		assert_eq!(&chunk[..n2], b"45");
 	}
 
-	/// 构造只含接收通知管道写端的句柄, 其余指针与 fd 取空值.
+	/// 构造只含接收通知 eventfd 的句柄, 其余指针与 fd 取空值.
 	fn stop_notify_handle(rx_notify_fd: RawFd) -> TermIoHandle {
 		TermIoHandle {
 			stdin_fd: -1,
@@ -828,6 +907,7 @@ mod tests {
 			rx_notify: std::ptr::null_mut(),
 			rx_notify_fd,
 			rx_drain_fd: -1,
+			tx_stdout_fd: -1,
 		}
 	}
 
@@ -846,10 +926,10 @@ mod tests {
 		EMU_STOP_PTR.store(std::ptr::null_mut(), Ordering::Release);
 	}
 
-	/// Ctrl+Q 除置位停止标志外, 还必须向接收通知管道写 1 字节.
+	/// Ctrl+Q 除置位停止标志外, 还必须向接收通知 eventfd 增加 1 个计数.
 	///
 	/// 全部 hart 处于 WFI 时引擎不执行指令, 逐指令的停止检查不会发生; Python 主线程
-	/// 此时阻塞在唤醒事件上, 只有该字节能经接收守护线程把它唤醒. 缺少这一字节时,
+	/// 此时阻塞在唤醒事件上, 只有该计数能经接收守护线程把它唤醒. 缺少该计数时,
 	/// 引擎不执行指令期间的暂停请求要等到下一次定时器到期或键盘输入才生效.
 	#[test]
 	fn test_notify_emu_stop_wakes_python_daemon() {
@@ -857,23 +937,25 @@ mod tests {
 		let flag_ptr: *mut AtomicU8 = &flag as *const AtomicU8 as *mut AtomicU8;
 		EMU_STOP_PTR.store(flag_ptr, Ordering::Release);
 
-		let mut fds = [0i32; 2];
-		assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-		let (notify_r, notify_w) = (fds[0], fds[1]);
+		let notify_fd = unsafe { libc::eventfd(0, 0) };
+		assert!(notify_fd >= 0);
 
-		notify_emu_stop(&stop_notify_handle(notify_w));
+		notify_emu_stop(&stop_notify_handle(notify_fd));
 
-		let mut buf = [0u8; 4];
+		let mut count = 0u64;
 		let n = unsafe {
-			libc::read(notify_r, buf.as_mut_ptr() as *mut libc::c_void, 4)
+			libc::read(
+				notify_fd,
+				&mut count as *mut u64 as *mut libc::c_void,
+				std::mem::size_of::<u64>(),
+			)
 		};
-		assert_eq!(n, 1, "Ctrl+Q 应向接收通知管道写 1 字节");
-		assert_eq!(buf[0], 1);
+		assert_eq!(n, 8, "Ctrl+Q 应向接收通知 eventfd 写入 8 字节计数");
+		assert_eq!(count, 1);
 		assert_eq!(flag.load(Ordering::Acquire), 1);
 
 		unsafe {
-			libc::close(notify_r);
-			libc::close(notify_w);
+			libc::close(notify_fd);
 		}
 		EMU_STOP_PTR.store(std::ptr::null_mut(), Ordering::Release);
 	}
@@ -942,7 +1024,7 @@ mod tests {
 		assert_eq!(&recv, b"a\x1b");
 	}
 
-	/// 宿主终端的 Home 与 End 有多个编码, 统一改写为客机终端 terminfo 的
+	/// 宿主终端的 Home 与 End 有多个编码, 统一改写为受调试程序终端 terminfo 的
 	/// khome 与 kend.
 	#[test]
 	fn test_translate_key_home_end_variants() {
@@ -1022,6 +1104,7 @@ mod tests {
 			rx_notify: &rx_notify as *const AtomicU8 as *mut AtomicU8,
 			rx_notify_fd: -1,
 			rx_drain_fd: -1,
+			tx_stdout_fd: -1,
 		};
 		let mut recv = b"abcde".to_vec();
 		let delivered = deliver_rx(&h, &mut recv, 5);
@@ -1084,6 +1167,7 @@ mod tests {
 			rx_notify: &rx_notify as *const AtomicU8 as *mut AtomicU8,
 			rx_notify_fd: -1,
 			rx_drain_fd: drain_r,
+			tx_stdout_fd: -1,
 		};
 
 		let handle = std::thread::spawn(move || termio_thread_simple(h, -1));
@@ -1127,6 +1211,74 @@ mod tests {
 		handle.join().unwrap();
 
 		for fd in [stdout_r, stdout_w, stdin_r, stdin_w, drain_r, drain_w] {
+			unsafe { libc::close(fd) };
+		}
+	}
+
+	/// 发送输出 eventfd 就绪时, 终端线程把发送环形缓冲区写入 stdout.
+	#[test]
+	fn test_attach_thread_drains_tx_ring_on_stdout_notify() {
+		let mut fds = [0i32; 2];
+		assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+		let (stdout_r, stdout_w) = (fds[0], fds[1]);
+		assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+		let (drain_r, drain_w) = (fds[0], fds[1]);
+		let fl = unsafe { libc::fcntl(drain_r, libc::F_GETFL) };
+		unsafe { libc::fcntl(drain_r, libc::F_SETFL, fl | libc::O_NONBLOCK) };
+		let tx_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK) };
+		assert!(tx_fd >= 0);
+
+		let ecap = 8u32;
+		let mut tx_buf = vec![0u8; (ecap as usize) * 2];
+		let tx_wr = AtomicU32::new(1);
+		let tx_drain = AtomicU32::new(0);
+		let rx_wr = AtomicU32::new(0);
+		let rx_rd = AtomicU32::new(0);
+		let rx_notify = AtomicU8::new(0);
+		let stop = AtomicU8::new(0);
+		let pause = AtomicU8::new(0);
+		tx_buf[0] = 0;
+		tx_buf[1] = b'Z';
+
+		let h = TermIoHandle {
+			stdin_fd: -1,
+			stdout_fd: stdout_w,
+			rx_buf: std::ptr::null_mut(),
+			rx_cap: 0,
+			rx_wr: &rx_wr as *const AtomicU32 as *mut AtomicU32,
+			rx_rd: &rx_rd as *const AtomicU32 as *mut AtomicU32,
+			tx_buf: tx_buf.as_mut_ptr(),
+			tx_cap: ecap,
+			tx_wr: &tx_wr as *const AtomicU32 as *mut AtomicU32,
+			tx_drain: &tx_drain as *const AtomicU32 as *mut AtomicU32,
+			stop_flag: &stop as *const AtomicU8 as *mut AtomicU8,
+			pause_flag: &pause as *const AtomicU8 as *mut AtomicU8,
+			rx_notify: &rx_notify as *const AtomicU8 as *mut AtomicU8,
+			rx_notify_fd: -1,
+			rx_drain_fd: drain_r,
+			tx_stdout_fd: tx_fd,
+		};
+		let handle = std::thread::spawn(move || termio_tx_thread(h));
+		notify_eventfd(tx_fd);
+
+		let mut pfd = libc::pollfd {
+			fd: stdout_r,
+			events: libc::POLLIN,
+			revents: 0,
+		};
+		assert!(unsafe { libc::poll(&mut pfd as *mut _, 1, 2000) } > 0);
+		let mut byte = [0u8; 1];
+		let n = unsafe {
+			libc::read(stdout_r, byte.as_mut_ptr() as *mut libc::c_void, 1)
+		};
+		assert_eq!(n, 1);
+		assert_eq!(byte[0], b'Z');
+		assert_eq!(tx_drain.load(Ordering::Acquire), 1);
+
+		stop.store(1, Ordering::Release);
+		notify_eventfd(tx_fd);
+		handle.join().unwrap();
+		for fd in [stdout_r, stdout_w, drain_r, drain_w, tx_fd] {
 			unsafe { libc::close(fd) };
 		}
 	}

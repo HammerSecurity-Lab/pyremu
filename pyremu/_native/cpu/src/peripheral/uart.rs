@@ -13,7 +13,9 @@ fn try_write_fd(fd: i32, byte: u8) -> usize {
 	};
 	let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, 0) };
 	if rc > 0 && (pfd.revents & libc::POLLOUT) != 0 {
-		unsafe { libc::write(fd, &byte as *const u8 as *const libc::c_void, 1) as usize }
+		unsafe {
+			libc::write(fd, &byte as *const u8 as *const libc::c_void, 1) as usize
+		}
 	} else {
 		0
 	}
@@ -44,10 +46,27 @@ fn handle_uart_read(offset: u64, uart: &FfiUartCtx) -> Option<u64> {
 	}
 }
 
+/// 向 eventfd 写 1 个计数; fd 无效时忽略.
+#[inline]
+fn notify_fd(fd: i32) {
+	if fd < 0 {
+		return;
+	}
+	let one: u64 = 1;
+	let _ = unsafe {
+		libc::write(
+			fd,
+			&one as *const u64 as *const libc::c_void,
+			std::mem::size_of::<u64>(),
+		)
+	};
+}
+
 /// 向用于发送的环形缓冲区写入一条 ``[hid, byte]`` 条目.
 ///
 /// 每条目占 2 字节, 条目容量为 ``tx_cap / 2``. ``tx_wr`` 以条目为单位单调递增,
-/// 以条目容量取模得到下标. ``no_stdout`` 为 0 时随即向 stdout 回显该字节.
+/// 以条目容量取模得到下标. 写入后增加 ``tx_notify_fd`` 的计数,
+/// 唤醒 Python 侧的发送归档线程; ``no_stdout`` 为 0 时随即向 stdout 回显该字节.
 /// 返回 false 表示无法写入: 指针为空或条目容量为零.
 pub(crate) fn uart_tx_push(uart: &FfiUartCtx, hid: u8, byte: u8) -> bool {
 	if uart.tx_buf.is_null() || uart.tx_wr.is_null() {
@@ -72,8 +91,10 @@ pub(crate) fn uart_tx_push(uart: &FfiUartCtx, hid: u8, byte: u8) -> bool {
 	}
 	wr_atomic.store(w.wrapping_add(1), Ordering::Release);
 	UART_TX_LOCK.store(false, Ordering::Release);
-	// no_stdout 非零时由 Python 的 _tx_callback 负责输出,
-	// 由 drain_tx_logs 经 _flush_hart 调用 _tx_callback 写出.
+	// 唤醒 Python 侧的发送归档线程与终端线程.
+	notify_fd(uart.tx_notify_fd);
+	notify_fd(uart.tx_stdout_fd);
+	// no_stdout 非零时只写发送环形缓冲区, 由 Python 侧消费并提交到标准输出.
 	if uart.no_stdout == 0 {
 		// 非阻塞写 stdout, 对端不可写时丢弃, 不阻塞 CPU 引擎线程.
 		try_write_fd(libc::STDOUT_FILENO, byte);
@@ -132,6 +153,7 @@ mod tests {
 			rxctrl: 0,
 			rx_fifo_len: 0,
 			tx_notify_fd: -1,
+			tx_stdout_fd: -1,
 			no_stdout: 1,
 			rx_notify: std::ptr::null_mut(),
 		}
@@ -145,7 +167,8 @@ mod tests {
 		let mut wr: u32 = 0;
 		let ctx = ctx_with_ring(buf.as_mut_ptr(), 8, &mut wr as *mut u32);
 
-		for (hid, byte) in [(1u8, b'a'), (2, b'b'), (3, b'c'), (4, b'd'), (5, b'e')] {
+		for (hid, byte) in [(1u8, b'a'), (2, b'b'), (3, b'c'), (4, b'd'), (5, b'e')]
+		{
 			assert!(uart_tx_push(&ctx, hid, byte));
 		}
 
@@ -187,7 +210,9 @@ mod tests {
 		// 填满管道直到 EAGAIN: Linux 管道容量为 64 KiB, 且对端未读.
 		let mut data = [0u8; 4096];
 		loop {
-			let n = unsafe { libc::write(w, data.as_mut_ptr() as *const libc::c_void, data.len()) };
+			let n = unsafe {
+				libc::write(w, data.as_mut_ptr() as *const libc::c_void, data.len())
+			};
 			if n >= 0 {
 				continue;
 			}
@@ -204,13 +229,44 @@ mod tests {
 
 		// 对端读取后恢复可写: 字节应成功写出.
 		let mut buf = [0u8; 4096];
-		let n = unsafe { libc::read(r, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+		let n = unsafe {
+			libc::read(r, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+		};
 		assert!(n > 0, "对端读取应成功");
 		assert_eq!(try_write_fd(w, b'y'), 1, "管道恢复可写后应写出字节");
 
 		unsafe {
 			libc::close(r);
 			libc::close(w);
+		}
+	}
+
+	/// 写入发送条目后必须向通知 eventfd 增加 1 个计数,
+	/// 唤醒 Python 侧的发送归档线程.
+	#[test]
+	fn uart_tx_push_notifies_archive_thread() {
+		let notify_fd = unsafe { libc::eventfd(0, 0) };
+		assert!(notify_fd >= 0, "eventfd() 失败");
+
+		let mut buf = [0u8; 8];
+		let mut wr: u32 = 0;
+		let mut ctx = ctx_with_ring(buf.as_mut_ptr(), 8, &mut wr as *mut u32);
+		ctx.tx_notify_fd = notify_fd;
+		assert!(uart_tx_push(&ctx, 0, b'x'));
+
+		let mut notify = 0u64;
+		let n = unsafe {
+			libc::read(
+				notify_fd,
+				&mut notify as *mut u64 as *mut libc::c_void,
+				std::mem::size_of::<u64>(),
+			)
+		};
+		assert_eq!(n, 8, "写入条目后应通知发送归档线程");
+		assert_eq!(notify, 1);
+
+		unsafe {
+			libc::close(notify_fd);
 		}
 	}
 }

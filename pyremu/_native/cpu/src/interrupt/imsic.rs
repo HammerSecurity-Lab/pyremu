@@ -1,7 +1,7 @@
 //! IMSIC 中断文件在加速执行引擎中的处理.
 //!
 //! 本文件提供:
-//! 1. 跨 hart 置位与清除 eip 位, 并更新对应文件的 eip_ext_any 与 hart 的 mip 位;
+//! 1. 跨 hart 置位与清除 eip 位, 并更新对应文件的按字摘要与 hart 的 mip 位;
 //! 2. 把 IMSIC 的 MMIO 地址解码为 hart 与文件;
 //! 3. 在加速执行引擎中直接处理 seteipnum 与 clreipnum 的写入, 以及 IMSIC 的
 //!    MMIO 读取;
@@ -25,12 +25,13 @@ pub(crate) const IID_M_IPI: u32 = 3; // M 文件的 IPI 中断编号
 
 //  跨 hart 操作 IMSIC eip
 
-/// 置位目标 hart 的 IMSIC eip 位, 并置位对应文件的 eip_ext_any 与该 hart 的 mip 位.
+/// 置位目标 hart 的 IMSIC eip 位, 更新对应字的摘要, 并在该中断可投递时
+/// 置位 hart 的 mip 位.
 ///
-/// file_off 为 0x0000 时操作 M 文件并置位 MEIP, 为其他值时操作 S 文件并置位 SEIP.
+/// file_off 为 0x0000 时操作 M 文件, 为其他值时操作 S 文件. 外部中断要求 eie
+/// 使能该中断号且 eidelivery 非 0; 软件中断号 1 与 3 不受该限制.
 /// 指针为空时直接返回; 调用方须保证 hart 小于 hart_states 指向的数组长度; 访问的
-/// 字段都是原子字段, 可从其他线程调用. eip_ext_any 为 0 时 imsic_topei_peek 不扫描
-/// 外部中断而直接返回 0, 即使 eip 与 eie 都已置位.
+/// 字段都是原子字段, 可从其他线程调用.
 #[inline]
 pub(crate) fn imsic_eip_set(
 	hart_states: *const HartState,
@@ -44,31 +45,31 @@ pub(crate) fn imsic_eip_set(
 	// 共享引用: 访问的 eip、eip_ext_any、mip 均为原子字段;
 	// 不对其他线程的 HartState 创建 &mut.
 	let target = unsafe { &*(hart_states.add(hart) as *const HartState) };
-	let (eip_array, eip_ext_any) = if file_off == 0x0000 {
-		(&target.imsic_m.eip, &target.imsic_m.eip_ext_any)
+	let file: &ImsicFile = if file_off == 0x0000 {
+		&target.imsic_m
 	} else {
-		(&target.imsic_s.eip, &target.imsic_s.eip_ext_any)
+		&target.imsic_s
 	};
 	let mip_bit: u64 = if file_off == 0x0000 { 1 << 11 } else { 1 << 9 };
 	let word = (eip_num >> 5) as usize;
-	if word >= eip_array.len() {
+	if word >= file.eip.len() {
 		return;
 	}
 	let bit = eip_num & 31;
-	eip_array[word].fetch_or(1u32 << bit, Ordering::Release);
-	// 置位该文件的 eip 缓存. imsic_topei_peek 以它为外部中断的快速排除条件,
-	// 不置位则外部中断对该 hart 不可见. 任一 eip 位非 0 即为 1, 软件中断位也
-	// 计入, 与 imsic_update_eip_ext_any 的语义一致.
-	eip_ext_any.fetch_or(1, Ordering::Release);
+	file.eip[word].fetch_or(1u32 << bit, Ordering::Release);
+	// 任一 eip 位非 0 即置位 eip_ext_any, 软件中断位也计入,
+	// 与 imsic_update_eip_ext_any 的语义一致.
+	file.eip_ext_any.fetch_or(1, Ordering::Release);
+	imsic_refresh_word(file, word);
 	// 按 AIA 规范, 软件中断与外部中断都经 MEIP 与 SEIP 投递;
 	// IMSIC 的 IPI 不使用 MSIP 与 SSIP 机制.
 	target.mip.fetch_or(mip_bit, Ordering::AcqRel);
+	crate::shared::kick_hart(hart);
 }
 
 /// 清除目标 hart 的 IMSIC eip 位.
 ///
-/// 并发约束与 ``imsic_eip_set`` 相同: 只经共享引用访问原子字段, 不跨线程写
-/// ``eip_ext_any``.
+/// 并发约束与 ``imsic_eip_set`` 相同: 只经共享引用访问原子字段.
 #[inline]
 pub(crate) fn imsic_eip_clear(
 	hart_states: *const HartState,
@@ -93,6 +94,8 @@ pub(crate) fn imsic_eip_clear(
 	}
 	let bit = eip_num & 31;
 	file.eip[word].fetch_and(!(1u32 << bit), Ordering::Release);
+	imsic_refresh_word(file, word);
+	imsic_refresh_any(file);
 	// 按 AIA 规范, 全部 IMSIC 中断都经 MEIP 与 SEIP 投递. 清除之后重新查询,
 	// 没有待处理中断时清除 mip 位.
 	// imsic_topei_peek 只接收共享引用并读取原子 eip 字段, 可从共享引用安全调用.
@@ -122,15 +125,15 @@ pub(crate) struct ImsicAddr {
 ///   S 文件       [padded*0x1000, 2*padded*0x1000)  0x1000
 ///   ============ ================================ ===================
 ///
-/// ``padded`` 是 ``num_harts`` 向上取整到 2 的整数次幂的结果, 必须与 DTB 的
+/// ``padded`` 是 ``harts_num`` 向上取整到 2 的整数次幂的结果, 必须与 DTB 的
 /// ``padded_count`` 和 Python 侧 IMSIC 的 ``_padded_file_count`` 一致, 否则 OpenSBI 的
 /// ``imsic_data_check`` 会拒绝未对齐的 ``reg``. M 文件区间与 S 文件区间都按 ``padded``
-/// 计算大小. 直接使用 ``num_harts`` 会使 S 文件基址少一个 hart: hart 数不是 2 的整数
+/// 计算大小. 直接使用 ``harts_num`` 会使 S 文件基址少一个 hart: hart 数不是 2 的整数
 /// 次幂时 (例如 hart 取 3 或 5), S 文件 IPI 与设备 MSI 会被投递到错误的 hart.
-pub(crate) fn decode_imsic_addr(pa: u64, num_harts: u64) -> Option<ImsicAddr> {
+pub(crate) fn decode_imsic_addr(pa: u64, harts_num: u64) -> Option<ImsicAddr> {
 	let base = crate::state::IMSIC_M_BASE;
 	let page_stride: u64 = 0x1000; // IMSIC_MMIO_PAGE_SZ
-	let m_range = num_harts.next_power_of_two() * page_stride;
+	let m_range = harts_num.next_power_of_two() * page_stride;
 
 	if pa < base {
 		return None;
@@ -140,7 +143,7 @@ pub(crate) fn decode_imsic_addr(pa: u64, num_harts: u64) -> Option<ImsicAddr> {
 	if off < m_range {
 		// M 文件区间
 		let hart = (off / page_stride) as usize;
-		if hart >= num_harts as usize {
+		if hart >= harts_num as usize {
 			return None;
 		}
 		return Some(ImsicAddr {
@@ -153,7 +156,7 @@ pub(crate) fn decode_imsic_addr(pa: u64, num_harts: u64) -> Option<ImsicAddr> {
 		// S 文件区间
 		let s_off = off - m_range;
 		let hart = (s_off / page_stride) as usize;
-		if hart >= num_harts as usize {
+		if hart >= harts_num as usize {
 			return None;
 		}
 		return Some(ImsicAddr {
@@ -174,13 +177,13 @@ pub(crate) fn decode_imsic_addr(pa: u64, num_harts: u64) -> Option<ImsicAddr> {
 pub(crate) fn imsic_handle_seteipnum(
 	hart_states: *const HartState,
 	hart_threads: *const Thread,
-	num_harts: u32,
+	harts_num: u32,
 	target_hart: usize,
 	file_tag: u64,
 	eip_num: u32,
 ) -> bool {
 	imsic_eip_set(hart_states, target_hart, file_tag, eip_num);
-	if !hart_threads.is_null() && target_hart < num_harts as usize {
+	if !hart_threads.is_null() && target_hart < harts_num as usize {
 		unsafe { &*hart_threads.add(target_hart) }.unpark();
 	}
 	true
@@ -216,7 +219,7 @@ pub(crate) fn try_handle_imsic_concurrent(
 	if !CFG_AIA {
 		return false;
 	}
-	let addr = match decode_imsic_addr(pa, clint.num_harts as u64) {
+	let addr = match decode_imsic_addr(pa, clint.harts_num as u64) {
 		Some(a) => a,
 		None => return false,
 	};
@@ -227,7 +230,7 @@ pub(crate) fn try_handle_imsic_concurrent(
 		return imsic_handle_seteipnum(
 			clint.hart_states.get(),
 			clint.hart_threads.get(),
-			clint.num_harts,
+			clint.harts_num,
 			addr.hart,
 			file_tag,
 			eip_num,
@@ -252,29 +255,85 @@ pub(crate) fn try_handle_imsic_concurrent(
 #[inline]
 pub(crate) fn try_handle_imsic_read_concurrent(
 	pa: u64,
-	num_harts: u32,
+	harts_num: u32,
 ) -> Option<u64> {
 	if !CFG_AIA {
 		return None;
 	}
-	decode_imsic_addr(pa, num_harts as u64).map(|_| 0)
+	decode_imsic_addr(pa, harts_num as u64).map(|_| 0)
 }
 
 //  mip 同步
 
-/// 按 eip 数组的当前内容重设 eip_ext_any: 遇到第一个非 0 的字时置 1 并返回,
-/// 全部字为 0 时置 0.
-///
-/// eip 被 CSR 写入或回写 topei 之后调用.
-pub(crate) fn imsic_update_eip_ext_any(file: &mut ImsicFile) {
+/// 软件中断占用的 eip 第 0 字位.
+const IPI_MASK: u32 = (1 << IID_M_IPI) | (1 << IID_S_IPI);
+
+/// 第 ``word`` 个字中属于外部中断的位.
+#[inline]
+fn ext_mask(word: usize) -> u32 {
+	if word == 0 {
+		!IPI_MASK
+	} else {
+		u32::MAX
+	}
+}
+
+/// 按当前 eip 与 eie 重算第 ``word`` 个字对应的摘要位.
+#[inline]
+pub(crate) fn imsic_refresh_word(file: &ImsicFile, word: usize) {
+	let bits = file.eip[word].load(Ordering::Acquire)
+		& file.eie[word].load(Ordering::Acquire)
+		& ext_mask(word);
+	let mask = 1u64 << word;
+	if bits != 0 {
+		file.pending_words.fetch_or(mask, Ordering::Release);
+	} else {
+		file.pending_words.fetch_and(!mask, Ordering::Release);
+	}
+}
+
+/// 重算 eip_ext_any: 任一 eip 字非 0 时为 1.
+#[inline]
+fn imsic_refresh_any(file: &ImsicFile) {
+	let mut any = false;
 	for i in 0..file.eip.len() {
-		let eip = file.eip[i].load(Ordering::Acquire);
-		if eip != 0 {
-			file.eip_ext_any.store(1, Ordering::Release);
-			return;
+		if file.eip[i].load(Ordering::Acquire) != 0 {
+			any = true;
+			break;
 		}
 	}
-	file.eip_ext_any.store(0, Ordering::Release);
+	file.eip_ext_any.store(any as u8, Ordering::Release);
+}
+
+/// 按 eip 数组的当前内容重设 eip_ext_any 与全部摘要位.
+///
+/// eip 或 eie 被批量写入后调用.
+pub(crate) fn imsic_update_eip_ext_any(file: &mut ImsicFile) {
+	imsic_refresh_any(file);
+	for i in 0..file.eip.len() {
+		imsic_refresh_word(file, i);
+	}
+}
+
+/// 消费 Python 侧标记的待重算字, 用本文件的 eie 重算摘要.
+///
+/// Python 注入 MSI 时只写变化的 eip 字并置位待重算位图; 本函数每次执行一次
+/// 原子交换, 没有待重算字时开销固定.
+#[inline]
+pub(crate) fn imsic_consume_dirty(file: &ImsicFile) {
+	if file.eip_dirty_words.load(Ordering::Relaxed) == 0 {
+		return;
+	}
+	let dirty = file.eip_dirty_words.swap(0, Ordering::AcqRel);
+	if dirty == 0 {
+		return;
+	}
+	for i in 0..file.eip.len() {
+		if dirty & (1u64 << i) != 0 {
+			imsic_refresh_word(file, i);
+		}
+	}
+	imsic_refresh_any(file);
 }
 
 /// 把 M 文件与 S 文件的状态同步到 hart 的 mip 位.
@@ -286,6 +345,7 @@ pub(crate) fn imsic_update_eip_ext_any(file: &mut ImsicFile) {
 pub(crate) fn sync_imsic(state: &mut HartState) {
 	// ---- M 文件驱动 MEIP (bit 11) ----
 	if state.imsic_m.present != 0 {
+		imsic_consume_dirty(&state.imsic_m);
 		let (topei_val, _) = imsic_topei_peek(&state.imsic_m);
 		if state.imsic_m.eidelivery != 0 {
 			// 完整 IMSIC 模式, 按 topei 驱动 MEIP.
@@ -304,6 +364,7 @@ pub(crate) fn sync_imsic(state: &mut HartState) {
 
 	// ---- S 文件驱动 SEIP (bit 9) ----
 	if state.imsic_s.present != 0 {
+		imsic_consume_dirty(&state.imsic_s);
 		let (topei_val, _) = imsic_topei_peek(&state.imsic_s);
 		if state.imsic_s.eidelivery != 0 {
 			if topei_val != 0 {
@@ -331,6 +392,7 @@ pub(crate) fn sync_imsic_one(state: &mut HartState, mfile: bool) {
 	if file.present == 0 {
 		return;
 	}
+	imsic_consume_dirty(file);
 	let (topei_val, _) = imsic_topei_peek(file);
 	if file.eidelivery != 0 {
 		// 完整 IMSIC 模式, 按 topei 驱动 mip 位.
@@ -425,6 +487,7 @@ pub(crate) fn imsic_reg_write(file: &mut ImsicFile, select: u32, val: u64) -> u8
 			if idx + 1 < _EIP_WORDS {
 				file.eie[idx + 1].store((val >> 32) as u32, Ordering::Release);
 			}
+			imsic_update_eip_ext_any(file);
 			0
 		}
 		// 按中断编号，设置或清除对应的 eip 位.
@@ -434,7 +497,8 @@ pub(crate) fn imsic_reg_write(file: &mut ImsicFile, select: u32, val: u64) -> u8
 				let word = (eip_num >> 5) as usize;
 				let bit = eip_num & 31;
 				file.eip[word].fetch_or(1u32 << bit, Ordering::Release);
-				imsic_update_eip_ext_any(file);
+				imsic_refresh_word(file, word);
+				imsic_refresh_any(file);
 			}
 			0
 		}
@@ -444,7 +508,8 @@ pub(crate) fn imsic_reg_write(file: &mut ImsicFile, select: u32, val: u64) -> u8
 				let word = (eip_num >> 5) as usize;
 				let bit = eip_num & 31;
 				file.eip[word].fetch_and(!(1u32 << bit), Ordering::Release);
-				imsic_update_eip_ext_any(file);
+				imsic_refresh_word(file, word);
+				imsic_refresh_any(file);
 			}
 			0
 		}
@@ -454,6 +519,7 @@ pub(crate) fn imsic_reg_write(file: &mut ImsicFile, select: u32, val: u64) -> u8
 				let word = (eip_num >> 5) as usize;
 				let bit = eip_num & 31;
 				file.eie[word].fetch_or(1u32 << bit, Ordering::Release);
+				imsic_refresh_word(file, word);
 			}
 			0
 		}
@@ -463,6 +529,7 @@ pub(crate) fn imsic_reg_write(file: &mut ImsicFile, select: u32, val: u64) -> u8
 				let word = (eip_num >> 5) as usize;
 				let bit = eip_num & 31;
 				file.eie[word].fetch_and(!(1u32 << bit), Ordering::Release);
+				imsic_refresh_word(file, word);
 			}
 			0
 		}
@@ -551,7 +618,8 @@ pub(crate) fn imsic_topei_claim_iid(file: &mut ImsicFile, iid: u32) {
 	};
 	if word < _EIP_WORDS && is_pending {
 		file.eip[word].fetch_and(!(1 << bit), Ordering::Release);
-		imsic_update_eip_ext_any(file);
+		imsic_refresh_word(file, word);
+		imsic_refresh_any(file);
 	}
 }
 
@@ -1161,6 +1229,70 @@ mod tests {
 			(topei_val >> 16) & 0x7FF,
 			IID_EXT as u64,
 			"读出的 minor identity 应为注入的 IID"
+		);
+	}
+
+	/// eie 屏蔽时注入外部 MSI 只更新 eip 与摘要, 不置位 SEIP.
+	#[test]
+	fn masked_external_eip_keeps_line_clear() {
+		const IID_EXT: u32 = 9;
+		let state = make_state();
+		let states = &state as *const HartState;
+		imsic_eip_set(states, 0, 0x1000, IID_EXT);
+
+		assert_eq!(
+			state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_EXT),
+			1 << IID_EXT,
+			"eip 必须记录注入的位"
+		);
+		assert_eq!(
+			state.imsic_s.pending_words.load(Ordering::Acquire) & 1,
+			0,
+			"eie 屏蔽时第 0 字的摘要必须为 0"
+		);
+		assert_eq!(imsic_topei_peek(&state.imsic_s).0, 0);
+	}
+
+	/// 摘要按字记录 eip 与 eie 的交集, 清除一个字内的最后一个位后归零.
+	#[test]
+	fn summary_tracks_enabled_bits_per_word() {
+		let mut state = make_state();
+		state.imsic_s.eie[0].store((1 << 6) | (1 << 7), Ordering::Release);
+		imsic_update_eip_ext_any(&mut state.imsic_s);
+
+		let states = &state as *const HartState;
+		imsic_eip_set(states, 0, 0x1000, 6);
+		imsic_eip_set(states, 0, 0x1000, 7);
+		assert_eq!(state.imsic_s.pending_words.load(Ordering::Acquire) & 1, 1);
+
+		imsic_eip_clear(states, 0, 0x1000, 6);
+		assert_eq!(
+			state.imsic_s.pending_words.load(Ordering::Acquire) & 1,
+			1,
+			"同一字仍有另一个使能位时摘要保持置位"
+		);
+		imsic_eip_clear(states, 0, 0x1000, 7);
+		assert_eq!(
+			state.imsic_s.pending_words.load(Ordering::Acquire) & 1,
+			0,
+			"最后一个使能位清除后摘要归零"
+		);
+	}
+
+	/// Python 写入 eip 字后置位的待重算位由引擎按自己的 eie 重算.
+	#[test]
+	fn dirty_words_are_recomputed_with_local_eie() {
+		let state = make_state();
+		state.imsic_s.eie[0].store(1 << 8, Ordering::Release);
+		state.imsic_s.eip[0].store(1 << 8, Ordering::Release);
+		state.imsic_s.eip_dirty_words.store(1, Ordering::Release);
+
+		imsic_consume_dirty(&state.imsic_s);
+		assert_eq!(state.imsic_s.pending_words.load(Ordering::Acquire) & 1, 1);
+		assert_eq!(
+			state.imsic_s.eip_dirty_words.load(Ordering::Acquire),
+			0,
+			"待重算位图必须被消费"
 		);
 	}
 

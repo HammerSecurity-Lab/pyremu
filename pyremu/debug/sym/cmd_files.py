@@ -25,6 +25,7 @@ from pyremu.utils.file_ops import (
     iter_regular_files,
 )
 from pyremu.utils.str_aux import fmt_display_name
+from pyremu.utils.wrapper import raise_as
 
 LOAD_USAGE = "用法: sym load <#n|文件名> [pa:<addr>|va:<addr>]"
 CHDIR_USAGE = "用法: sym chdir <绝对路径>; 省略参数时显示当前候选目录"
@@ -39,10 +40,8 @@ CANDIDATE_HINT = "先执行 sym chdir <目录> 与 sym ls"
 
 def split_quoted(rest: str) -> list[str]:
     """按空白切分参数; 引号包围的字符串作为单个参数, 引号内支持转义."""
-    try:
+    with raise_as(ValueError, UsageError(f"引号不配对: {rest}")):
         return shlex.split(rest)
-    except ValueError:
-        raise UsageError(f"引号不配对: {rest}")
 
 
 def parse_name_arg(rest: str) -> str:
@@ -198,10 +197,8 @@ def _candidate_by_number(
     items: list[model.SymAvailItem],
     selector: str,
 ) -> model.SymAvailItem:
-    try:
+    with raise_as(ValueError, UsageError(f"编号不是整数: {selector}")):
         number = int(selector[1:], 10)
-    except ValueError:
-        raise UsageError(f"编号不是整数: {selector}")
     for item in items:
         if item.number == number:
             return item

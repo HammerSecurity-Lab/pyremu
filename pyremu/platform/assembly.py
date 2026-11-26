@@ -10,11 +10,14 @@ from loguru import logger
 from pyremu import configs_gen
 from pyremu.interrupt.clint import CLINT_SIZE
 from pyremu.interrupt.plic import plic_mem_range
+from pyremu.peripheral.virtio_mmio import VIRTIO_MMIO_SIZE
 from pyremu.platform.specs import (
     DEVICE_SPECS,
     DeviceSpec,
     PeripheralConfig,
+    PlatformParams,
     spec_named,
+    UnsupportedDevice,
 )
 
 if TYPE_CHECKING:
@@ -61,8 +64,10 @@ def _warn_unsupported(
     if not periph.unsupported_devices:
         return
     grouped: dict[tuple[str, str], list[tuple[int, int]]] = {}
-    for path, compatible, base, size in periph.unsupported_devices:
-        grouped.setdefault((path, compatible), []).append((base, size))
+    for item in periph.unsupported_devices:
+        grouped.setdefault((item.path, item.compatible), []).append(
+            (item.base, item.size)
+        )
     definitions = [
         f'    {path}: compatible = "{compatible or "-"}"; '
         f"reg = {_reg_text(regions)};"
@@ -119,12 +124,49 @@ def periph_from_chip(
             chip,
             periph,
             spec_named("plic"),
-            plic_mem_range(2 * max(1, chip.num_harts)),
+            plic_mem_range(2 * max(1, chip.harts_num)),
             reserved,
         )
     periph.unsupported_devices = tuple(
-        (item.path, item.compatible, item.region.base, item.region.size)
+        UnsupportedDevice(
+            item.path,
+            item.compatible,
+            item.region.base,
+            item.region.size,
+        )
         for item in chip.unsupported_devices
     )
     _warn_unsupported(periph)
     return periph
+
+
+def enable_missing_block_device(
+    periph: PeripheralConfig,
+    chip: ChipDt,
+    platform: PlatformParams,
+) -> None:
+    """芯片设备树缺少块设备时补充 MMIO 区间与中断源编号.
+
+    树中已声明该设备时按树, 不改动. 否则取树中第一段可用区间与最小的空闲中断
+    源编号, 并避开主存、引导只读存储器与配置中的中断控制器.
+
+    Raises:
+        ValueError: 配置中没有中断控制器, 或没有可用的区间与中断源编号.
+    """
+    if periph.virtio_blk_base:
+        return
+    if not periph.plic_base and not periph.imsic_m_base:
+        raise ValueError("没有可用于补充块设备中断的中断控制器")
+    reserved = [(platform.ram.base_addr, platform.ram.end)]
+    if platform.rom.base_addr and platform.rom.size:
+        reserved.append((platform.rom.base_addr, platform.rom.end))
+    if periph.clint_base:
+        reserved.append((periph.clint_base, periph.clint_base + CLINT_SIZE))
+    if periph.plic_base:
+        contexts = 2 * max(1, platform.harts_num)
+        reserved.append(
+            (periph.plic_base, periph.plic_base + plic_mem_range(contexts))
+        )
+    region = chip.first_avail_mmio_region(VIRTIO_MMIO_SIZE, reserved=reserved)
+    periph.virtio_blk_base = region.base
+    periph.virtio_blk_irq = chip.first_free_irq_source()

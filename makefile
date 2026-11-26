@@ -1,5 +1,5 @@
-phony =
 # Last modified at 2026/11/13 星期五 18:35:45
+phony =
 
 include mk/mods.mk
 
@@ -239,7 +239,7 @@ phony += emu-linux-payload
 emu-linux-sh: kei-sav $(fw_jump) build-native __pyenv-check __configs-gen
 	@$(MAKE) -C pyremu
 	@$(MAKE) --no-print-directory sym-export
-	PYTHON_GIL=0 python -m pyremu.debugger \
+	PYTHON_GIL=0 uv run python -m pyremu.debugger \
 		--hart-logs=output/ \
 		--ram-base=0x80000000 \
 		--ram=$(ram) \
@@ -271,7 +271,7 @@ test: __pyenv-check test-build
 phony += test
 
 cov-test: __pyenv-check test-build
-	find pyremu tests examples -type d -name __pycache__ -prune -exec rm -rf {} +
+	find pyremu tests ex. -type d -name __pycache__ -prune -exec rm -rf {} +
 	ulimit -v 4194304 && PYTHONUNBUFFERED=1 PYTHON_GIL=0 uv run pytest -v -x \
 		--cov=pyremu --cov-report=term --full-trace
 phony += cov-test

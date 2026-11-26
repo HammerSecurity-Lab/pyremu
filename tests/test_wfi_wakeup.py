@@ -28,7 +28,7 @@ class TestWFIMsipWakeup:
     @pytest.fixture
     def emu_two_harts(self):
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=64 * 1024 * 1024,
         )
@@ -144,7 +144,7 @@ class TestMsipStoreInNativeBatch:
     @pytest.fixture
     def emu_two_harts(self):
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=64 * 1024 * 1024,
         )
@@ -238,7 +238,7 @@ class TestWfiCrossHartWake:
 
     def test_wfi_wake_by_msip_python(self):
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h1 = make_hart(1, bus, clint, make_pmp())
 
         h1._waiting = True
@@ -253,7 +253,7 @@ class TestWfiCrossHartWake:
     def test_wfi_native_batch_wake(self):
         """Rust batch 中 WFI hart 应被 CLINT MSIP 唤醒."""
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=128 * 1024 * 1024,
         )

@@ -57,13 +57,37 @@ def aia_csr_gate():
 # ============================================================
 
 
-def _make_imsic(num_harts: int = 2) -> IMSIC:
-    return IMSIC(num_harts=num_harts, m_base_addr=0x2400_0000)
+def _make_imsic(harts_num: int = 2) -> IMSIC:
+    return IMSIC(harts_num=harts_num, m_base_addr=0x2400_0000)
 
 
 # ============================================================
 #  MMIO 基本: seteipnum / clreipnum
 # ============================================================
+
+
+class TestImsicSummary:
+    """按字摘要只反映 eip 与 eie 同时置位的外部中断."""
+
+    def test_masked_external_bit_keeps_line_low(self):
+        imsic = _make_imsic()
+        imsic.csr_write(0, "S", 0x70, 1)  # eidelivery = 1
+        imsic.csr_write(0, "S", 0xC0, 0)  # eie = 0
+
+        imsic.set_ip_number(0, "S", 10)
+
+        assert imsic.get_pending_mip(0) & (1 << 9) == 0
+        assert imsic._files[0][1]._pending_words == 0
+
+    def test_eie_enable_raises_line_for_pending_eip(self):
+        imsic = _make_imsic()
+        imsic.csr_write(0, "S", 0x70, 1)
+        imsic.set_ip_number(0, "S", 10)
+
+        imsic.csr_write(0, "S", 0xC0, 1 << 10)
+
+        assert imsic.get_pending_mip(0) & (1 << 9)
+        assert imsic._files[0][1]._pending_words & 1
 
 
 class TestImsicMMIO:
@@ -113,7 +137,7 @@ class TestImsicMMIO:
         imsic = _make_imsic()
         imsic.csr_write(0, "S", 0x70, 1)  # S-file eidelivery=1
         imsic.csr_write(0, "S", 0xC0, 1 << 5)  # eie: enable identity 5
-        # S-file hart 0: num_harts * 0x1000 + 0 * 0x1000 = 0x2000
+        # S-file hart 0: harts_num * 0x1000 + 0 * 0x1000 = 0x2000
         imsic.write(
             0x2000, (5).to_bytes(4, "little")
         )  # hart 0 S-file seteipnum
@@ -365,7 +389,7 @@ class TestMtopi:
         OpenSBI 的 sbi_trap_aia_irq() 将 mtopi>>16 与 IRQ_M_SOFT(=3) 比较
         来决定是否调用 sbi_ipi_process(). 此测试锁死该行为.
         """
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         h = emu.harts[0]
         h.pc = 0x40000000
         h.mode = RiscvMode.M  # M-mode (required to read mtopi)
@@ -405,7 +429,7 @@ class TestMtopi:
         mtopei>>16 == 1 to dispatch ``sbi_ipi_process``.
         """
 
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         h = emu.harts[0]
         h.pc = 0x40000000
         h.mode = RiscvMode.M
@@ -491,7 +515,7 @@ class TestStopi:
         来决定调用哪个中断 handler. 此测试锁死该行为.
         """
 
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         h = emu.harts[0]
         h.pc = 0x40000000
         h.mode = RiscvMode.S  # S-mode (stopi is an S-mode CSR)
@@ -522,7 +546,7 @@ class TestStopi:
         这是 AIA 规范 §5.3 的要求: stopi 返回 MAJOR identity, stopei 返回 MINOR.
         """
 
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         h = emu.harts[0]
         h.pc = 0x40000000
         h.mode = RiscvMode.S
@@ -577,7 +601,7 @@ class TestStopi:
         after the kernel writes a new stimecmp, causing stopi to never
         return 0 (infinite loop in riscv_intc_aia_irq).
         """
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         h = emu.harts[0]
         h.pc = 0x40000000
         h.mode = RiscvMode.S
@@ -612,7 +636,7 @@ class TestStopi:
         mip_val.STIP=1 (set by check_pending_interrupts during the
         initial trap) and never returned 0 -> infinite loop.
         """
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         h = emu.harts[0]
         h.pc = 0x40000000
         h.mode = RiscvMode.S
@@ -640,7 +664,7 @@ class TestStopi:
         Only STIP (bit 5, from state.stimecmp) is authoritative for
         S-mode timer interrupts.
         """
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         h = emu.harts[0]
         h.pc = 0x40000000
         h.mode = RiscvMode.S
@@ -671,7 +695,7 @@ class TestImsicCoexistence:
 
     def test_clint_msip_works_with_imsic(self, make_aia_emu):
         """IMSIC 存在时 CLINT MSIP 仍正常工作."""
-        emu = make_aia_emu(num_harts=2)
+        emu = make_aia_emu(harts_num=2)
         emu.clint.send_ipi(1)
         mip_bits = emu.clint.check_interrupt(1)[1]
         assert mip_bits & (1 << 3), "CLINT MSIP should still work"
@@ -770,7 +794,7 @@ class TestImsicFfiWriteThrough:
 
     引擎在单轮加速执行内按该数组中的 eip 驱动 SEIP/MEIP (Rust
     ``sync_ext_irq_mip`` -> ``sync_imsic_one``). 若注入只落在 Python 对象上,
-    引擎读到的仍是 marshal 时刻的快照, 外部中断须等到轮边界
+    引擎读到的仍是 marshall 时刻的快照, 外部中断须等到轮边界
     ``_native_sync_plic_mip`` 才可见 — AIA 实测单字符回显延迟中位 398ms,
     而 legacy PLIC 经 ext_irq 内联置位为毫秒级.
     """
@@ -833,6 +857,12 @@ class TestImsicFfiWriteThrough:
         )
         assert emu.imsic._ffi_states is emu._speedup_hart_states, (
             "IMSIC 必须绑定引擎实际读写的同一份 hart 状态数组"
+        )
+
+        uart_info = emu._native_marshall_uart()
+        assert uart_info.ffi is not None
+        assert uart_info.ffi.tx_stdout_fd == emu._termio.tx_stdout_fd, (
+            "终端输出 eventfd 必须与 TerminalIO 持有的 fd 一致"
         )
 
         # 经 APLIC 注入的外部中断在共享数组上立即可见 (无需等轮边界).

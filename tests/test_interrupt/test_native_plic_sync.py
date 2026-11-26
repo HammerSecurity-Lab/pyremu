@@ -6,7 +6,7 @@
 """加速执行引擎把 PLIC 状态同步到 mip 的回归测试.
 
 锁定修复: 加速执行引擎内部只同步 CLINT 的 MSIP 与 MTIP, 不感知 PLIC。
-`_step_native` 在 marshal 前必须调用 `_native_sync_plic_mip`, 把 PLIC 的
+`_step_native` 在 marshall 前必须调用 `_native_sync_plic_mip`, 把 PLIC 的
 MEIP bit11 与 SEIP bit9 外部中断挂起合并进各 hart 的 mip —— 否则 virtio
 等外设的完成中断永远到不了 hart, 即 S 模式 Linux 收不到 SEIP。
 
@@ -55,7 +55,7 @@ def _plic_program(plic, context: int, source: int) -> None:
 
 def test_native_sync_sets_seip_from_s_context():
     """源在 hart0 的 S-context ctx1 使能且挂起时, 同步后 mip 含 SEIP."""
-    emu = make_test_emu(num_harts=1, ram_size=8 * 1024 * 1024)
+    emu = make_test_emu(harts_num=1, ram_size=8 * 1024 * 1024)
     _plic_program(emu.plic, context=1, source=_SRC)  # ctx1 = hart0 S
     assert emu.plic
     emu.plic.set_irq(_SRC, True)
@@ -68,7 +68,7 @@ def test_native_sync_sets_seip_from_s_context():
 
 def test_native_sync_sets_meip_from_m_context():
     """源在 hart0 的 M-context ctx0 使能时, 同步后 mip 含 MEIP."""
-    emu = make_test_emu(num_harts=1, ram_size=8 * 1024 * 1024)
+    emu = make_test_emu(harts_num=1, ram_size=8 * 1024 * 1024)
     _plic_program(emu.plic, context=0, source=_SRC)  # ctx0 = hart0 M
     assert emu.plic
     emu.plic.set_irq(_SRC, True)
@@ -80,7 +80,7 @@ def test_native_sync_sets_meip_from_m_context():
 
 def test_native_sync_clears_when_not_pending():
     """PLIC 撤除挂起后, 同步应清掉 mip 的 SEIP (不残留)."""
-    emu = make_test_emu(num_harts=1, ram_size=8 * 1024 * 1024)
+    emu = make_test_emu(harts_num=1, ram_size=8 * 1024 * 1024)
     _plic_program(emu.plic, context=1, source=_SRC)
     assert emu.plic
     emu.plic.set_irq(_SRC, True)
@@ -94,7 +94,7 @@ def test_native_sync_clears_when_not_pending():
 
 def test_native_sync_per_hart_isolated():
     """多 hart: 源仅在 hart1 S-context 使能时, 只有 hart1 得 SEIP."""
-    emu = make_test_emu(num_harts=2, ram_size=8 * 1024 * 1024)
+    emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
     # hart1 的 S-context = 2*1+1 = 3
     _plic_program(emu.plic, context=3, source=_SRC)
     assert emu.plic
@@ -107,7 +107,7 @@ def test_native_sync_per_hart_isolated():
 
 def test_native_sync_preserves_software_mip_bits():
     """同步只替换 MEIP/SEIP, 不动软件/CLINT 位 (如 MSIP bit3)."""
-    emu = make_test_emu(num_harts=1, ram_size=8 * 1024 * 1024)
+    emu = make_test_emu(harts_num=1, ram_size=8 * 1024 * 1024)
     emu.harts[0].mip_val = 1 << 3  # 预置 MSIP
     emu._native_sync_plic_mip()  # PLIC 无挂起
     assert emu.harts[0].mip_val & (1 << 3) == (1 << 3)  # MSIP 保留

@@ -14,15 +14,13 @@ import pytest
 def no_native():
     """关闭加速执行, 使指令执行走纯 Python 路径.
 
-    后端选择在 ``pyremu.generic_ops`` 内完成,
+    后端选择在 ``pyremu.nexus`` 内完成,
     依据是 ``pyremu._native._lib`` 是否为空;
     把该句柄置空即退回纯 Python 实现, 无须卸载动态库.
     """
     with (
         mock.patch("pyremu._native.native_available", return_value=False),
-        mock.patch(
-            "pyremu._native.loaded_lib", return_value=None
-        ) as avail_lib,
+        mock.patch("pyremu._native.loaded_lib", return_value=None) as avail_lib,
     ):
         yield avail_lib
 

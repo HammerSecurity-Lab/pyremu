@@ -27,6 +27,7 @@ from pyremu.platform.specs import (
     DeviceSpec,
     InterruptMode,
     PeripheralConfig,
+    PlatformParams,
 )
 
 __all__ = [
@@ -36,4 +37,5 @@ __all__ = [
     "periph_from_chip",
     "PeripheralConfig",
     "PlatformConfig",
+    "PlatformParams",
 ]

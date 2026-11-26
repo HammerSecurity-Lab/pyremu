@@ -38,10 +38,10 @@ fn plic_find_highest(plic: &FfiPlicCtx, context: usize) -> u32 {
 	}
 	// ctypes 数组由 Python 分配, 在本次 FFI 调用期间有效.
 	let threshold = unsafe { *plic.threshold.add(context) } as u32;
-	let num_words = ((plic.num_sources as usize) + 31) / 32;
+	let num_words = ((plic.irqs_num as usize) + 31) / 32;
 	let mut best = 0u32;
 	let mut best_prio = 0u32;
-	for src in 1..=plic.num_sources as usize {
+	for src in 1..=plic.irqs_num as usize {
 		let word = src / 32;
 		// 每个 context 的使能位图只有 num_words 个字, 字号超出该范围的中断源没有使能位.
 		// 中断源数恰为 32 的倍数时, 编号最大的中断源即落在这一范围内.
@@ -72,11 +72,13 @@ pub(crate) fn plic_pending_mip(plic: &FfiPlicCtx, hart_id: u32) -> u64 {
 	let m_ctx = 2 * hart_id;
 	let s_ctx = m_ctx + 1;
 	let mut mip: u64 = 0;
-	if (m_ctx as usize) < plic.num_contexts as usize && plic_find_highest(plic, m_ctx as usize) > 0
+	if (m_ctx as usize) < plic.num_contexts as usize
+		&& plic_find_highest(plic, m_ctx as usize) > 0
 	{
 		mip |= 1 << 11; // MEIP
 	}
-	if (s_ctx as usize) < plic.num_contexts as usize && plic_find_highest(plic, s_ctx as usize) > 0
+	if (s_ctx as usize) < plic.num_contexts as usize
+		&& plic_find_highest(plic, s_ctx as usize) > 0
 	{
 		mip |= 1 << 9; // SEIP
 	}
@@ -99,7 +101,10 @@ fn plic_recompute_mip(state: &mut HartState, plic: &FfiPlicCtx) {
 
 /// 供 step_interrupts 在 ext_irq 置位后核对 MEIP 与 SEIP 的同步.
 /// 返回 true 表示已执行同步; ``plic`` 为空指针或已接入 IMSIC 时不执行.
-pub(crate) fn plic_sync_mip_if_legacy(state: &mut HartState, plic: *mut FfiPlicCtx) -> bool {
+pub(crate) fn plic_sync_mip_if_legacy(
+	state: &mut HartState,
+	plic: *mut FfiPlicCtx,
+) -> bool {
 	if plic.is_null() {
 		return false;
 	}
@@ -121,7 +126,7 @@ fn plic_read_pending_word(word_idx: u64, plic: &FfiPlicCtx) -> Option<u64> {
 	let base = (word_idx << 5) as usize;
 	for i in 0..32u64 {
 		let src = base + i as usize;
-		if src < 1 || (src as u64) > plic.num_sources as u64 {
+		if src < 1 || (src as u64) > plic.irqs_num as u64 {
 			continue;
 		}
 		if unsafe { *plic.pending.add(src) } != 0 {
@@ -132,11 +137,15 @@ fn plic_read_pending_word(word_idx: u64, plic: &FfiPlicCtx) -> Option<u64> {
 }
 
 #[inline]
-fn plic_read_enable_word(context: u64, word_idx: u64, plic: &FfiPlicCtx) -> Option<u64> {
+fn plic_read_enable_word(
+	context: u64,
+	word_idx: u64,
+	plic: &FfiPlicCtx,
+) -> Option<u64> {
 	if context >= plic.num_contexts as u64 {
 		return Some(0);
 	}
-	let num_words = ((plic.num_sources as usize) + 31) / 32;
+	let num_words = ((plic.irqs_num as usize) + 31) / 32;
 	if (word_idx as usize) >= num_words {
 		return Some(0);
 	}
@@ -153,13 +162,13 @@ fn plic_write_enable_word(context: u64, word_idx: u64, val: u64, plic: &FfiPlicC
 	if context >= plic.num_contexts as u64 {
 		return;
 	}
-	let num_words = ((plic.num_sources as usize) + 31) / 32;
+	let num_words = ((plic.irqs_num as usize) + 31) / 32;
 	if (word_idx as usize) >= num_words {
 		return;
 	}
 	let src_base = (word_idx as usize) * 32;
-	// 有效位覆盖中断源 0 至 num_sources, 共 num_sources + 1 个.
-	let valid_bits = plic.num_sources as usize + 1 - src_base;
+	// 有效位覆盖中断源 0 至 irqs_num, 共 irqs_num + 1 个.
+	let valid_bits = plic.irqs_num as usize + 1 - src_base;
 	let mut mask: u32 = if valid_bits >= 32 {
 		0xFFFF_FFFF
 	} else {
@@ -190,7 +199,7 @@ fn plic_do_claim(context: usize, plic: &FfiPlicCtx) -> u32 {
 /// 执行 complete: ``claimed[ctx]`` 等于 src 时清除 claimed, 设备电平仍高时重新置位 pending.
 #[inline]
 fn plic_do_complete(context: usize, src: u32, plic: &FfiPlicCtx) {
-	if src <= 0 || src > plic.num_sources {
+	if src <= 0 || src > plic.irqs_num {
 		return;
 	}
 	if unsafe { *plic.claimed.add(context) } == src {
@@ -229,7 +238,9 @@ pub(crate) fn try_handle_plic_concurrent(
 	if !is_write {
 		let val = plic_mmio_read(offset, plic);
 		// claim 清除 pending 后立即重算 mip 并尽早正确地清除 MEIP.
-		if offset % PLIC_CONTEXT_STRIDE == PLIC_CTX_CLAIM_OFF && offset >= PLIC_CONTEXT_BASE {
+		if offset % PLIC_CONTEXT_STRIDE == PLIC_CTX_CLAIM_OFF
+			&& offset >= PLIC_CONTEXT_BASE
+		{
 			plic_recompute_mip(state, plic);
 		}
 		Some(val)
@@ -243,11 +254,11 @@ pub(crate) fn try_handle_plic_concurrent(
 }
 
 fn plic_mmio_read(offset: u64, plic: &FfiPlicCtx) -> u64 {
-	let num_sources = plic.num_sources as u64;
+	let irqs_num = plic.irqs_num as u64;
 	// 中断源优先级区: 0x000000 - 0x000FFC
 	if offset < PLIC_PENDING_BASE {
 		let src = offset / 4;
-		if src >= 1 && src <= num_sources {
+		if src >= 1 && src <= irqs_num {
 			return (unsafe { *plic.priority.add(src as usize) } & 0x7) as u64;
 		}
 		return 0;
@@ -272,18 +283,20 @@ fn plic_mmio_read(offset: u64, plic: &FfiPlicCtx) -> u64 {
 		return 0;
 	}
 	match ctx_off {
-		PLIC_CTX_THRESHOLD_OFF => (unsafe { *plic.threshold.add(context as usize) } & 0x7) as u64,
+		PLIC_CTX_THRESHOLD_OFF => {
+			(unsafe { *plic.threshold.add(context as usize) } & 0x7) as u64
+		}
 		PLIC_CTX_CLAIM_OFF => plic_do_claim(context as usize, plic) as u64,
 		_ => 0,
 	}
 }
 
 fn plic_mmio_write(offset: u64, val: u64, plic: &FfiPlicCtx) {
-	let num_sources = plic.num_sources as u64;
+	let irqs_num = plic.irqs_num as u64;
 	// 中断源优先级区
 	if offset < PLIC_PENDING_BASE {
 		let src = offset / 4;
-		if src >= 1 && src <= num_sources {
+		if src >= 1 && src <= irqs_num {
 			unsafe { *plic.priority.add(src as usize) = (val & 0x7) as u8 };
 		}
 		return;
@@ -322,7 +335,7 @@ mod tests {
 
 	/// 构造最小的 PLIC FFI 上下文, 内存由测试持有.
 	fn make_plic(
-		num_sources: usize,
+		irqs_num: usize,
 		num_contexts: usize,
 	) -> (
 		Box<[u8]>,
@@ -333,16 +346,16 @@ mod tests {
 		Box<[u32]>,
 		FfiPlicCtx,
 	) {
-		let num_words = (num_sources + 31) / 32;
-		let mut priority = vec![0u8; num_sources + 1].into_boxed_slice();
-		let mut pending = vec![0u8; num_sources + 1].into_boxed_slice();
-		let mut level = vec![0u8; num_sources + 1].into_boxed_slice();
+		let num_words = (irqs_num + 31) / 32;
+		let mut priority = vec![0u8; irqs_num + 1].into_boxed_slice();
+		let mut pending = vec![0u8; irqs_num + 1].into_boxed_slice();
+		let mut level = vec![0u8; irqs_num + 1].into_boxed_slice();
 		let mut enable = vec![0u32; num_contexts * num_words].into_boxed_slice();
 		let mut threshold = vec![0u8; num_contexts].into_boxed_slice();
 		let mut claimed = vec![0u32; num_contexts].into_boxed_slice();
 		let plic = FfiPlicCtx {
 			base: 0x0C00_0000,
-			num_sources: num_sources as u32,
+			irqs_num: irqs_num as u32,
 			num_contexts: num_contexts as u32,
 			priority: priority.as_mut_ptr(),
 			pending: pending.as_mut_ptr(),
@@ -375,7 +388,8 @@ mod tests {
 	/// claim 清除 pending 并记录 claimed; complete 在电平仍高时重新置位 pending.
 	#[test]
 	fn claim_complete_re_pend_when_level_high() {
-		let (_p, mut pending, mut level, mut enable, _t, _c, mut plic) = make_plic(32, 2);
+		let (_p, mut pending, mut level, mut enable, _t, _c, mut plic) =
+			make_plic(32, 2);
 		level[10] = 1;
 		pending[10] = 1;
 		enable[0] = 1u32 << 10; // 启用 context 0 的中断源 10, 即第 0 个字的 bit 10
@@ -410,7 +424,8 @@ mod tests {
 	/// complete 时设备电平已经降低, level 为 0, 不重新设置 pending 位.
 	#[test]
 	fn complete_with_level_low_does_not_repend() {
-		let (_p, mut pending, mut level, mut enable, _t, _c, mut plic) = make_plic(32, 2);
+		let (_p, mut pending, mut level, mut enable, _t, _c, mut plic) =
+			make_plic(32, 2);
 		level[10] = 0;
 		pending[10] = 1;
 		enable[0] = 1u32 << 10;
@@ -439,7 +454,8 @@ mod tests {
 	/// 使能与阈值过滤: 优先级不高于阈值的中断源不可见; 同优先级取编号最小者.
 	#[test]
 	fn find_highest_respects_threshold_and_priority() {
-		let (_p, mut pending, _l, mut enable, mut threshold, _c, mut plic) = make_plic(32, 2);
+		let (_p, mut pending, _l, mut enable, mut threshold, _c, mut plic) =
+			make_plic(32, 2);
 		pending[5] = 1;
 		pending[7] = 1;
 		enable[0] = (1u32 << 5) | (1u32 << 7); // 中断源 5 与 7
@@ -463,7 +479,8 @@ mod tests {
 	/// 否则 context 1 的使能位会被当作 context 0 对该中断源的使能.
 	#[test]
 	fn find_highest_skips_source_beyond_enable_words() {
-		let (_p, mut pending, _l, mut enable, mut threshold, _c, mut plic) = make_plic(32, 2);
+		let (_p, mut pending, _l, mut enable, mut threshold, _c, mut plic) =
+			make_plic(32, 2);
 		pending[32] = 1;
 		// context 1 的第 0 个字; 与中断源 32 在 context 0 中算出的字下标相同
 		enable[1] = 1;
@@ -472,7 +489,7 @@ mod tests {
 		assert_eq!(plic_find_highest(&plic, 0), 0);
 	}
 
-	/// 中断源数不是 32 的倍数时, 编号等于 num_sources 的中断源仍有一个使能位.
+	/// 中断源数不是 32 的倍数时, 编号等于 irqs_num 的中断源仍有一个使能位.
 	#[test]
 	fn write_enable_word_keeps_last_source_bit() {
 		let (_p, _pending, _l, enable, _t, _c, plic) = make_plic(30, 1);
@@ -494,7 +511,7 @@ mod tests {
 		state.imsic_s.present = 0;
 		state.mip.store(1 << 11, Ordering::Release);
 
-		// claim
+		// 认领
 		let _ = try_handle_plic_concurrent(
 			plic.base + PLIC_CONTEXT_BASE + PLIC_CTX_CLAIM_OFF,
 			false,

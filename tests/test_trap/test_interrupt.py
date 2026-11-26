@@ -47,7 +47,7 @@ class TestTimerInterrupt:
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
         """单 hart CLINT."""
-        self.clint = CLINT(num_harts=1)
+        self.clint = CLINT(harts_num=1)
         return self.clint
 
     @pytest.fixture
@@ -216,7 +216,7 @@ class TestStimecmpSTI:
 
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
-        self.clint = CLINT(num_harts=1)
+        self.clint = CLINT(harts_num=1)
         return self.clint
 
     @pytest.fixture
@@ -355,7 +355,7 @@ class TestStimecmpClintSync:
 
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
-        self.clint = CLINT(num_harts=1)
+        self.clint = CLINT(harts_num=1)
         return self.clint
 
     @pytest.fixture
@@ -440,7 +440,7 @@ class TestSoftwareStipTimerFallback:
 
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
-        self.clint = CLINT(num_harts=1)
+        self.clint = CLINT(harts_num=1)
         return self.clint
 
     @pytest.fixture
@@ -626,7 +626,7 @@ class TestMipWriteMask:
 class TestNestedInterruptCheck:
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
-        self.clint = CLINT(num_harts=1)
+        self.clint = CLINT(harts_num=1)
         return self.clint
 
     @pytest.fixture
@@ -715,7 +715,7 @@ class TestSstcNotDeclared:
 
     @pytest.fixture(autouse=True)
     def clint(self) -> CLINT:
-        self.clint = CLINT(num_harts=1)
+        self.clint = CLINT(harts_num=1)
         return self.clint
 
     @pytest.fixture
@@ -763,7 +763,7 @@ class TestMipMieIsolation:
 
     def test_mie_independent(self):
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 
@@ -773,7 +773,7 @@ class TestMipMieIsolation:
 
     def test_mip_independent(self):
         bus = Bus(ram_base=0x80000000, ram_size=128 * 1024 * 1024)
-        clint = CLINT(num_harts=2)
+        clint = CLINT(harts_num=2)
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 
@@ -782,9 +782,9 @@ class TestMipMieIsolation:
         assert (h1.mip_val & (1 << 3)) == 0, f"H1 mip={h1.mip_val:#x} 被污染"
 
     def test_mip_mie_native_roundtrip(self):
-        """经 Rust batch marshal/unmarshal 后 mip/mie 不串扰."""
+        """经 Rust batch marshall/unmarshall 后 mip/mie 不串扰."""
         cfg = PlatformConfig(
-            num_harts=2,
+            harts_num=2,
             ram_base=0x80000000,
             ram_size=128 * 1024 * 1024,
         )

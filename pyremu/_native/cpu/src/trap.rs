@@ -142,13 +142,10 @@ pub fn deliver_trap_smode(state: &mut HartState, code: u64, tval: u64) -> u64 {
 	let tvec_base = stvec & !0x3;
 	let exc_code = code & 0x7fff_ffff_ffff_ffffu64;
 	let is_interrupt = (code >> 63) != 0;
-
-	if tvec_mode == 0 || !is_interrupt {
-		// direct 模式或异常: 跳转到基址。
-		state.pc = tvec_base;
-	} else {
+	state.pc = tvec_base; // direct 模式或异常: 跳转到基址。
+	if tvec_mode != 0 && is_interrupt {
 		// vectored 模式且为中断: 跳转到基址加 4 乘原因码。
-		state.pc = tvec_base + 4 * exc_code;
+		state.pc += 4 * exc_code;
 	}
 
 	// 软件中断的挂起位与 IMSIC 的 eip 由软件清除: CLINT 的 msip 写 0, 或经
@@ -205,12 +202,10 @@ pub fn deliver_trap_mmode(state: &mut HartState, code: u64, tval: u64) -> u64 {
 	let exc_code = code & 0x7fff_ffff_ffff_ffffu64;
 	let is_interrupt = (code >> 63) != 0;
 
-	if tvec_mode == 0 || !is_interrupt {
-		// direct 模式或异常: 跳转到基址。
-		state.pc = tvec_base;
-	} else {
+	state.pc = tvec_base; // direct 模式或异常: 跳转到基址。
+	if tvec_mode != 0 && is_interrupt {
 		// vectored 模式且为中断: 跳转到基址加 4 乘原因码。
-		state.pc = tvec_base + 4 * exc_code;
+		state.pc += 4 * exc_code;
 	}
 
 	0 // 推进量为 0, PC 已被改写。
@@ -260,7 +255,7 @@ pub(crate) fn priv_ecall_concurrent(
 		// SBI_TIME 的 set_timer: 写入 M 模式的 mtimecmp, 使 MTIP 在请求时触发。
 		let stime_val = read_gpr(state, 10);
 		let hid = state.mhartid as usize;
-		if hid < (clint.num_harts as usize) {
+		if hid < (clint.harts_num as usize) {
 			(unsafe { &*clint.mtimecmp.add(hid) })
 				.store(stime_val, Ordering::Release);
 			// 与 CLINT 的 MMIO 写路径 write_mtimecmp_for_target 一致, 设定一次性的
@@ -389,9 +384,10 @@ mod tests {
 		ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp as *const AtomicU64,
 			msip: msip as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),
@@ -412,6 +408,7 @@ mod tests {
 			rxctrl: 0,
 			rx_fifo_len: 0,
 			tx_notify_fd: -1,
+			tx_stdout_fd: -1,
 			no_stdout: 1,
 			rx_notify: std::ptr::null_mut(),
 		}
@@ -671,9 +668,10 @@ mod tests {
 		let clint = ConcurrentClintCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
+			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			msip: &msip as *const AtomicU8,
-			num_harts: 1,
+			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
 			hart_threads: Cell::new(std::ptr::null()),
 			hart_states: Cell::new(std::ptr::null()),

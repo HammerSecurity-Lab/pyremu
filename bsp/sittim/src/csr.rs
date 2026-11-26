@@ -25,6 +25,12 @@ pub const SSTATUS_SIE: u64 = 0x02;
 pub const SSTATUS_SPIE: u64 = 0x20;
 pub const SSTATUS_SPP: u64 = 0x100;
 pub const SSTATUS_SUM: u64 = 0x40000;
+// sstatus 的浮点状态字段, 两个比特依次表示 Off, Initial, Clean 与 Dirty。
+pub const SSTATUS_FS: u64 = 0x6000;
+pub const SSTATUS_FS_OFF: u64 = 0x0000;
+pub const SSTATUS_FS_INITIAL: u64 = 0x2000;
+pub const SSTATUS_FS_CLEAN: u64 = 0x4000;
+pub const SSTATUS_FS_DIRTY: u64 = 0x6000;
 
 // S 模式不区分使能与中断暂停，统一命名
 pub const SSI: u64 = 0x2;

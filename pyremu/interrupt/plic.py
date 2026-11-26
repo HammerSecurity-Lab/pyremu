@@ -29,7 +29,7 @@ RISC-V Platform-Level Interrupt Controller (PLIC).
 将 PLIC 返回的 MEIP/SEIP 位合并到 mip 寄存器.
 
 用法:
-    plic = PLIC(base_addr=0x0C00_0000, num_sources=128, num_contexts=4)
+    plic = PLIC(base_addr=0x0C00_0000, irqs_num=128, num_contexts=4)
     plic.set_irq(source_id=10, pending=True)   # 硬件置起中断
     plic.get_pending_mip(hart_id=0)            # -> MEIP 或 SEIP bit
 """
@@ -74,20 +74,20 @@ class PLIC(Device):
     def __init__(
         self,
         base_addr: int = PLIC_DEFAULT_BASE,
-        num_sources: int = 128,
+        irqs_num: int = 128,
         num_contexts: int = 1,
     ) -> None:
         self.base_addr = base_addr
-        self.num_sources = num_sources  # source 1..N
+        self.irqs_num = irqs_num  # source 1..N
         self.num_contexts = num_contexts
-        self.num_enable_words = (num_sources + 31) // 32
+        self.num_enable_words = (irqs_num + 31) // 32
 
         # 下列四个 ctypes 数组由本对象持有, 加速执行引擎直接读写同一份存储.
         # priority[i] 为 source i 的优先级; enable[c * num_enable_words + w] 为
         # context c 第 w 个使能字; threshold[c] 为 context c 的优先级阈值;
         # claimed[c] 为 context c 当前正在服务的中断源, 0 表示无.
         enable_words = num_contexts * self.num_enable_words
-        self.priority = (ctypes.c_uint8 * (num_sources + 1))()
+        self.priority = (ctypes.c_uint8 * (irqs_num + 1))()
         self.enable = (ctypes.c_uint32 * enable_words)()
         self.threshold = (ctypes.c_uint8 * num_contexts)()
         self.claimed = (ctypes.c_uint32 * num_contexts)()
@@ -95,8 +95,8 @@ class PLIC(Device):
         # pending 与 level 同样由本对象持有, 引擎在批次内直接改写这两份数组.
         # PLIC gateway 语义: claim 清除 pending, complete 时若电平仍为高则重新
         # 置位 pending, 否则电平中断在 claim 后无设备寄存器访问而丢失.
-        self.pending = (ctypes.c_uint8 * (num_sources + 1))()
-        self.level = (ctypes.c_uint8 * (num_sources + 1))()
+        self.pending = (ctypes.c_uint8 * (irqs_num + 1))()
+        self.level = (ctypes.c_uint8 * (irqs_num + 1))()
 
         self.size = plic_mem_range(num_contexts)
 
@@ -125,7 +125,7 @@ class PLIC(Device):
         两个数组与引擎共享, 批次内 Rust 内联仲裁实时看到电平变化.
         """
         with self._lock:
-            if 0 < source <= self.num_sources:
+            if 0 < source <= self.irqs_num:
                 val = int(pending)
                 self.level[source] = val
                 self.pending[source] = val
@@ -170,7 +170,7 @@ class PLIC(Device):
         best_source = 0
         best_prio = 0
         # 使能位只覆盖 enable 数组的字数, 字号超出数组的 source 不参与仲裁
-        limit = min(self.num_sources, self.num_enable_words * 32 - 1)
+        limit = min(self.irqs_num, self.num_enable_words * 32 - 1)
         # 挂起的中断源通常只有少数几个: 先把 pending 整份读成字节串, 再按置起
         # 的字节升序遍历, 访问次数与挂起的中断源数成正比, 与中断源总数无关.
         # 升序保证同优先级取编号最小的中断源.
@@ -207,7 +207,7 @@ class PLIC(Device):
         # Source priorities (0x000000 - 0x000FFC)
         if offset < PLIC_PENDING_BASE:
             src = offset // PLIC_PRIORITY_STRIDE
-            if 1 <= src <= self.num_sources:
+            if 1 <= src <= self.irqs_num:
                 return self.priority[src] & 0x7
             return 0
 
@@ -241,7 +241,7 @@ class PLIC(Device):
         # Source priorities
         if offset < PLIC_PENDING_BASE:
             src = offset // PLIC_PRIORITY_STRIDE
-            if 1 <= src <= self.num_sources:
+            if 1 <= src <= self.irqs_num:
                 self.priority[src] = val & 0x7
             return
 
@@ -291,7 +291,7 @@ class PLIC(Device):
         若设备电平仍为高 (claim 后设备未拉低 set_irq),
         complete 时重新置位 pending, 使中断再次投递
         """
-        if 0 < src <= self.num_sources and self.claimed[context] == src:
+        if 0 < src <= self.irqs_num and self.claimed[context] == src:
             self.claimed[context] = 0
             if self.level[src]:
                 self.pending[src] = 1
@@ -303,7 +303,7 @@ class PLIC(Device):
         word_idx <<= 5
         for i in range(32):
             src = word_idx + i
-            if src <= self.num_sources and self.pending[src]:
+            if src <= self.irqs_num and self.pending[src]:
                 result |= 1 << i
         return result
 
@@ -320,7 +320,7 @@ class PLIC(Device):
         # source 0 为保留项, 始终不使能
         if src_base == 0:
             bits &= ~1
-        bit_count = self.num_sources + 1 - src_base
+        bit_count = self.irqs_num + 1 - src_base
         if bit_count < 32:
             bits &= (1 << bit_count) - 1
         self.enable[context * self.num_enable_words + word_idx] = bits

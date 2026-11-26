@@ -3,8 +3,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 """
 循环依赖检查。
-预期上理应只有下列包导入generic_ops定义
-且不得提供导出定义到generic_ops。
+预期上理应只有下列包导入nexus定义
+且不得提供导出定义到nexus。
     emu
     debug
     memory
@@ -17,7 +17,9 @@ import ast
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_GENERIC_OPS_DIR = _PROJECT_ROOT / "pyremu" / "generic_ops"
+_nexus_dir = _PROJECT_ROOT / "pyremu" / "nexus"
+_CRYPTO_DIR = _PROJECT_ROOT / "pyremu" / "crypto"
+_SOCK_DIR = _PROJECT_ROOT / "pyremu" / "sock"
 _LOWER_LAYER_DIRS = (
     _PROJECT_ROOT / "pyremu" / "_native",
     _PROJECT_ROOT / "pyremu" / "core",
@@ -28,7 +30,7 @@ _ALLOWED_PREFIXES = (
     "pyremu._native",
     "pyremu.core.priv_defs",
     "pyremu.decoder",
-    "pyremu.generic_ops",
+    "pyremu.nexus",
     "pyremu.utils",
 )
 
@@ -64,21 +66,45 @@ def _violations(path: Path, is_allowed) -> list[str]:
     ]
 
 
-def test_generic_ops_imports_only_backends_and_helpers():
-    """generic_ops 只导入实现后端与公共工具."""
+def test_nexus_imports_only_backends_and_helpers():
+    """nexus 只导入实现后端与公共工具."""
     bad: list[str] = []
-    for path in sorted(_GENERIC_OPS_DIR.rglob("*.py")):
+    for path in sorted(_nexus_dir.rglob("*.py")):
         bad += _violations(path, lambda m: m.startswith(_ALLOWED_PREFIXES))
     assert not bad, "\n".join(bad)
 
 
-def test_lower_layers_do_not_import_generic_ops():
+def test_crypto_imports_no_project_modules():
+    """crypto 不依赖项目内其它子系统."""
+    bad: list[str] = []
+    for path in sorted(_CRYPTO_DIR.rglob("*.py")):
+        bad += _violations(
+            path,
+            lambda m: m.startswith(("pyremu.crypto", "pyremu.utils")),
+        )
+    assert not bad, "\n".join(bad)
+
+
+def test_sock_imports_only_crypto_and_helpers():
+    """sock 不依赖调试命令层、执行引擎与协议实现."""
+    bad: list[str] = []
+    for path in sorted(_SOCK_DIR.rglob("*.py")):
+        bad += _violations(
+            path,
+            lambda m: m.startswith(
+                ("pyremu.crypto", "pyremu.sock", "pyremu.utils"),
+            ),
+        )
+    assert not bad, "\n".join(bad)
+
+
+def test_lower_layers_do_not_import_nexus():
     """不应出现循环依赖."""
     bad: list[str] = []
     for root in _LOWER_LAYER_DIRS:
         for path in sorted(root.rglob("*.py")):
             bad += _violations(
                 path,
-                lambda m: not m.startswith("pyremu.generic_ops"),
+                lambda m: not m.startswith("pyremu.nexus"),
             )
-    assert not bad, "generic_ops导入了自身的导出:\n" + "\n".join(bad)
+    assert not bad, "nexus导入了自身的导出:\n" + "\n".join(bad)

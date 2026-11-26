@@ -13,7 +13,6 @@ RISC-V 寄存器定义 — 合并 abs_reg + gpr_fpr + csr.
 - CSR 地址库 (csr_bank) 及查询/注册函数 (check_csr, register_csr)
 """
 
-from copy import deepcopy
 from enum import Enum
 from functools import partial
 
@@ -144,6 +143,40 @@ class CsrAccess(Enum):
 
 
 _csr_access_mask = 0b1111_10  # 清除 LSB (rw -> ro)
+
+
+class CSRValue:
+    """单个 hart 的 CSR 值.
+
+    名称、权限与位宽等静态元数据由 csr_bank 中的 CSR 对象共享, 本类只保留
+    每个 hart 独立的值.
+    """
+
+    __slots__ = ("meta", "val")
+
+    def __init__(self, meta: "CSR") -> None:
+        self.meta = meta
+        self.val = 0
+
+    @property
+    def name(self) -> str:
+        return self.meta.name
+
+    @property
+    def alias(self) -> str:
+        return self.meta.alias
+
+    @property
+    def access(self) -> CsrAccess:
+        return self.meta.access
+
+    @property
+    def xlen(self) -> int:
+        return self.meta.xlen
+
+    @property
+    def implemented(self) -> bool:
+        return self.meta.implemented
 
 
 class CSR(Reg):
@@ -405,8 +438,8 @@ if not PYREMU_H_EXT:
 
 
 def register_gpr():
-    """返回 32 个 GPR 的独立副本."""
-    return deepcopy(_gpr)
+    """返回 32 个 GPR 的静态名称表; 调用方只读."""
+    return _gpr
 
 
 def gpr_name(idx: int) -> str:
@@ -433,8 +466,8 @@ def gpr_idx_from_name(name: str) -> int | None:
 
 
 def register_fpr():
-    """返回 32 个 FPR 的独立副本."""
-    return deepcopy(_fpr)
+    """返回 32 个 FPR 的静态名称表; 调用方只读."""
+    return _fpr
 
 
 # 批量生成编号连续的 CSR
@@ -624,10 +657,9 @@ def check_csr_access(
         raise CsrAccessError(csr_id, "readonly")
 
 
-def register_csr():
-    """返回所有 CSR 的独立副本, 以 name 为键映射到 CSR 对象."""
-    ret = {v.name: v for _, v in csr_bank.items()}
-    return deepcopy(ret)
+def register_csr() -> dict[str, CSRValue]:
+    """返回每 hart 的 CSR 值表, 静态元数据由 csr_bank 共享."""
+    return {csr.name: CSRValue(csr) for csr in csr_bank.values()}
 
 
 # 向 regname 注入名称映射 — 断开 decoder 与 disasm 的循环导入

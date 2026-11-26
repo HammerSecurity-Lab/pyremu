@@ -86,6 +86,9 @@ fn handle_amo_arithmetic(
 		return 0;
 	}
 	let ptr = unsafe { ctx.ram.add(off.unwrap() as usize) };
+	// 在原子读-改-写之前清除全部 hart 的预留地址数组条目, 与 exec_amo_rmw
+	// 一致.
+	lr_clear_all(ctx);
 	let loaded: u64 = match width {
 		4 => {
 			let a = unsafe { &*(ptr as *const AtomicU32) };
@@ -97,7 +100,6 @@ fn handle_amo_arithmetic(
 		}
 		_ => unreachable!(),
 	};
-	lr_clear_all(ctx);
 	write_gpr(state, rd, if width == 4 { sext32(loaded) } else { loaded });
 	4
 }
@@ -181,13 +183,27 @@ pub fn handle_amo(
 		}
 		0b00011 => {
 			// SC.W 与 SC.D
-			let has_reservation = lr_check(ctx, state.mhartid as u8, tr.pa)
-				|| (state.reservation_valid != 0 && state.reservation_addr == tr.pa);
+			//
+			// 共享预留地址数组是本 hart 的预留是否仍然有效的唯一依据:
+			// 其他 hart 的写入已经清除该条目时, 本 hart 的 reservation_valid
+			// 仍为 1, 不能据此认定预留有效.
+			let has_reservation = state.reservation_valid != 0
+				&& state.reservation_addr == tr.pa
+				&& (ctx.lr_reserved.is_null()
+					|| lr_check(ctx, state.mhartid as u8, tr.pa));
 			if !has_reservation {
 				write_gpr(state, rd, 1);
 			} else {
-				ram_write(ctx, tr.pa, rs2_val, width);
-				write_gpr(state, rd, 0);
+				// 以 LR 读出的值作为期望值执行比较交换, 使另一个 hart
+				// 在 LR 与 SC 之间的写入可见.
+				let is_ok = ram_store_conditional(
+					ctx,
+					tr.pa,
+					state.reservation_value,
+					rs2_val,
+					width,
+				);
+				write_gpr(state, rd, if is_ok { 0 } else { 1 });
 			}
 			// 成功与失败都清除预留, 与解释器一致.
 			state.reservation_valid = 0;

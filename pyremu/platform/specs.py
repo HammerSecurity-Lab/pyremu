@@ -13,6 +13,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from pyremu import configs_gen
+from pyremu.basic_types import AddrRange
 from pyremu.check_configs import DevRange
 from pyremu.interrupt.clint import CLINT_SIZE
 from pyremu.interrupt.plic import plic_mem_range
@@ -37,6 +38,28 @@ class InterruptMode(Enum):
     LEGACY = "legacy"  # CLINT 维持软件中断与时钟中断，PLIC 维持所有外部中断
     # CLINT 只提供 MTIP, IMSIC 提供 MSIP+MEIP+SEIP, APLIC 把有线中断转为 MSI
     AIA = "aia"
+
+
+@dataclass(frozen=True)
+class PlatformParams:
+    """装配平台所需的取值, 按命令行、芯片设备树、configs_gen 的顺序取得."""
+
+    harts_num: int
+    ram: AddrRange
+    rom: AddrRange
+    timebase_freq: int
+    pmp_entries: int
+    isa: str  # 平台声明的扩展集合; 芯片设备树声明了扩展时取树中的声明.
+
+
+@dataclass(frozen=True)
+class UnsupportedDevice:
+    """芯片设备树声明、但模拟器未提供模型的设备区间."""
+
+    path: str
+    compatible: str
+    base: int
+    size: int
 
 
 @dataclass
@@ -70,28 +93,28 @@ class PeripheralConfig:
     boot_addr_size: int = configs_gen.BOOT_REGS_SIZE
     # 芯片设备树中声明、但本模拟器未提供模型的设备
     # (节点路径, compatible, 基址, 字节数). 由芯片设备树定义.
-    unsupported_devices: tuple[tuple[str, str, int, int], ...] = ()
+    unsupported_devices: tuple[UnsupportedDevice, ...] = ()
 
 
 def _watchdog_window(
     cfg: PlatformConfig,
 ) -> int:
     """看门狗窗口字节数: 每个 hart 一段 16 字节的寄存器."""
-    return cfg.num_harts * 0x10
+    return cfg.harts_num * 0x10
 
 
 def _plic_window(
     cfg: PlatformConfig,
 ) -> int:
     """PLIC 窗口字节数: 到最后一个 context 末尾再加一页."""
-    return plic_mem_range(2 * max(1, cfg.num_harts))
+    return plic_mem_range(2 * max(1, cfg.harts_num))
 
 
 def _imsic_window(
     cfg: PlatformConfig,
 ) -> int:
     """IMSIC 窗口字节数: M 区与 S 区各按 2 的幂对齐."""
-    power = (cfg.num_harts - 1).bit_length() if cfg.num_harts > 1 else 0
+    power = (cfg.harts_num - 1).bit_length() if cfg.harts_num > 1 else 0
     return 2 * (1 << power) * _PAGE_SIZE
 
 

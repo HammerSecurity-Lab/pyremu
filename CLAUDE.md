@@ -4,34 +4,31 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-Pyremu is a RISC-V emulator written in Python (CPython 3.14). It models a multi-hart in-order CPU core targeting the RV64 IMAFDC ISA with Zicsr, Zifencei, Zbb and Sstc, privilege levels (U/S/H/M/D), Sv39 MMU with TLB, L2 cache with MESI protocol, CLINT timer/IPI controller, PLIC and AIA (IMSIC + APLIC) interrupt controllers, memory-mapped peripherals (UART/SPI/I2C/GPIO/CRNG/watchdog/virtio-mmio block and network), an FDT generator, and an interactive debugger (rvdb). The project is in active mid-stage development.
+Pyremu 是一个用 Python (CPython 3.15.0) 编写的 RISC-V 模拟器, 模拟多 hart 顺序执行的 CPU 核心, 目标为 RV64 IMAFDC 与 Zicsr/Zifencei/Zbb/Sstc, U/S/M 三级特权级, Sv39 MMU 与 TLB, L2 缓存 (MESI), CLINT 定时器与核间中断, PLIC 与 AIA, 内存映射外设, 引导 ROM, FDT 生成器, 磁盘映像格式解析与交互式调试器 rvdbg. 项目处于开发中期.
 
-**Implemented**: RV64 I (base integer), M (mul/div), A (atomics — LR/SC/AMO), F/D (single and double precision floating point, with `mstatus.FS` gating), C (compressed), Zicsr (CSR read/write), Zbb (bit manipulation), Zifencei, Sstc (`stimecmp`/`stimecmph`), FENCE/FENCE.I, ECALL/EBREAK/MRET/SRET, WFI (true pipeline stop with interrupt wake-up, TW trap), SFENCE.VMA, Sv39 address translation (4 KiB pages, 2 MiB and 1 GiB superpages, hardware A/D bit update), trap delegation (medeleg/mideleg) to S-mode, PMP (NAPOT/NA4/TOR, locked entries enforced in M-mode, MPRV), configurable PMA (ram_base + device MMIO routing), PLIC and AIA (IMSIC M/S files, APLIC S/M domains), virtio-mmio transport with block and network devices (loopback backend), terminal I/O bridge (termio), watchdog and CRNG devices, FDT/DTB generation, a full RV64 disassembler (I/M/A/C/Zicsr/privileged), an interactive debugger with rich TUI + prompt_toolkit REPL (disasm, stack backtrace, multi-step, command repeat, snapshot/rollback), a platform configuration system (dataclass-based presets + JSON/TOML/YAML deserialization).  
+**已实现**: RV64 I/M/A/F/D/C; Zicsr, Zifencei, Zbb, Sstc; FENCE/FENCE.I, ECALL/EBREAK/MRET/SRET, WFI, SFENCE.VMA; Sv39 三级页表 (4 KiB 页, 2 MiB 与 1 GiB 超级页, 硬件 A/D 位更新); 陷态委派 (medeleg/mideleg); PMP (NAPOT/NA4/TOR, 锁定条目, MPRV); 可配置 PMA; PLIC 与 AIA (IMSIC M/S 文件, APLIC S/M 域); virtio-mmio 块设备与网卡; 终端输入输出桥接; 看门狗、随机数发生器、关机与复位请求设备、启动地址寄存器; 引导 ROM; FDT/DTB 生成; RV64 反汇编器; 交互式调试器; 平台配置 (dataclass 预设与 JSON/TOML/YAML 反序列化); 磁盘映像格式的只读解析.
 
-**Not yet implemented**: RVV 1.0 Vector extension (opcode 0x57, ~200 条指令: vsetivli/vsetvl/vector load/store/arithmetic/permute), H extension (两阶段地址翻译与 IMSIC guest interrupt file, 见 [docs/plans/08-hypervisor-extension.md](docs/plans/08-hypervisor-extension.md)).
+**未实现**: RVV 1.0 向量扩展 (opcode 0x57); H 扩展的两阶段地址翻译与 IMSIC 的虚拟化支持. H 模式 CSR 已定义, 由 `mk/emu-feats.mk` 的 `PYREMU_H_EXT` 控制, 默认关闭. 设计见 [docs/plans/04-hypervisor-extension.md](docs/plans/04-hypervisor-extension.md).
 
 ## Commands
 
 ```bash
-# Run all tests in project directory.
+# 全部测试 (先构建测试固件, 再运行 pyremu 与 bsp/sittim 的用例)
 make test
 
-# Run a single test file
+# 单个测试文件 / 单个用例
 uv run pytest tests/test_trap/test_delivery.py
-
-# Run a specific test
 uv run pytest tests/test_mem_access/test_mmu.py::TestPTEPPN::test_ppn0_field
 
-# Lint & format
+# 代码检查与格式化
 uv run ruff check .
 uv run ruff format .
 
-# Run with coverage report
-uv run pytest --cov=. --cov-report=term
+# 覆盖率
+uv run pytest --cov=pyremu --cov-report=term
 
-# Launch interactive debugger (rvdb)
+# 启动交互式调试器
 python -m pyremu.debugger build/elf/kernel.elf
-ulimit -v 4194304 && PYTHONPATH=/path/to/pyremu timeout 120 uv run /tmp/diag.py
 ```
 
 ## Architecture
@@ -40,290 +37,174 @@ ulimit -v 4194304 && PYTHONPATH=/path/to/pyremu timeout 120 uv run /tmp/diag.py
 
 ```
 pyremu/
-  emulator.py               # 多核执行循环 (round-robin, 停止条件: 断点/停机/全 halted/超时)
-  debugger.py               # 调试器入口 — 转出 pyremu/debug/ 的公开符号并启动 REPL
-  platform/                 # 平台配置
-    specs.py                # 设备定义 — DeviceSpec 与各外设窗口、芯片设备树来源
-    assembly.py             # 芯片设备树到外设配置的装配
-    config.py               # PlatformConfig — 预设与 JSON/TOML/YAML 反序列化
+  emulator.py               # Emulator(LoadOps, NativeOps, RunOps, SetupOps)
+  debugger.py               # rvdbg 入口, 转出 pyremu/debug/ 的公开符号
   configs_aux.py            # 配置辅助 — 环境变量优先, 回退到 configs_gen
-  configs_gen.py            # 由 mk/ 下的配置分片生成的常量 (生成物, 不手工编辑)
+  configs_gen.py            # 由 mk/ 下的配置分片生成 (生成物, 不手工编辑)
   check_configs.py          # mk/ 常量的合法性检查、设备区间分配与保留区间校验
+
+  platform/
+    specs.py                # DeviceSpec、PlatformParams 与 AddrRange、各外设窗口
+    assembly.py             # 芯片设备树到外设配置的装配与块设备区间补充
+    devices.py              # build_peripherals 与设备能力调用 (stop_request)
+    config.py               # PlatformConfig — 预设与 JSON/TOML/YAML 反序列化
 
   emu/                      # Emulator 的实现拆分
     setup.py                # SetupOps — hart、总线与外设的装配
     load.py                 # LoadOps — 固件、设备树与 initrd 的装载
-    run.py                  # RunOps — 执行循环与停止原因
+    run.py                  # RunOps — 单步与连续执行、停止原因
+    wfi.py                  # WfiOps — 全部 hart 等待时的宿主侧空闲等待
     native.py               # NativeOps — 加速执行引擎的状态编组与调用
-    hart.py                 # Hart(HartWithRegs), exec_instr(), 32 位指令的 handler 分发
+    hart.py                 # Hart(HartWithRegs), exec_instr() 与 32 位指令的处理函数分发
 
-  generic_ops/              # 加速执行 Ops — 调用方唯一入口, 不区分后端
-    decode.py               # 指令字段解码
-    compressed.py           # CompressedInstrOps — 16 位压缩指令的 C0 / C1 / C2 象限
-    mmu.py                  # Sv39 页表项拆解、合成与页大小
-    pmp.py                  # PMP 访问检查
-    alu.py                  # 整数与位运算计算
-    fpu.py                  # 浮点计算
-    mem.py                  # 主存直接读写
-    ext_isa.py              # 扩展判定 — 编码到扩展的对应表与 DecodedFields 入口
-    engine.py               # 连续执行的配置、FFI 上下文编组、TLB 刷新计数与 run_parallel 调用
-    hart_ffi.py             # HartFfiOps — hart 与加速执行引擎之间的状态编组
+  generic_ops/              # 后端无关的 Ops — 调用方唯一入口
+    decode.py, compressed.py, mmu.py, pmp.py, alu.py, fpu.py, mem.py,
+    ext_isa.py, engine.py, hart_ffi.py
 
-  debug/                    # 交互式调试器 rvdb 的实现 (操作类组合, 见 debug/__init__.py)
-    addr.py                 # AddrOps — pc、寄存器、CSR、符号与数值字面量的地址解析
-    base.py                 # DebuggerBase — 共享状态初始化、hart 访问、输出、信号处理
-    cli.py                  # CLI 入口 — 解析参数、加载固件并启动 REPL
-    dispatch.py             # DispatchOps — REPL 命令分发、帮助信息、hart 切换
-    exec.py                 # ExecutionOps — 指令执行、快照回滚、写监控、运行循环
-    breakpoint.py           # BreakpointOps — 断点设置/命中检查/条件评估
-    reg.py                  # RegisterOps — GPR/CSR 读写命令
-    mem.py                  # MemoryOps — 虚拟/物理内存读写与反汇编
-    disasm_view.py          # 反汇编文本着色与控制流分类
-    stk_frame.py            # StackWalkOps — FP 链回溯、跨特权级边界帧
-    status.py               # StatusOps — Hart 状态、CSR Bitfield 显示
-    tlb_cache.py            # TlbCacheOps — TLB 与 L2 缓存的状态显示和刷新
-    mmu_view.py             # MmuViewOps — PMP/SATP/页表遍历显示
-    device_map.py           # DeviceMapOps — 主存、存储区间与虚拟设备的总线区间列表
-    sym/                    # 多来源调试符号
-      lookup.py             # SymLookupOps — 符号解析、内核符号加载、模块与段查找
-      cmd.py                # SymCmdOps — sym 命令分发与帮助文本
-      cmd_files.py          # sym chdir / sym pwd / sym ls / sym load
-      cmd_modules.py        # sym detail / sym rm / sym info
-      model.py              # SymAvailItem 与 SymMod, 按地址选取模块
-      elf_idx.py            # 流式 ELF 符号索引
-      loader.py             # 符号文件加载、部署区间校验与内容校验
-      registry.py           # 模块清单的登记、替换、移除与失效刷新
-    exception.py            # 调试器共用的异常类型
-    types.py                # 数据类型 — 快照、内存变更、栈帧、断点
-    utils.py                # 无状态工具 — 输入校验、常量与调试器侧的读取辅助
-    attrs.py                # 跨操作类的共享属性声明 (供静态分析)
-
-  core/                     # 处理器核心
+  core/
     priv_defs.py            # RiscvMode 枚举与 mstatus 位常量
     hart.py                 # HartWithRegs(MemoryAccessOps, TrapOps), CSR 快捷属性
-    trap_handler.py         # TrapOps 操作类: deliver_trap, trap_ecall, trap_mret, trap_sret, handle_wfi, check_pending_interrupts
-    mem_check_aux.py        # MemoryAccessOps 操作类: mem_read/mem_write/validate_csr/translate_addr
-    registers.py            # Reg, FPR, CSR 模型 + 工厂函数 + CSR 表
-    trap_def.py             # TrapType 枚举, cause code ↔ name 双向映射, 中断优先级与 semihosting 常数
-    diag.py                 # sret/mret 返回 U 模式时的寄存器状态跟踪 (环境变量门控)
+    trap_handler.py         # TrapOps: 陷态投递与返回、WFI、中断检查
+    mem_check_aux.py        # MemoryAccessOps: 访存、CSR 校验与地址翻译
+    registers.py            # Reg/FPR/CSR 模型、工厂函数与 CSR 表
+    trap_def.py             # TrapType、cause code 映射、中断优先级与 semihosting 常数
 
-  decoder/                  # 指令解码的纯 Python 定义 — 不导入 generic_ops
-    alu.py                  # 纯 Python 算术表
-    compressed_imm.py       # 压缩指令的立即数位段解码
-    sys_instr.py            # 特权指令与 CSR 指令
-    mem_instr.py            # 加载与原子操作的取值辅助, decode_c_sdsp / decode_sd_sp
+  decoder/                  # 纯 Python 解码定义 — 不导入 generic_ops
+    alu.py, compressed_imm.py, sys_instr.py, mem_instr.py
 
-  memory/                   # 内存子系统
-    mmu.py                  # PTE, Sv39 页表遍历, translate_va()
-    tlb.py                  # TLB (继承 CacheBase, 全相联 FIFO/LRU)
-    cache_base.py           # CacheBase + CacheLineBase 抽象基类
-    l2cache.py              # L2 共享缓存 (MESI 协议)
-    cache.py                # CacheEntry, TLB_SIZE
-    bus.py                  # Bus + Device ABC + AccessFaultError + PMA 检查
-    pmp.py                  # PMP (NAPOT/NA4/TOR, L 位锁定, 最多 64 条目)
+  memory/
+    bus.py                  # Device ABC、BootRom、DirectRam、MainMem、Bus 与 PMA 检查
+    mmu.py                  # PTE、Sv39 页表遍历、translate_va()
+    tlb.py, cache_base.py, l2cache.py, pmp.py
 
-  peripheral/               # 内存映射外设 (Device 子类)
-    virtio_mmio.py          # virtio-mmio 传输层 — 寄存器堆 + virtqueue 遍历
-    virtio_blk.py           # virtio 块设备 (设备语义)
-    virtio_net.py           # virtio 网卡 (设备语义, 可替换后端, 当前为回环)
-    uart.py                 # SiFive 风格 UART (TX/RX/ctrl/div)
-    spi.py                  # SPI 主控 (ctrl/status/tx/rx/div)
-    i2c.py                  # I2C 主控 (ctrl/status/data/addr/prescaler)
-    gpio.py                 # GPIO 控制器 (in/out/dir)
-    watchdog.py             # 看门狗
-    crng.py                 # 随机数发生器
-    power_ctrl.py           # 关机与复位请求设备
+  interrupt/
+    controller.py, clint.py, plic.py, imsic.py, aplic.py, aia.py, irq_sink.py
 
-  termio/                   # 终端 I/O 桥接 — 宿主 stdin/stdout 与 UART 之间
-    bridge.py               # TerminalIO — TX/RX 环形缓冲、后台线程与回退轮询
-    keys.py                 # 宿主按键编码到受调试程序终端编码的改写
+  peripheral/
+    uart.py, spi.py, i2c.py, gpio.py, watchdog.py, crng.py,
+    power_ctrl.py, boot_addr.py,
+    virtio_mmio.py, virtio_blk.py, virtio_net.py
 
-  interrupt/                # 中断子系统
-    controller.py           # InterruptController ABC, IntSource
-    clint.py                # CLINT (mtime/mtimecmp 定时器 + MSIP IPI)
-    plic.py                 # PLIC (legacy 模式, SiFive 风格, 每 hart M/S 两个 context)
-    imsic.py                # IMSIC (AIA 模式, 每 hart 一个 M 文件与一个 S 文件)
-    aplic.py                # APLIC (AIA 模式, 有线中断转 MSI, S 域与 M 域)
-    aia.py                  # 转出 IMSIC 的旧入口
+  disk/                     # 磁盘映像格式的只读解析
+                            # (exfat, fat, ntfs, hfsplus, apfs, btrfs, xfs, ext4)
+  crypto/                   # 跨子系统的密码学原语 — token.py
+  sock/                     # 套接字之上的字节流与安全
+    errors.py, sec.py       # 错误码与 SockError; 绑定、令牌与 TLS
+    frame/                  # layout.py, codec.py
+  stat/                     # 加速执行统计 — batch.py, recording.py
+  termio/                   # bridge.py (TerminalIO), keys.py
+  env_inject/preload.py     # Preloader — 将 shellcode 注入 RAM
+  disasm/                   # RV64 反汇编器, 按指令类别分模块 (alu, atom, branch, ...)
+  utils/                    # parse_bin, mask, str_aux, wrapper, isa, tick, counter,
+                            # math, file_ops, dev_tree/
+    dev_tree/               # parser/, chip.py, rewrite.py, build.py, fdt_node.py,
+                            # dts_props.py
 
-  env_inject/               # 运行时注入
-    preload.py              # Preloader — 将 shellcode 注入 RAM
-    snippets.py             # 预置 shellcode 片段
+  debug/                    # 调试器实现, 由操作类组合 (见 debug/__init__.py)
+    addr, base, cli, dispatch, exec, breakpoint, reg, mem, disasm_view,
+    stk_frame, status, tlb_cache, mmu_view, device_map, bins, disk,
+    exception, types, utils, attrs
+    sym/                    # lookup, cmd, cmd_files, cmd_modules, model,
+                            # elf_idx, loader, registry
 
-  disasm/                   # RV64 反汇编器, 按指令类别分模块
-    __init__.py             # 分发表与入口 disasm(), 转出公共定义
-    common.py               # 指令字段枚举, parse_* 字段提取与格式化辅助
-    regname.py              # GPR/CSR 名称查找, 独立于 core.registers 以断开循环导入
-    alu.py                  # 整数运算 (R 型, I 型, 移位, op32, LUI/AUIPC)
-    load_store.py           # 加载与存储
-    branch.py               # 分支与跳转
-    csr.py                  # CSR, 特权与 FENCE
-    atom.py                 # 原子内存操作
-    compressed.py           # C 扩展
-    fpu.py                  # F/D 浮点
-
-  utils/                    # 工具
-    file_ops.py             # 文件路径操作
-    wrapper.py              # 异常处理装饰器: seize_* / silent_on_err / print_exc_on_err / die_if_err
-    str_aux.py              # 格式化与解析辅助: fmt_addr, hex_addr, fmt_size,
-                            #   parse_size, fmt_display_name, fmt_hexdump
-    parse_bin.py            # 固件解析 (ELF/PE/raw binary, 基于 LIEF)
-    mask.py                 # 位宽掩码 — mask64/mask32, 统一截断点
-    math.py                 # 整数运算辅助 — align_up 与 2 的幂判定
-    isa.py                  # ISA 字符串解析, 扩展名到开关与 misa 取值的编码
-    tick.py                 # 时钟辅助 — yield_cpu 让出 CPU
-    counter.py              # 顺序编号计数器 — 调用返回自增前的取值
-    dev_tree/               # 设备树: 解析、读取、回写与生成
-      parser/               # 内置 DTS 解析器 (BSD-3-Clause, 由 Zephyr 的 dtlib.py 拆分)
-      chip.py               # 从芯片 DTS 读取平台参数 (ChipDt / ChipPeriph / DtRegion)
-      rewrite.py            # 以芯片树为底改写为交给受调试程序的 DTB
-      build.py              # 按平台配置生成 DTB blob (libfdt)
-      fdt_node.py           # pyfdt 节点树上的属性读写与单元格编解码
-
-  _native/                  # Rust 加速执行引擎 (多指令连续执行 + termio)
-    defs_aux.py             # 从 Rust 侧 LLVM IR 的 DI 元数据生成 FFI 定义
+  _native/                  # Rust 加速执行引擎与终端守护线程
+    cpu/src/                # concurrent, shared, clock, hart_sched, state, trap,
+                            # csr, ffi, consts
+      instr/                # alu, atom_instr, check_ext_isa, decode, exec, fetch,
+                            # fpu, op_dispatcher, handlers/
+      mem/                  # access, mmu, pmp, translate/ (mod, sv39, tlb, ram)
+      interrupt/            # clint, imsic, wfi
+      peripheral/           # plic, uart, virtio
+      utils/                # arith, str_aux
+    termio/                 # 终端输入输出守护线程
+    defs_aux.py             # 从 LLVM IR 的 DI 元数据生成 FFI 定义
     export_lib_syms.py      # 给 ctypes 函数对象赋值生成物给出的签名
     ffi_spec.json           # 生成物 — 结构体与导出函数声明 (不入版本库)
     defs_gen.py             # 生成物 — ctypes 结构体与函数签名 (不入版本库)
-    cpu/src/                # 并发执行引擎入口 (concurrent.rs), 共享状态 (shared.rs),
-                            # 时钟推进 (clock.rs), 工作线程 (hart_sched.rs),
-                            # 陷态 (trap.rs), CSR (csr.rs) 与 FFI (ffi.rs)
-      instr/                # 指令执行: alu, atom_instr, check_ext_isa, decode, exec,
-                            # fetch, fpu, op_dispatcher, handlers/ (模组与入口 mod,
-                            # 压缩指令 compressed, 特权与 SBI system, 原子操作 amo,
-                            # 半主机 semihosting)
-      mem/                  # 内存访问: access, mmu, pmp,
-                            # translate/ (入口与权限检查 mod, 页表遍历 sv39,
-                            # TLB 管理 tlb, 主存直接访问与 LR/SC ram)
-      interrupt/            # clint, imsic, wfi
-      peripheral/           # plic, uart, virtio
-    termio/                 # 终端输入输出守护线程
 ```
 
 ### Data flow
 
-1. `utils/parse_bin.py` -> `parse_firmware()` 用 LIEF 解析 ELF/PE/raw binary -> `FirmwareImage` (entry_point + segments + symbols).
-2. `emulator.Emulator` 创建 harts + Bus + CLINT + peripherals, 调用 `load_firmware(image)` 将各段写入 RAM, 所有 hart 的 PC 设到入口地址.
-3. 可选: `emulator.load_dtb(addr)` 将 FDT blob 加载到 RAM 并将地址写入 `a1` (x11), 供固件通过设备树发现外设.
-4. 执行循环 (`step` / `run`): 每个未 halted 的 hart:
-   - 若 `_waiting` (WFI 等待): 仅检查中断唤醒, 不取指/执行
-   - 否则: 取指 4 字节 -> `Hart.exec_instr(instr)` -> 推进 PC 或跳转
-   - 指令边界检查中断 -> CLINT 时钟 tick.
-5. `debugger.Debugger` 包装 Emulator, 提供单步 (`step_one`)、快照/回滚、REPL 命令分发.
+1. `utils/parse_bin.py` 的 `parse_firmware()` 用 LIEF 解析 ELF、PE 与纯二进制, 得到 `FirmwareImage` (entry_point + segments + symbols).
+2. `Emulator.__init__` 按 `PlatformConfig` 装配 Bus、引导 ROM、CLINT、中断控制器、外设与 hart, 随后初始化终端桥接与加速执行引擎的上下文.
+3. `load_firmware(image, load_offset=0)` 将各段写入 RAM, 把各 hart 的 PC 设为入口地址, 并经 `set_boot_addrs()` 写入启动地址寄存器; 装载完成后刷新各 hart 的 itlb 与 dtlb.
+4. 可选: `build_default_dtb()` 生成设备树, `load_default_dtb()` / `load_dtb_file()` / `load_dtb_blob()` 写入 RAM 并把地址放入 `a1` (x11); `load_initrd()` 装载初始内存盘.
+5. 执行循环由 `emu/run.py` 的 `step()` 与 `run()` 承担: 每个未 halted 的 hart 取指并调用 `Hart.exec_instr(instr)`, 在指令边界检查中断并推进 CLINT 时钟. WFI 等待中的 hart 被跳过, 仅轮询中断.
+6. `debugger.Debugger` 包装 Emulator, 提供单步、快照与回滚、REPL 命令分发.
 
 ### WFI 低功耗等待
 
-Hart 执行 WFI 指令时:
-- 若已有待处理且使能的中断 (`mip & mie ≠ 0`) -> 立即返回 (NOP), 中断在指令边界投递
-- 否则 hart 进入 `_waiting` 状态, PC 指向 WFI 下一条指令
-- 等待中的 hart 在 `step()` 中被跳过 (不取指/执行), 仅轮询中断
-- 当中断变为挂起且使能时 `deliver_trap` 唤醒 hart (清除 `_waiting`)
-- `mstatus.TW=1` 且非 M 模式执行 WFI -> IllInstr 陷态
+- 已有待处理且使能的中断 (`mip & mie != 0`): WFI 立即返回, 中断在指令边界投递.
+- 否则 hart 进入 `_waiting`, PC 指向 WFI 的下一条指令; `step()` 跳过该 hart, 不取指也不执行.
+- 中断变为挂起且使能时, `deliver_trap` 唤醒 hart.
+- `mstatus.TW=1` 且非 M 模式执行 WFI 引起 `IllInstr` 陷态.
 
 ### Class hierarchy
 
 ```
 Reg (core/registers.py)
-├── CSR  — 加 access(CsrAccess), xlen, strip_w/strip_mmode/add_dmode
-└── FPR — 浮点寄存器 (val: float)
+├── CSR  — access(CsrAccess), xlen, strip_w/strip_mmode/add_dmode
+└── FPR  — 浮点寄存器
 
-CacheLineBase (memory/cache_base.py) — tag, valid, dirty
-├── TLBLine     — ppn, perm, level
-└── L2CacheLine — data, mesi state
-
-CacheBase (memory/cache_base.py) — lookup/insert/flush 框架
+CacheLineBase (memory/cache_base.py)
+├── TLBLine
+└── L2CacheLine
+CacheBase (memory/cache_base.py)
 ├── TLB     — 全相联, FIFO/LRU 替换
 └── L2Cache — 共享, MESI 一致性
 
 Device (memory/bus.py) — ABC, read(offset, size) / write(offset, data)
-├── CLINT        — 定时器 + IPI
-├── PLIC         — legacy 模式中断控制器
-├── IMSIC        — AIA 模式 MSI 中断控制器
-├── APLIC        — AIA 模式有线中断转 MSI
-├── UART         — NS16550 风格串口
-├── SPI          — 主模式 SPI 控制器
-├── I2C          — 主模式 I2C 控制器
-├── GPIO         — 通用 I/O
-├── HartWatchdog — 看门狗
-├── CRNG         — 随机数发生器
-├── PowerCtrl    — 关机与复位请求设备
-├── VirtIOBlock  — virtio-mmio 块设备
-└── VirtIONet    — virtio-mmio 网卡
+├── BootRom
+├── CLINT / PLIC / IMSIC / APLIC
+├── UART / SPI / I2C / GPIO
+├── HartWatchdog / CRNG / PowerCtrl / BootAddrReg
+└── VirtIOBlock / VirtIONet
 
-PMP (memory/pmp.py) — PMP 条目管理, NAPOT 编解码, 地址匹配检查
+DirectRam / MainMem — 主存读写路径
+Bus               — 设备与 RAM 窗口、PMA 检查
+PMP               — 条目管理、NAPOT 编解码、地址匹配
 
-PlatformConfig (platform/config.py) — dataclass, 描述 CPU 拓扑、内存布局、外设映射
-├── CpuConfig / MemoryConfig / PeripheralConfig / IsaConfig
+PlatformConfig (platform/config.py) — 平台配置, periph: PeripheralConfig
 └── 工厂方法: sifive_u54(), basic_machine(), minimal(), basic_aia_machine(),
     from_chip(), from_dict/from_json/from_toml/from_yaml()
 
-TrapOps (core/trap_handler.py) — 陷态投递、陷态返回、WFI 与中断检查
-MemoryAccessOps (core/mem_check_aux.py) — 访存、CSR 校验与地址翻译, 继承 TrapOps
+TrapOps (core/trap_handler.py)          — 陷态、WFI 与中断检查
+└── MemoryAccessOps (core/mem_check_aux.py) — 访存、CSR 校验与地址翻译
+    └── HartWithRegs (core/hart.py)
+        └── Hart (emu/hart.py) — 组合 CompressedInstrOps, SysInstrOps, HartFfiOps
 
-HartWithRegs (core/hart.py)  ← 组合 MemoryAccessOps 与 TrapOps
-    gprs[32], fprs[32], csrs (name->CSR), itlb/dtlb,
-    pc, mode, _bus: Bus, _interrupt_ctrl: InterruptController,
-    mem_read_phy, mem_write_phy,
-    reservation (LR/SC), _halted, _waiting
-    mstatus/mtvec/mepc/mcause/… 快捷 property
-└── Hart (emu/hart.py)  ← 组合 CompressedInstrOps, SysInstrOps 与 HartFfiOps
-        exec_instr() -> 返回 2/4 (PC 需推进) 或 0 (PC 已被修改)
-        访存与陷态处理直接调用 hart 自身的方法: mem_read(va, size) /
-        mem_write(va, data) / validate_csr(addr, is_write) / deliver_trap(...) /
-        trap_ecall() / handle_wfi(instr) 等
-        handle_alu/handle_op_imm/handle_op32/handle_ld/handle_st/
-        handle_br/handle_jalr/handle_sys/handle_fence/handle_amo 等
-        算术委托 generic_ops 的 exec_alu/exec_op_imm/exec_op32/exec_op_imm32,
-        压缩指令由 generic_ops 的 CompressedInstrOps 提供 exec_compressed,
-        特权与 CSR 指令由 sys_instr.py 的 SysInstrOps 提供 exec_sys,
-        加载与原子操作的取值取自 mem_instr.py
+DeviceIrqSink (interrupt/irq_sink.py) — 设备中断投递目标, 不实现 Device 接口
 ```
 
-操作类的划分沿用 [pyremu/debug/](pyremu/debug/) 的做法: 方法定义留在原模块,
-由 hart 类组合进来, 调用方以 hart 自身为接收者. `HartWithRegs` 的模块依赖顺序为
-`priv_defs -> trap_def -> trap_handler -> mem_check_aux -> hart`; `Hart` 位于
-`pyremu/emu/`, 依赖 `pyremu.generic_ops` 与 `pyremu.decoder` 的 Ops.
+`HartWithRegs` 持有 `gprs[32]`, `fprs[32]`, `csrs`, `itlb/dtlb`, `pc`, `mode`, `_bus`, `_interrupt_ctrl`, `mem_read_phy`/`mem_write_phy`, LR/SC 保留状态, `_halted` 与 `_waiting`, 以及 `mstatus`/`mtvec`/`mepc`/`mcause` 等快捷 property.
 
-**包依赖方向**: `pyremu.generic_ops` 只导入实现后端 (`pyremu._native` 与
-`pyremu.decoder` 的纯 Python 定义)、`pyremu.core.priv_defs` 的枚举与
-`pyremu.utils`; 消费方 (`pyremu.emu`、调试器、用例) 导入 `pyremu.generic_ops`;
-实现后端与 `pyremu.core` 不导入 `pyremu.generic_ops`.
-[tests/test_ops/test_cyclic_deps.py](tests/test_ops/test_cyclic_deps.py) 静态检查这一方向.
+操作类的划分沿用 `pyremu/debug/` 的做法: 方法定义留在原模块, 由 hart 类组合进来, 调用方以 hart 自身为接收者. `HartWithRegs` 的模块依赖顺序为 `priv_defs -> trap_def -> trap_handler -> mem_check_aux -> hart`.
+
+**包依赖方向**: `pyremu.generic_ops` 只导入实现后端 (`pyremu._native` 与 `pyremu.decoder` 的纯 Python 定义)、`pyremu.core.priv_defs` 的枚举与 `pyremu.utils`; 消费方 (`pyremu.emu`、调试器、用例) 导入 `pyremu.generic_ops`; 实现后端与 `pyremu.core` 不导入 `pyremu.generic_ops`. `pyremu.sock` 只导入 `pyremu.crypto` 与 `pyremu.utils`, 不导入调试命令层、执行引擎与协议实现. [tests/test_ops/test_cyclic_deps.py](tests/test_ops/test_cyclic_deps.py) 静态检查这些方向.
 
 ### Instruction execution flow
 
 `Hart.exec_instr(instr: int) -> int`:
 
-1. `decode_fields(instr)` 一次性取出全部字段, 一次 FFI 调用替代逐个字段提取.
-2. `check_ext_isa(f, self.ratified_hart_attrs.isa_ext_switches)` 判定该指令所属扩展是否在平台声明之内;
-   未声明时投递 `IllInstr` 并返回 0. 压缩指令与 32 位指令共用这一处判定, 加速执行引擎在
-   [pyremu/_native/cpu/src/instr/check_ext_isa.rs](pyremu/_native/cpu/src/instr/check_ext_isa.rs) 作同一判定, 两侧的编码到扩展的对应关系必须逐一对应.
-3. 字段 `is_compressed` 为真 -> `self.exec_compressed(instr & 0xFFFF)` -> 按象限 (C0/C1/C2) 分发.
-4. 否则按字段 `opcode` 查 `_DISPATCH` 分发到对应 handler.
-5. 任何 `ValueError` / `NotImplementedError` (非法编码、未实现 opcode) 统一转为 `self.deliver_trap(TrapType.IllInstr, ...)`.
-6. 返回 0 (PC 已修改, 如跳转/trap) 或 2/4 (调用方负责 `pc += advance`).
+1. `decode_fields(instr)` 一次性取出全部字段.
+2. `check_ext_isa(f, self.ratified_hart_attrs.isa_ext_switches)` 判定指令所属扩展是否在平台声明之内; 未声明时投递 `IllInstr` 并返回 0. 压缩指令与 32 位指令共用这一处判定. 加速执行引擎在 [check_ext_isa.rs](pyremu/_native/cpu/src/instr/check_ext_isa.rs) 作同一判定, 两侧的编码到扩展的对应关系必须逐一对应.
+3. `is_compressed` 为真时调用 `self.exec_compressed(instr & 0xFFFF)`, 按象限 (C0/C1/C2) 分发.
+4. 否则按 `opcode` 查 `_DISPATCH` 分发到对应的处理函数.
+5. 任何 `ValueError` / `NotImplementedError` 统一转为 `self.deliver_trap(TrapType.IllInstr, ...)`.
+6. 返回 0 表示 PC 已修改 (跳转或陷态); 返回 2/4 表示调用方负责 `pc += advance`.
 
-**字段解码**: 执行侧由 [pyremu/generic_ops/decode.py](pyremu/generic_ops/decode.py) 的 `decode_fields`
-给出 `DecodedFields` (动态链接库不可用时走同一模块的纯 Python 实现);
-反汇编侧使用 [pyremu/disasm/common.py](pyremu/disasm/common.py) 的
-`parse_opcode`, `parse_rd`, `parse_func3`, `parse_rs1`, `parse_rs2`, `parse_func7`,
-`parse_imm12_se`, `parse_imm_s`, `parse_imm_b`, `parse_imm_j`, `parse_imm20_raw`,
-`parse_compressed` (低 2 位 ≠ 3 -> 16-bit); `sext(val, bits)` 与各 `mask*` 位于
-[pyremu/utils/mask.py](pyremu/utils/mask.py).
+**字段解码**: 执行侧由 [generic_ops/decode.py](pyremu/generic_ops/decode.py) 的 `decode_fields` 给出 `DecodedFields`; 反汇编侧使用 [disasm/common.py](pyremu/disasm/common.py) 的 `parse_opcode`, `parse_rd`, `parse_func3`, `parse_rs1`, `parse_rs2`, `parse_func7`, `parse_imm12_se`, `parse_imm_s`, `parse_imm_b`, `parse_imm_j`, `parse_imm20_raw`, `parse_compressed`. `sext()` 与各 `mask*` 位于 [utils/mask.py](pyremu/utils/mask.py).
 
-**枚举**: `Opc`, `BrFn3`, `LdFn3`, `StFn3`, `SysFn12`, `AmoFunct5`, `AmoWidth`, 均定义于
-[pyremu/disasm/common.py](pyremu/disasm/common.py) 并附同名 `*_MAP` 反查表.
+**枚举**: `Opc`, `BrFn3`, `LdFn3`, `StFn3`, `SysFn12`, `AmoFunct5`, `AmoWidth` 定义于 [disasm/common.py](pyremu/disasm/common.py), 并附同名 `*_MAP` 反查表.
 
 ### Memory translation & PMA
-
-内存访问通过 hart 自身的方法完成, 方法定义在 `mem_check_aux.py` 的 `MemoryAccessOps`:
 
 ```
 hart.mem_read(va, size) / hart.mem_write(va, data)
   -> hart.translate_addr(va)
-      -> satp.MODE == Bare -> VA 即 PA (直接通过)
-      -> hart.dtlb.lookup(vpn)  -> hit: 返回 PA
-      -> miss: translate_va() -> sv39_walk(root_ppn, va) -> 3 级页表遍历
+      -> satp.MODE == Bare -> VA 即 PA
+      -> hart.dtlb.lookup(vpn) 命中 -> 返回 PA
+      -> 未命中: translate_va() -> sv39_walk(root_ppn, va)
               L1 (VPN[2]) -> L2 (VPN[1]) -> L3 (VPN[0])
               支持 4 KiB 叶子页, 2 MiB 与 1 GiB 超级页
               -> 结果插入 TLB
@@ -333,314 +214,172 @@ hart.mem_read(va, size) / hart.mem_write(va, data)
   -> Bus.read/write -> 设备 MMIO (直通) -> L2 缓存 -> RAM
 ```
 
-**PMA (Physical Memory Attributes)** — Bus 提供:
-- `is_ram_addr(addr)` / `is_device_addr(addr)` / `is_valid_addr(addr)`
-- `ram_base` 可配置 (默认 `0x8000_0000`), RAM 覆盖 `[ram_base, ram_base + ram_size)`
-- 设备 MMIO 绕过 L2 缓存, 直通设备 (读写可能有副作用)
-- `AccessFaultError` 供上层 PMA 违例使用
+**PMA (Physical Memory Attributes)** — Bus 提供 `is_ram_addr()`, `is_device_addr()`, `is_valid_addr()`; `ram_base` 可配置 (默认 `0x8000_0000`); 设备 MMIO 绕过 L2 缓存直通设备; 违例由 `AccessFaultError` 表示.
 
-**安全读写** — Bus 提供供调试器等外部调用方使用的读写入口:
-- `try_read(addr, size) -> bytes` — 与 `read()` 同一入口, 自身不捕获异常; 未落入任何设备与
-  RAM 窗口的地址返回 `size` 个零字节, 设备读实现抛出的异常沿 `read()` 向上传播
-- `try_write(addr, data) -> bool` — 将设备/L2 缓存的异常转换为 False 返回值, 调用方无需
-  try/except
+**安全读写** — Bus 提供供调试器等外部调用方使用的入口: `try_read(addr, size) -> bytes` 对未落入任何设备与 RAM 窗口的地址返回零字节, 自身不捕获异常; `try_write(addr, data) -> bool` 把设备与 L2 缓存的异常转换为返回值.
 
 ### Trap handling & delegation
 
-全部陷态处理方法定义在 [core/trap_handler.py](pyremu/core/trap_handler.py) 的 `TrapOps`, 由 `HartWithRegs` 组合, 以 hart 自身为接收者:
+全部陷态处理方法定义在 [core/trap_handler.py](pyremu/core/trap_handler.py) 的 `TrapOps`:
 
 `hart.deliver_trap(cause, tval, is_interrupt)` — 委派感知的陷态入口:
 
-1. **委派检查**: 若 `mode != M` 且 `medeleg[exc_code]` (异常) 或 `mideleg[exc_code]` (中断) 置位 -> 委派到 S 模式
-2. **S 模式投递** (`_trap_deliver_smode`): 保存到 `sepc`/`scause`/`stval`, 更新 `SPIE`/`SIE`/`SPP`, 切换到 S 模式, 跳转 `stvec`
-3. **M 模式投递** (`_trap_deliver_mmode`): 保存到 `mepc`/`mcause`/`mtval`, 更新 `MPIE`/`MIE`/`MPP`, 切换到 M 模式, 跳转 `mtvec`
-4. M 模式下发生的 trap **永不委派**
+1. `mode != M` 且 `medeleg[exc_code]` (异常) 或 `mideleg[exc_code]` (中断) 置位时, 委派到 S 模式.
+2. S 模式投递: 保存到 `sepc`/`scause`/`stval`, 更新 `SPIE`/`SIE`/`SPP`, 切换到 S 模式, 跳转 `stvec`.
+3. M 模式投递: 保存到 `mepc`/`mcause`/`mtval`, 更新 `MPIE`/`MIE`/`MPP`, 切换到 M 模式, 跳转 `mtvec`.
+4. M 模式下发生的 trap 永不委派.
 
-`hart.check_pending_interrupts()`:
-- 完整优先级: MEI > MSI > MTI > SEI > SSI > STI
-- 已委派中断需 S 模式全局使能 (`SIE`); 非委派 M 级中断可抢占 S 模式
+`hart.check_pending_interrupts()`: 优先级 MEI > MSI > MTI > SEI > SSI > STI; 已委派中断需 S 模式全局使能 (`SIE`); 非委派 M 级中断可抢占 S 模式.
 
-`hart.trap_ecall()`: 根据当前特权级分发 `EcallFromUmode` / `Smode` / `Mmode`.
+`hart.trap_ecall()` 按当前特权级分发 `EcallFromUmode` / `Smode` / `Mmode`; `hart.trap_mret()` 把 `mode` 恢复为 `MPP`, `MIE` 恢复为 `MPIE`, `pc` 恢复为 `mepc`; `hart.trap_sret()` 把 `mode` 恢复为 `SPP`, `SIE` 恢复为 `SPIE`, `pc` 恢复为 `sepc`; `hart.handle_wfi(instr)` 见上节.
 
-`hart.trap_mret()`: 恢复 `mode ← MPP`, `MIE ← MPIE`, `pc ← mepc`.
+连续执行 (run/continue) 不设指令配额, 也不在连续陷入时自动暂停 hart: 死循环与非法指令引起的陷入循环会持续执行. 停止条件为断点命中、semihosting 停机、全部 hart 停机、时钟源超时、关机与复位请求设备收到请求, 或外部设备暂停事件 (Ctrl+Q).
 
-`hart.trap_sret()`: 恢复 `mode ← SPP`, `SIE ← SPIE`, `pc ← sepc`.
+**trap_def.py** 提供 `TrapType` 枚举 (14 异常 + 10 中断), `trap_cause_code()`, `trap_is_interrupt()`, `trap_cause_name()`, 以及中断优先级 `INT_PRIORITY`、硬件中断源占用的 mip 位 `HW_MIP_MASK` 与 semihosting 序列常数.
 
-`hart.handle_wfi(instr)`: 若 `mstatus.TW=1` 且非 M 模式 -> IllInstr; 若已有待处理中断 -> 立即返回 (NOP); 否则 hart 进入 `_waiting` 状态.
+## Debugger (rvdbg)
 
-> 连续执行 (run/continue) 无指令配额与连续 trap 兜底 (与 QEMU 一致): 死循环 /
-> 非法指令 trap loop 不会自动暂停 hart, 由停止条件 (断点命中 / semihosting 停机 /
-> 全部 hart halted / 时钟源超时 / 关机与复位请求设备收到请求) 或外部设备暂停事件
-> (Ctrl+Q) 终止执行.
+入口为 [debugger.py](pyremu/debugger.py), 实现在 [pyremu/debug/](pyremu/debug/) 中由多个操作类组合而成. 依赖 `prompt_toolkit` (REPL: 方向键历史, Tab 补全, FileHistory 持久化) 与 `rich` (Console, Table, Panel). 命令历史写入 `PYREMU_HISTORY_FILE`, 该路径在 [mk/emu-feats.mk](mk/emu-feats.mk) 中配置; 未配置时为 `~/.pyremu_history`.
 
-**trap_def.py** 提供: `TrapType` 枚举 (14 异常 + 10 中断), `trap_cause_code(trap) -> int`, `trap_is_interrupt(trap) -> bool`, `trap_cause_name(mcause_val) -> str` (mcause 值 -> 可读名称), 以及中断优先级 `INT_PRIORITY`、硬件中断源占用的 mip 位 `HW_MIP_MASK` 与 semihosting 序列常数.
+**设计原则**: Emulator 是纯执行引擎, 不承担 I/O; Debugger 负责全部用户界面与状态呈现.
 
-## Debugger (rvdb)
+**符号与段注释**: 反汇编输出与栈回溯自动附加符号名 (来自 ELF `.symtab`/`.dynsym`) 和段名 (来自 ELF section headers). 符号以黄色高亮, 段名以灰色显示于行末 `; <sym>  .text` 注释中. `_find_segment(addr)` 按地址查找所属段, `_resolve_symbol(syms, addr)` 查找符号名.
 
-交互式 RISC-V 调试器, 入口为 [debugger.py](pyremu/debugger.py), 实现在 [pyremu/debug/](pyremu/debug/) 中由多个操作类组合而成.
-
-**依赖**: `prompt_toolkit` (REPL: 方向键历史, Tab 补全, FileHistory 持久化), `rich` (Console, Table, Panel — 彩色格式化输出).
-命令历史写入 `PYREMU_HISTORY_FILE` 给出的路径, 该路径在 [mk/emu-feats.mk](mk/emu-feats.mk) 中配置; 未配置时为 `~/.pyremu_history`.
-
-**设计原则**: Emulator 是纯执行引擎 (无 I/O), Debugger 负责所有用户界面和状态呈现.
-
-**符号与段注释**: 反汇编输出和栈回溯自动附加符号名 (来自 ELF `.symtab`/`.dynsym`) 和
-段名 (来自 ELF section headers, 如 `.text`, `.rodata`, `.data`). 符号以黄色高亮, 段名以
-灰色显示于对应行末 `; <sym>  .text` 注释中. `_find_segment(addr)` 按地址查找所属段,
-`_resolve_symbol(syms, addr)` 查找符号名.
-
-**Tab 补全**: 动态从 `register_gpr()` / `register_fpr()` / `register_csr()` 提取名称, 加命令名综合构建 `WordCompleter`.
+**Tab 补全**: 动态从 `register_gpr()` / `register_fpr()` / `register_csr()` 提取名称, 与命令名一起构建 `WordCompleter`.
 
 **主要命令**:
-- 执行: `s`/`step [n]`, `c`/`continue`, `r`/`run [n]`, `undo`/`rollback`
-- 寄存器读: `regs`, `reg <name>`, `csr <name>`, `csr list`, `pc [addr]`, `mode`, `mstatus`, `tlb [vpn]`, `cache [set] [way]`, `satp`
-- 寄存器写: `set <name> <val>`, `csrw <name> <val>`, `pc <addr>`
-- 内存: `mem <addr> [size]`, `disasm <addr> [len]`, `sym [filt]`
-- 栈回溯: `stack`/`bt`/`frame`/`f` — GDB 风格, #01 起始编号, `frame N` 切换当前帧并显示其栈内存
-- 设备与映像: `devices`/`dev` — 列出主存、存储区间与全部虚拟设备的总线区间;
-  `bins-info` 列出命令行传入的映像及其物理地址范围; `disk-info` 显示磁盘映像的
-  格式摘要与布局
+- 执行: `s`/`step [n]`, `c`/`continue`, `r`/`run [n]`, `watch`, `undo`/`rollback`, `restart`
+- 寄存器: `regs`, `reg <name>`, `csr <name>`, `csr list`, `pc [addr]`, `mode`, `mstatus`, `satp`, `status`/`info`, `set`, `csrw`
+- 视图: `tlb [vpn]`, `cache [set] [way]`, `tlbflush`, `pt`, `show`, `pmp`/`pmps`
+- 内存: `mem <addr> [size]`, `vmem`, `disasm <addr> [len]`, `vdisasm`
+- 栈回溯: `stack`/`bt`/`frame`/`f` — GDB 风格, 从 #01 起始编号, `frame N` 切换当前帧并显示其栈内存
+- 符号: `sym`, `symbols`
+- 设备与映像: `devices`/`dev`; `bins-info`; `disk-info`
+- 断点: `b`/`bp`
 - 配置: `hart <id>`, `help`/`?`, `q`/`quit`
 
-**GDB 风格特性**: 空输入 (直接按回车) 重复上一条命令.
+**GDB 风格特性**: 空输入重复上一条命令.
 
 ## Examples
 
-[examples/](examples/) 目录包含以下编程式使用示例 (非交互式):
+[ex./](ex./) 目录包含编程式使用示例 (非交互式):
 
 | 文件 | 说明 |
 |------|------|
-| [demo_emulator.py](examples/demo_emulator.py) | 纯 Python API: 加载固件, 运行 N 周期, 检查 hart 状态, dump 内存和寄存器 |
-| [demo_debugger.py](examples/demo_debugger.py) | Debugger 编程接口: 反汇编入口, 单步观测 M->S 模式切换, 检查寄存器 |
-| [demo_m_to_s.py](examples/demo_m_to_s.py) | M->S 移交完整演示: 模拟 OpenSBI -> OS boot, 观测 UART 输出和 WFI 状态 |
-| [demo_s_to_u.py](examples/demo_s_to_u.py) | M->S->U 完整演示: UART 输入, Sv39 栈保护页, fib 栈帧验证, 病态进程 S 模式终止 |
-| [demo_multi.py](examples/demo_multi.py) | 多 hart 执行演示 |
-| [demo_dts_devices.py](examples/demo_dts_devices.py) | 以芯片设备树为输入, 按该树装配平台并复用调试器的 `devices` 命令列出设备地址区间 |
+| [demo_emulator.py](ex./demo_emulator.py) | 纯 Python API: 加载固件, 运行 N 周期, 检查 hart 状态, 输出内存与寄存器内容 |
+| [demo_debugger.py](ex./demo_debugger.py) | Debugger 编程接口: 反汇编入口, 单步观测 M 模式到 S 模式的切换 |
+| [demo_m_to_s.py](ex./demo_m_to_s.py) | M 模式到 S 模式的移交: 模拟 OpenSBI 到操作系统启动, 观测 UART 输出与 WFI 状态 |
+| [demo_s_to_u.py](ex./demo_s_to_u.py) | M 模式到 S 模式再到 U 模式的移交: UART 输入, Sv39 栈保护页, fib 栈帧验证, 病态进程的 S 模式终止 |
+| [demo_multi.py](ex./demo_multi.py) | 多 hart 执行 |
+| [demo_dts_devices.py](ex./demo_dts_devices.py) | 以芯片设备树为输入装配平台, 复用调试器的 `devices` 命令列出设备地址区间 |
 
-运行: `uv run python examples/demo_emulator.py` (各文件均可独立运行).
+运行: `uv run python ex./demo_emulator.py` (各文件均可独立运行).
 
 ### 测试汇编与算法
 
-- [tests/src-env/](tests/src-env/) — 汇编测试源码 (多程序抢占, M->S->U 移交, Sv39 页表设置, UART 输入)
-  - [tests/src-env/makefile](tests/src-env/makefile) 把各目标委派给子目录构建, 使用标准 `llvm-mc` / `ld.lld` 工具链
-  - `make build-s2u` 编译 M->S->U 测试固件 `build/elf/u_mode_run_fib.elf`, 含 Sv39 + UART 输入 + fib
-  - `make build-multi` 编译多程序内核 `build/elf/kernel.elf` (由 kernel.s + prog_fib.s + prog_nqueen.s + prog_a.s + prog_b.s 链接) 与 `build/elf/kernel_ab.elf`
-  - `make all` 构建以上全部目标
-  - `m2s/` 与 `zsbl/` 目前只存放源码, 未接入任何 makefile; `build/elf/lottery_boot.elf` 由 [tests/makefile](tests/makefile) 的 `build-lottery` 目标构建
-- [tests/src-alg/](tests/src-alg/) — C++ 算法源码 (n-queen, subset, 滑动窗口最大值, 求和方式计数), 供性能测试参考.
-  该目录的 makefile 尚未随目录布局更新: 其 `all` 目标编译的 `nonsense.c` 不在目录内, 产物目录 `../bins/elf` 也不存在, 故当前无可用的构建目标
+- [tests/src-env/](tests/src-env/) — 汇编测试源码. [tests/makefile](tests/makefile) 是统一入口, 由根 makefile 的 `test-build` 调用, 委派给 `src-env/multi-proc/` 与 `src-env/s2u/`, 并直接汇编 `lottery_boot.s`, 使用标准 `llvm-mc` / `ld.lld`.
+  - `build-multi` 产出 `build/elf/kernel.elf` (kernel.s 与 prog_fib/prog_nqueen/prog_a/prog_b) 与 `build/elf/kernel_ab.elf`
+  - `build-s2u` 产出 `build/elf/u_mode_run_fib.elf` (Sv39 + UART 输入 + fib)
+  - `build-lottery` 产出 `build/elf/lottery_boot.elf`
+  - `m2s/` 与 `zsbl/` 只存放源码, 未接入 makefile
+- [tests/src-alg/](tests/src-alg/) — C++ 算法源码 (n-queen, subset, 滑动窗口最大值, 求和方式计数), 供性能测试参考. 该目录的 makefile 尚未随目录布局更新: `all` 目标编译的 `nonsense.c` 不在目录内, 产物目录 `tests/bins/elf` 也不存在, 当前没有可用的构建目标.
+- [tests/src-rv8/](tests/src-rv8/) — 部署到根文件系统 `/eval/toy-progs` 的测试程序.
+
+## Testing
+
+共 3695 个用例, 分布于 13 个顶层测试文件 (352 个用例) 与 11 个测试子目录, 计数取自 `pytest --collect-only`. 测试子目录仅在该子系统的测试源达到 1000 行及以上时建立; 未达到时合并为单个顶层文件, 文件名不带方向后缀.
+
+| 目录 | 用例数 | 覆盖内容 |
+|------|-------|---------|
+| test_dbg/ | 1161 | 断点, TLB 与 L2 缓存视图, 寄存器读写, 状态与 CSR 位域显示, 执行与快照回滚, 页表视图, 栈回溯, 数据类型, 设备总线区间, 符号与映像 |
+| test_calc/ | 449 | 压缩指令及其与非压缩等效指令的差分, Zbb/Zba/Zbs, LR/SC 与 AMO, 整数与 F/D 浮点运算 |
+| test_ops/ | 360 | 纯 Python 路径的算术与回退分支, 非法编码与扩展开关, 访存与跨页访问, 压缩指令差分, 与加速执行引擎的随机差分, FFI 结构布局, generic_ops 与 sock 的导入边界 |
+| test_trap/ | 327 | cause code 编解码, 投递与委派, mtvec/stvec, ECALL/EBREAK/MRET/SRET, CSR 特权级检查, 访存故障与缺页, 定时器与 MSIP, WFI, 栈溢出 |
+| test_peripheral/ | 298 | virtio 块设备与网卡, 描述符链成环保护, UART, 总线与 PMA, 关机与复位请求, CRNG, 网卡设备树节点 |
+| test_interrupt/ | 248 | IMSIC, PLIC, APLIC, CLINT, IPI 投递链与 MSIP 清除, AIA 配置与 CSR 门控, 加速执行引擎的 PLIC 状态同步 |
+| test_mem_access/ | 190 | PTE 与 Sv39 遍历, 超级页, Bare 模式, 逐 hart 的 satp, PMP 编解码与多 hart 隔离, counteren 门控与跨页访问 |
+| test_cache/ | 146 | MDID CSR 与域隔离, L2 MESI 状态与回写, TLB 查找/替换/刷新, 跨核 TLB shootdown |
+| test_utils/ | 89 | ISA 解析, 异常装饰器与上下文管理器, 位宽掩码, 格式化, 文件路径, 寄存器名称, 时钟, 计数器 |
+| test_dev_tree/ | 72 | 芯片设备树回写为 DTB, `/memory` 与 `/reserved-memory` 的 reg 编码, initramfs 接入 |
+| test_tools/ | 3 | 调试统计输出的解析 |
+
+顶层文件: `test_disasm.py` 95, `test_emulator.py` 59, `test_sock.py` 46, `test_stat.py` 30, `test_check_configs.py` 22, `test_configs_aux.py` 17, `test_wfi_wakeup.py` 16, `test_parse_elf.py` 14, `test_preload.py` 14, `test_crypto.py` 14, `test_lottery_boot.py` 11, `test_preempt.py` 8, `test_multihart.py` 6.
 
 ## Peripheral devices
 
 外设模型位于 [pyremu/peripheral/](pyremu/peripheral/), 全部实现 `Device` 接口.
 
-### UART (SiFive NS16550 风格)
+### 设备与寄存器
 
-- 寄存器: TXDATA (0x00), RXDATA (0x04), TXCTRL (0x08), RXCTRL (0x0C), IE (0x10), IP (0x14), DIV (0x18)
-- TXDATA: 写入数据存入发送缓冲区 (调试用); RXDATA: 可预加载数据供固件读取
-- TXCTRL 的 bit0 与 RXCTRL 的 bit0 分别使能发送与接收; DIV 为波特率除数
-
-### SPI 主控
-
-- 寄存器: CTRL (0x00), STATUS (0x04), TXDATA (0x08), RXDATA (0x0C), DIV (0x10)
-- 全双工: 写 TXDATA 同时捕获到 RXDATA (shift 模型)
-- STATUS: 空闲/忙标志
-
-### I2C 主控
-
-- 寄存器: CTRL (0x00), STATUS (0x04), DATA (0x08), ADDR (0x0C), PRESCALE (0x10)
-- 支持 START/STOP/ACK 控制; 简化为即时完成模型
-- STATUS 含 RXDATA 有效、TX 完成、ACK 等标志
-
-### GPIO
-
-- 寄存器: INPUT_VAL (0x00), INPUT_EN (0x04), OUTPUT_EN (0x08), OUTPUT_VAL (0x0C)
-- 每个 GPIO 位可独立配置方向
-- 外部引脚值可通过 `set_pin()` 方法注入
-
-### virtio-mmio 传输层
-
-[pyremu/peripheral/virtio_mmio.py](pyremu/peripheral/virtio_mmio.py) 承载 MMIO 寄存器堆与
-virtqueue 遍历。偏移 0x000 至 0x0FF 为设备寄存器, 0x100 起为配置空间; 遍历部分负责
-描述符链、可用环推进与已用环回写。块设备与网卡共用该层, 各自只保留设备语义, 即
-feature 集合、配置空间与请求或帧处理。描述符链遍历的步数有上界: 链中某一描述符
-索引第二次出现即判定为环, 链长同时以队列长度为上界, 两种情况都返回失败。
-
-### virtio 块设备
-
-- [virtio_blk.py](pyremu/peripheral/virtio_blk.py) — virtio-mmio 块设备, 中断号 `VIRTIO_BLK_IRQ = 1`
-- 默认基址 0 即禁用, 由 `PeripheralConfig.virtio_blk_base` 给出
-
-### virtio 网卡
-
-- [virtio_net.py](pyremu/peripheral/virtio_net.py) — virtio-mmio 网卡, 两条 virtqueue: 队列 0 接收, 队列 1 发送
-- 后端抽为可替换对象, 当前只实现回环: 设备发出的帧原样回到同一设备的接收路径
-- 两个实例的中断号分开, `VIRTIO_NET_S_IRQ = 2` 为宿主侧, 中断由 S 模式接受;
-  `VIRTIO_NET_M_IRQ = 3` 为飞地侧, 中断由 M 模式接受。同号会使两张卡在 PLIC 上无法区分
-- 默认基址均为 0 即禁用, 由 `PeripheralConfig.virtio_net_s_base` 与
-  `PeripheralConfig.virtio_net_m_base` 给出
-
-### 看门狗
-
-- 寄存器: WDOG_CTRL (0x00), WDOG_TIMEOUT (0x04), WDOG_COUNT (0x08), WDOG_KICK (0x0C);
-  每个 hart 一段, stride 0x10, 设备大小为 hart 数乘以 0x10
-- 计数单位是 `TIMER_FREQ` 个 tick, 依据宿主单调时钟, 由设备自带的守护线程等待至最早的
-  到期时刻, 寄存器写入与停止请求唤醒它重算
-- WDOG_CTRL bit0 使能, bit1 到期后自动重装; 复位值为 0, 即复位后不使能
-- WDOG_COUNT 只读; 写 WDOG_KICK 重装该 hart 的计数并撤销其到期标志
-- 任一 hart 到期时拉高中断线, 中断源编号 `WATCHDOG_IRQ = 4`, 由 PLIC 或 APLIC 投递;
-  设备不写 CLINT 的 msip
-- 基址取 0 即不注册该设备, 设备树中也不生成节点
-
-### 随机数发生器
-
-- 寄存器: DATA (0x00), STATUS (0x04), ID (0x0C)
-- DATA 只读, 按访问宽度返回 1、2、4 或 8 字节随机数
-- STATUS 的 bit0 恒为 1, 表示熵源就绪
-- ID 只读, 取值 0x43524E47
-
-### 关机与复位请求设备
-
-[pyremu/peripheral/power_ctrl.py](pyremu/peripheral/power_ctrl.py) 接收受调试程序的关机与复位请求.
-
-- 寄存器: CTRL (0x00), 写入 0x5555 请求关机, 写入 0x7777 请求复位
-- 其余取值以及其他偏移的写入被忽略; 本设备只写不读, 任何偏移读出为 0
-- 请求一经置位即保持, 由 `PowerCtrl.request` 读出
-- 请求置位时, 设备置位加速执行引擎的停止标志并置位唤醒事件, 使正在运行的一轮尽快退出到
-  Python 侧; 全部 hart 处于 WFI 等待时, 唤醒事件使该轮不再阻塞
-- 连续执行随后停止, 停止原因为 `RunStopReason.SHUTDOWN` 或 `RunStopReason.REBOOT`,
-  调试器据此报告并返回 REPL
-- 设备树中该设备声明为 `compatible = "syscon"`, 其下 `poweroff` 与 `reboot` 两个子节点分别为
-  `syscon-poweroff` 与 `syscon-reboot`, 以偏移 0 与上述取值指向该节点, 由 OpenSBI 或 Linux
-  的同名驱动经 regmap 写入
-- 基址取 0 即不注册该设备, 设备树中也不生成节点
-
-### 终端 I/O 桥接 (termio)
-
-[pyremu/termio/](pyremu/termio/) 在宿主 stdin/stdout 与 UART 之间做桥接: 宿主键入的
-字节经守护线程写入 UART 接收路径, UART 发送的字节回显到宿主 stdout。该桥接不实现
-Device 接口, 不属于内存映射外设, 由 Emulator 创建并注入 UART, 使 UART 在无宿主终端时
-仍可独立使用。
+- **UART** (SiFive NS16550 风格): TXDATA (0x00), RXDATA (0x04), TXCTRL (0x08), RXCTRL (0x0C), IE (0x10), IP (0x14), DIV (0x18). TXCTRL 与 RXCTRL 的 bit0 分别使能发送与接收. 发送方向按 QEMU 的 chardev 模型: 加速执行引擎只写发送环形缓冲区, Python 的 UART 待发送队列非阻塞提交到标准输出; 对端不可写时保留字节, 可写后重试, 连续 `TX_RETRY_LIMIT` 次无进展时丢弃并计数; 模拟器不做行缓冲, 行原子性由受调试程序的控制台锁保证.
+- **SPI 主控**: CTRL, STATUS, TXDATA, RXDATA, DIV; 写 TXDATA 时同时捕获到 RXDATA; STATUS 给出空闲与忙标志.
+- **I2C 主控**: CTRL, STATUS, DATA, ADDR, PRESCALE; 支持 START/STOP/ACK, 采用即时完成模型.
+- **GPIO**: INPUT_VAL, INPUT_EN, OUTPUT_EN, OUTPUT_VAL; 每个引脚可独立配置方向, 外部引脚值经 `set_pin()` 注入.
+- **virtio-mmio 传输层** ([virtio_mmio.py](pyremu/peripheral/virtio_mmio.py)): 0x000 至 0x0FF 为设备寄存器, 0x100 起为配置空间; 负责描述符链、可用环推进与已用环回写. 描述符链遍历中某一索引第二次出现即判定为环, 链长同时以队列长度为上界, 两种情况都返回失败. 块设备与网卡共用该层, 各自只保留设备语义.
+- **virtio 块设备**: [virtio_blk.py](pyremu/peripheral/virtio_blk.py), 中断号 `VIRTIO_BLK_IRQ = 1`.
+- **virtio 网卡**: [virtio_net.py](pyremu/peripheral/virtio_net.py), 队列 0 接收、队列 1 发送; 后端当前只实现回环. `VIRTIO_NET_S_IRQ = 2` 为宿主侧 (S 模式接受), `VIRTIO_NET_M_IRQ = 3` 为飞地侧 (M 模式接受); 同号会使两张卡在 PLIC 上无法区分.
+- **看门狗**: WDOG_CTRL, WDOG_TIMEOUT, WDOG_COUNT, WDOG_KICK; 每个 hart 一段, 步长 0x10. 计数单位是 `TIMER_FREQ` 个 tick, 依据宿主单调时钟, 由设备自带的守护线程等待至最早的到期时刻. 任一 hart 到期时拉高中断线, 中断源编号 `WATCHDOG_IRQ = 4`, 由 PLIC 或 APLIC 投递, 设备不写 CLINT 的 msip.
+- **随机数发生器**: DATA (0x00, 只读), STATUS (0x04, bit0 恒为 1), ID (0x0C, 取值 0x43524E47); DATA 按访问宽度返回 1、2、4 或 8 字节.
+- **关机与复位请求设备** ([power_ctrl.py](pyremu/peripheral/power_ctrl.py)): 向 CTRL (0x00) 写入 0x5555 请求关机, 写入 0x7777 请求复位; 请求一经置位即保持, 由 `PowerCtrl.request` 读出; 请求置位时置位引擎的停止标志与唤醒事件, 连续执行以 `RunStopReason.SHUTDOWN` 或 `REBOOT` 停止. 设备树中声明为 `compatible = "syscon"`, 其下 `poweroff` 与 `reboot` 子节点供 OpenSBI 或 Linux 的 regmap 驱动写入.
+- **引导 ROM** ([memory/bus.py](pyremu/memory/bus.py) 的 `BootRom`): 存放零阶段引导程序, 设备树位于基址加 `ROM_DTB_OFFSET`. ROM 的写访问由 `BootRom.write` 拒绝; 加速执行引擎遇到该访问时退出到 Python 侧处理.
+- **启动地址寄存器** ([boot_addr.py](pyremu/peripheral/boot_addr.py)): 每个 hart 一个 64 位寄存器, 偏移 `8 * hartid`; 引导 ROM 内的代码读取该寄存器取得下一级程序入口. 设备树中按节点名 `boot-address-reg` 识别.
+- **终端 I/O 桥接** ([pyremu/termio/](pyremu/termio/)): 在宿主 stdin/stdout 与 UART 之间转发字节; 不属于内存映射外设, 由 Emulator 创建并注入 UART, 负责后台线程的启动与停止.
 
 ### 默认 MMIO 地址
 
+默认值取自 `mk/` 下的配置分片, 由 `make __configs-gen` 写入 `pyremu/configs_gen.py`; 基址取 0 表示该设备不注册, 设备树中也不生成节点.
+
 | 设备 | 默认基址 | 大小 |
 |------|---------|------|
-| 关机与复位请求设备 | 0x0010_0000 | 4 KiB |
+| 引导 ROM | 0x4000_0000 | 128 KiB |
+| 启动地址寄存器 | 0, 即禁用 | 4 KiB |
+| 关机与复位请求设备 | 0, 即禁用 | 4 KiB |
 | CLINT | 0x0200_0000 | 64 KiB |
+| PLIC | 0x0C00_0000 | 按 hart 数计算 |
 | UART0 | 0x1000_0000 | 4 KiB |
-| SPI0  | 0x1000_1000 | 4 KiB |
-| I2C0  | 0x1000_2000 | 4 KiB |
-| GPIO0 | 0x1000_3000 | 4 KiB |
-| WDOG0 | 0x1000_4000 | 4 KiB |
-| CRNG0 | 0x1000_6000 | 4 KiB |
-| virtio-blk | 0, 即禁用 | 512 B |
-| virtio-net 宿主侧 | 0, 即禁用 | 512 B |
-| virtio-net 飞地侧 | 0, 即禁用 | 512 B |
+| virtio-blk | 0x1000_5000 | 512 B |
+| SPI0 / I2C0 / GPIO0 | 0, 即禁用 | 4 KiB |
+| WDOG0 | 0, 即禁用 | 按 hart 数计算 |
+| CRNG0 | 0, 即禁用 | 4 KiB |
+| virtio-net 宿主侧 / 飞地侧 | 0, 即禁用 | 512 B |
+| IMSIC / APLIC | 0, 即禁用 | 按 hart 数计算 |
 
-中断控制器的基址同为本配置的字段: `plic_base` 默认 0x0C00_0000, `imsic_m_base`、
-`imsic_s_base`、`aplic_s_base`、`aplic_m_base` 默认 0 即禁用。各基址取 0 均表示该设备不注册。
+中断控制器的基址同为本配置的字段: `plic_base`, `imsic_m_base`, `imsic_s_base`, `aplic_s_base`, `aplic_m_base`. `PYREMU_AIA=1` 时 `PlatformConfig.__post_init__` 把中断模式切换为 AIA 并采用 `configs_gen` 给出的 IMSIC 与 APLIC 基址.
 
 ## Flat Device Tree (FDT/DTB)
 
 [pyremu/utils/dev_tree/](pyremu/utils/dev_tree/) — 设备树的解析、读取、回写与生成.
 
-- `build.py` 使用 `libfdt.FdtSw` 顺序 API (`begin_node/end_node/property_string/property_u32/property`) 按平台配置构建设备树
-- `chip.py` 从芯片 DTS 文本读出平台参数; `rewrite.py` 以该树为底写入模拟器装配出的 RAM 窗口、保留区间与 `/chosen`, 交给受调试程序的设备树由此给出
-- `parser/` 是由 Zephyr Project 的 `dtlib.py` 拆分而来的 DTS 解析器, 版权声明与许可条款见同目录下的 LICENSE, 许可证为 BSD-3-Clause
-- Emulator 在初始化外设后可选通过 `build_default_dtb()` 生成 DTB 并加载到 RAM
-- `build_default_dtb()` 在写出 `/reserved-memory` 之前校验每个保留区间落在
-  `[ram_base, ram_base + ram_size)` 之内, 越界时以 `SystemExit` 报出区间与主存
-  范围; 保留区间落在主存之外时, 固件按该区间访问内存会触发存储访问故障
-- DTB 地址写入 `a1` (x11) 寄存器供固件使用
-
-## Testing
-
-共 3628 个用例, 分布于 11 个顶层测试文件与 11 个测试子目录, 计数取自
-`pytest --collect-only`。
-
-测试子目录仅在该子系统的测试源达到 1000 行及以上时建立; 未达到时合并为单个顶层
-文件, 文件名不带方向后缀, 例如 `test_preload.py` 与 `test_parse_elf.py`。
-
-顶层文件:
-
-| 文件 | 用例数 | 覆盖内容 |
-|------|-------|---------|
-| test_disasm.py | 95 | 所有指令格式反汇编, 含 R/I/S/B/U/J, CSR, 特权, AMO, 浮点与压缩 |
-| test_emulator.py | 59 | 多 hart 执行循环, 固件加载, 内存 dump, PC 推进, store 指令写入 RAM, AUIPC sign-extend 回归, M->S 模式切换, PMP 配置, WFI 低功耗等待, UART 输出, 汇编反汇编集成, GPR 值规范化回归, 多次 step 后跨 hart 状态不漂移 |
-| test_configs_aux.py | 17 | 配置辅助: 环境变量优先与回退 |
-| test_check_configs.py | 22 | mk/ 常量的合法性检查, 设备区间分配, 保留区间是否落在主存之内, 默认配置的越界保留区间在生成设备树时报错 |
-| test_stat.py | 30 | 性能统计调用包 |
-| test_wfi_wakeup.py | 16 | WFI 被跨核 MSIP 唤醒; 唤醒要求挂起中断在 mie 中使能 |
-| test_parse_elf.py | 14 | ELF/PE/raw 格式检测与解析, FirmwareSegment 模型 |
-| test_preload.py | 14 | Preloader 注入与 shellcode 片段 |
-| test_lottery_boot.py | 11 | 多 hart UART 行缓冲与 OpenSBI 彩票启动 |
-| test_preempt.py | 8 | 短时间片抢占下进程交替执行与结果正确性 |
-| test_multihart.py | 6 | 多 hart 启动与定时器中断 |
-
-子目录:
-
-| 目录 | 用例数 | 覆盖内容 |
-|------|-------|---------|
-| test_dbg/ | 1161 | test_mem 215, test_cli 158, test_base 112, test_sym_cmds 105, test_sym 100, test_bp 93, test_tlb_cache 56, test_reg 55, test_sym_elf_idx 43, test_utils 38, test_sym_loader 32, test_exec 38, test_mmu_view 28, test_status 25, test_sym_model 24, test_stk_frame 17, test_types 11, test_device_map 11. 断点, TLB 与 L2 缓存视图, 寄存器读写, 状态与 CSR 位域显示, 执行与快照回滚, 页表视图, 栈回溯, 调试器数据类型, 设备总线区间, 多来源符号 |
-| test_calc/ | 449 | test_compressed_diff 107, test_compressed 95, test_zbb 53, test_amo 46, test_instr 46, test_zba_zbs 38, test_alu 26, test_fpu 26, test_amo_encoding 12. 压缩指令及其与非压缩等效指令的差分, Zbb/Zba/Zbs 位操作, LR/SC 与 AMO, 整数与 F/D 浮点运算 |
-| test_ops/ | 359 | test_alu 144, test_ffi_layout 72, test_trap_isa 65, test_mem 44, test_compressed 20, test_engine_diff 12, test_cyclic_deps 2. 纯 Python 路径的算术与回退分支, 非法编码与扩展开关, 访存与跨页访问, 压缩指令差分, 与加速执行引擎的随机差分, FFI 结构布局与状态编组, generic_ops 的导入边界 |
-| test_trap/ | 327 | test_mem_fault 72, test_privilege 71, test_interrupt 49, test_wfi 48, test_delivery 36, test_stk_overflow 20, test_ecall 20, test_cause 9, test_sfence 2. trap cause code 编解码, `deliver_trap` M/S 投递与委派, mtvec/stvec direct/vectored, ECALL/EBREAK/MRET/SRET, CSR 特权级检查, 访存对齐/PMA 故障, 缺页异常, 定时器中断与 `stimecmp`, MSIP 投递与 mip/mie 跨 hart 隔离, WFI, 栈溢出 |
-| test_peripheral/ | 295 | test_virtio_blk 51, test_uart 42, test_virtio_net 41, test_bus 30, test_watchdog 28, test_i2c 25, test_gpio 21, test_power_ctrl 18, test_spi 17, test_crng 15, test_virtio_net_dtb 7. virtio 块设备与网卡, 描述符链成环保护, UART, 总线读写与地址区间列举, PMA 检查, 关机与复位请求, CRNG, 网卡设备树节点 |
-| test_interrupt/ | 248 | test_ipi_chain 52, test_imsic 49, test_plic 40, test_clint 28, test_aia_integration 24, test_aplic 12, test_controller 11, test_aia_config 10, test_aia_csr 7, test_irq_sink 7, test_native_plic_sync 5, test_aia 3. IMSIC, PLIC, APLIC, CLINT, IPI 投递链与 MSIP 清除, CLINT 硬件中断源的 mip 位撤除, AIA 配置与 CSR 门控, 加速执行引擎的 PLIC 状态同步 |
-| test_mem_access/ | 190 | test_pmp 76, test_mmu 68, test_mem_check_aux 35, test_pmp_smp 11. PTE 与 Sv39 三级页表遍历, 超级页, Bare 模式, 逐 hart 的 satp 与 MMU 模式, PMP 编解码与权限, 多 hart PMP 隔离, counteren 门控与跨页访问 |
-| test_cache/ | 146 | test_l2cache 45, test_mdid 43, test_tlb 20, test_l2cache_stress 18, test_cache_base 10, test_tlb_shootdown 6, test_l2_coherence 4. MDID CSR 与域隔离, L2 MESI 状态与回写, TLB 查找/替换/刷新, 跨核 TLB shootdown 同步与 TLB 事务跨批次保留 |
-| test_utils/ | 86 | test_isa 22, test_wrapper 17, test_str_aux 11, test_mask 10, test_file_ops 9, test_regname 7, test_tick 6, test_counter 4. 配置辅助, 异常装饰器, 位宽掩码, 格式化, 文件路径, 寄存器名称, 时钟, 计数器 |
-| test_dev_tree/ | 72 | test_dev_tree 50, test_dtb 18, test_initrd 4. 芯片设备树回写为 DTB, `/memory` 与 `/reserved-memory` 的 reg 编码, initramfs 接入 |
-| test_tools/ | 3 | test_parse_dbg_stats 3. 调试统计输出的解析 |
+- `build.py` 使用 `libfdt.FdtSw` 顺序 API 按平台配置构建设备树.
+- `chip.py` 从芯片 DTS 文本读出平台参数; `rewrite.py` 以该树为底写入模拟器装配出的 RAM 窗口、保留区间与 `/chosen`.
+- `parser/` 是由 Zephyr Project 的 `dtlib.py` 拆分而来的 DTS 解析器, 许可证为 BSD-3-Clause.
+- `build_default_dtb()` 在写出 `/reserved-memory` 之前校验每个保留区间落在 `[ram_base, ram_base + ram_size)` 之内, 越界时以 `SystemExit` 报出区间与主存范围.
+- DTB 地址写入 `a1` (x11) 寄存器供固件使用.
 
 ## Important design notes
 
-### FFI struct 布局锁定: Python ctypes ↔ Rust `#[repr(C)]` 同步
+### FFI struct 布局锁定: Python ctypes 与 Rust `#[repr(C)]` 同步
 
-`HartState`, `TlbEntry`, `InstrToBeExec` 等结构体通过 ctypes 跨越 FFI 边界传递.
-**两侧布局必须逐字节一致**, 否则 Rust 在错误偏移处读取字段 -> SIGBUS.
+`HartState`, `TlbEntry`, `InstrToBeExec` 等结构体通过 ctypes 跨越 FFI 边界传递, 两侧布局必须逐字节一致, 否则 Rust 在错误偏移处读取字段并触发 SIGBUS.
 
-Python 侧的 ctypes 定义不是手写的: [pyremu/_native/defs_aux.py](pyremu/_native/defs_aux.py)
-对两个 crate 执行 `cargo rustc --emit=llvm-ir -C debuginfo=2`, 从 LLVM IR 的 DI
-元数据读出每个 `#[repr(C)]` 结构体的字段名、字段顺序、字段类型与字节数, 以及每个
-未改名的导出函数的源码级返回类型与参数类型, 先写 `ffi_spec.json`, 再生成
-`defs_gen.py`. 两个生成物不入版本库.
+Python 侧的 ctypes 定义不是手写的: [defs_aux.py](pyremu/_native/defs_aux.py) 对两个 crate 执行 `cargo rustc --emit=llvm-ir -C debuginfo=2`, 从 LLVM IR 的 DI 元数据读出每个 `#[repr(C)]` 结构体的字段名、字段顺序、字段类型与字节数, 以及未改名的导出函数的源码级类型, 先写 `ffi_spec.json`, 再生成 `defs_gen.py`. 两个生成物不入版本库.
 
 - 重新生成: `make ffi-defs`; `make build-native` 在安装动态库之后自动执行该目标.
-- 改动结构体后的检查: `tests/test_ops/test_ffi_layout.py` 的 `TestFfiSpecDrift`
-  核对导出函数名集合与 Rust 源码一致, 并断言每个结构体的 `ctypes.sizeof`
-  等于 DI 元数据给出的字节数.
-- **array-of-structs, 非 struct-of-arrays**. `[TlbEntry; TLB_ENTRIES]` 在两侧必须是
-  连续条目数组, 不能拆成 `itlb_vpn[...] + itlb_ppn[...] + ...`; 生成器按 DI 的
-  字段类型逐个生成, 拆分即与 Rust 布局不符.
+- 改动结构体后的检查: [tests/test_ops/test_ffi_layout.py](tests/test_ops/test_ffi_layout.py) 的 `TestFfiSpecDrift` 核对导出函数名集合与 Rust 源码一致, 并断言每个结构体的 `ctypes.sizeof` 等于 DI 元数据给出的字节数.
+- **结构体数组, 非数组结构体**: `[TlbEntry; TLB_ENTRIES]` 在两侧必须是连续条目数组, 不能拆成分离字段; 生成器按 DI 的字段类型逐个生成.
 - 结构体字段的原子包装类型 (`Atomic<u64>` 等) 按其中的标量类型参与 ctypes 布局.
 
-**教训**: 初次实现 Phase B 时, Rust 侧新增 `itlb: [TlbEntry; 32]` 但 Python 侧误用
-分离数组布局. 旧测试因 `PYREMU_NATIVE_BATCH=0` 从未触发 native batch -> 静默通过.
-首次固件启动才暴露 SIGBUS. 参见 [docs/changelogs/2026-07.md](docs/changelogs/2026-07.md) 2026-07-05 条目.
+### GPR 值的 64 位规范化与 Python 位运算
 
-### GPR 值的 64-bit 规范化与 Python 位运算陷阱
+Python 的任意精度整数在位运算 (`|`, `&`, `^`) 中表现不同于有限位宽硬件: 负 Python int 携带无限个前导 `1`, 而 64 位掩码后的正 int 只保留低 64 位, 两者 `==` 不相等, 即使代表同一硬件位模式.
 
-Python 的任意精度整数在位运算 (`|`, `&`, `^`) 中表现不同于有限位宽硬件:
-负 Python int (如 `-805306368`) 在位运算中携带无限个前导 `1`, 而 64-bit 掩码
-后的正 int (如 `0xFFFFFFFFD0000000`) 仅保留低 64 位, 两者 `==` 不相等—
-即使它们代表同一硬件 bit pattern.
-
-**当前策略**: `_sext(val, bits)` 对 `bits<=64` 归一化返回值为 `[0, 2^64)` 范围内的
-无符号 Python int. 所有 RISC-V 立即数和 32-bit 操作的结果写入 GPR 前均经过此规范化.
-使用 `_sint64()` / `_uint64()` ctypes 包装器进行有符号/无符号比较时传入规范化值同样正确.
-
-**相关修复**: [docs/changelogs/2026-06.md](docs/changelogs/2026-06.md) — 2026-06-19 `_sext()` 规范化 + BEQ/BNE 误判.
+**当前策略**: [utils/mask.py](pyremu/utils/mask.py) 的 `sext(val, bits)` 对 `bits <= 64` 归一化返回 `[0, 2^64)` 范围内的无符号 Python int. 所有 RISC-V 立即数与 32 位操作结果写入 GPR 前均经过此规范化; 需要按有符号数比较时使用 `sint64()` 包装.
 
 ### CSR 写入与 property setter 副作用
 
-部分 CSR 寄存器 (如 `satp`) 在写入时需要触发副作用 (更新缓存的 MMU 模式).
-`HartWithRegs` 通过 property setter 封装了这些副作用. 但 CSR 指令 (`csrrw` / `csrw` 等)
-通过 `write_csr()` 方法直接设置 `csrs[name].val`, 会绕过 property setter.
+部分 CSR (如 `satp`) 在写入时需要触发副作用 (更新缓存的 MMU 模式). `HartWithRegs` 通过 property setter 封装了这些副作用. CSR 指令 (`csrrw` / `csrw` 等) 经 `write_csr()` 直接设置 `csrs[name].val` 会绕过 property setter.
 
-**当前修复**: [hart.py:149-156](pyremu/core/hart.py#L149) — `write_csr()` 对 `satp` 显式路由到
-`self.satp_val = val` (经 property setter). 若后续新增有副作用的 CSR, 需同步更新此白名单.
+**当前实现**: [hart.py:460-476](pyremu/core/hart.py#L460) — `write_csr()` 对 `satp` 显式路由到 `self.satp_val = val`. 若后续新增有副作用的 CSR, 需同步更新此白名单.
 
 ```python
 # ❌ 直接写 CSR 对象 — 绕过 satp_val setter, _mmu_mode 不更新
@@ -652,143 +391,84 @@ self.satp_val = val
 
 ### SFENCE.VMA 编码
 
-SFENCE.VMA 指令的 funct12 编码为 **0x120** (funct7=0b0001001 在 bits[31:25],
-rs2=0 时; 若 rs2≠0, funct12 = 0x120 | rs2). 非 0x104.
+SFENCE.VMA 的 funct12 编码为 **0x120** (funct7=0b0001001 在 bits[31:25], rs2=0 时; rs2 非 0 时 funct12 = 0x120 | rs2), 不是 0x104. SFENCE.VMA 刷新全部 hart 的 itlb 与 dtlb; 在 `csrw satp` 之后必须执行 `sfence.vma zero, zero` 使地址翻译模式切换生效.
 
-SFENCE.VMA 刷新全部 hart 的 itlb 和 dtlb. 在 `csrw satp` 之后必须执行
-`sfence.vma zero, zero` 以生效地址翻译模式切换.
+### S 模式陷态处理函数的 sscratch 交换
 
-### sscratch 交换: S 模式 trap handler 栈安全
+U 模式触发 trap 时 sp 指向 U 模式栈, 可能已在保护页内; 陷态处理函数直接使用 sp 会二次触发页错误. 入口执行 `csrrw sp, sscratch, sp` 完成 S 模式栈与故障时 sp 的交换, 退出前再用一次 `csrrw sp, sscratch, sp` 恢复.
 
-当 U 模式触发 trap (如 StorePageFault) 时, sp 指向 U 模式栈 (可能已在保护页内).
-若 trap handler 直接使用 sp, 会二次触发页错误. 标准解决是 sscratch 交换:
+### Sv39 页表 identity 映射
 
-```asm
-# S 模式入口:
-    la   t0, stack_top_s
-    csrw sscratch, t0       # sscratch ← S 栈顶
-    sret
-
-# trap handler 第一条指令:
-s_trap_handler:
-    csrrw sp, sscratch, sp   # sp ↔ sscratch (sp=S栈, sscratch=故障时U sp)
-    addi sp, sp, -96
-    ...
-    # 退出前恢复:
-    csrr t0, sscratch
-    sd   t0, 72(sp)          # 保存故障时 sp
-    ...
-    la   t0, stack_top_s
-    csrw sscratch, t0        # 恢复 sscratch 指向 S 栈 (供下次 trap)
-    ld   t0, 72(sp)
-    csrw sscratch, t0
-    addi sp, sp, 96
-    csrrw sp, sscratch, sp   # sp = 故障时 sp, sscratch = S 栈顶
-    sret
-```
-
-### Sv39 页表 identity 映射 (汇编)
-
-在固件中手工构建 Sv39 页表时, PPN 值必须与物理地址匹配. 页表自身在 BSS 中的
-物理地址决定其 PPN. 计算 PTE 值时, 使用 `make_pte` 公式:
-
-```python
-def make_pte(flags, ppn):
-    val = flags
-    val |= (ppn & 0x3FF) << 10  # PPN[9:0]  -> bits[19:10]
-    val |= ((ppn >> 10) & 0x1FF) << 20  # PPN[18:10] -> bits[28:20]
-    val |= ((ppn >> 19) & 0x1FFFFFFF) << 29  # PPN[43:19] -> bits[53:29]
-    return val
-```
-
-关键: `li` 伪指令加载大于 32 位的常量时可能展开为复杂的指令序列,
-在调试时建议用 objdump 确认实际编码, 或用移位+OR 显式构造.
-
-### UART 输入: 三层架构
-
-UART RX 通过三层解耦实现鲁棒的字符输入:
+手工构建 Sv39 页表时, PPN 必须与物理地址匹配. PTE 的编码为:
 
 ```
-UART RXDATA ──poll──-> ring buffer ──getc──-> line buffer ──parse──-> 结果
-  (IP.rxwm)         (64B FIFO)   (阻塞)    (退格编辑)     (宽松)
+val = flags
+    | ((ppn & 0x3FF) << 10)
+    | (((ppn >> 10) & 0x1FF) << 20)
+    | (((ppn >> 19) & 0x1FFFFFFF) << 29)
 ```
 
-- `uart_poll`: 检查 UART IP.rxwm, 搬运到 ring buffer (单次上限防饿死)
-- `uart_getc`: 从 ring buffer 取字节, 空时先调 poll 再重试
-- `readline`: 逐字节读取, 遇 `\n`/`\r` 终止, 支持 BS (0x08) / DEL (0x7F) 退格编辑并回显 `\b \b`
-- `parse_int_simple`: 从 null 结尾字符串收集连续数字字符, 转换为整数; 无数字时报错
+`li` 伪指令加载大于 32 位的常量时可能展开为多条指令, 调试时用 objdump 确认实际编码, 或用移位与按位或显式构造.
+
+### UART 输入的三层结构
+
+```
+UART RXDATA --poll--> 环形缓冲区 --getc--> 行缓冲 --parse--> 结果
+  (IP.rxwm)          (64 B)      (阻塞)   (退格编辑)
+```
+
+- `uart_poll`: 检查 UART 的 `IP.rxwm`, 把字节移入环形缓冲区, 单次移入的字节数设有上限.
+- `uart_getc`: 从环形缓冲区取字节, 为空时先调用 poll 再重试.
+- `readline`: 逐字节读取, 遇 `\n` 或 `\r` 终止, 支持 BS (0x08) 与 DEL (0x7F) 退格编辑并回显 `\b \b`.
+- `parse_int_simple`: 从以 null 结尾的字符串收集连续数字字符并转换为整数, 无数字时报错.
 
 ### medeleg 委派: 页错误需显式委派
 
-仅委派 `ECALL from U-mode` (bit 8) 不足以保证 S 模式能捕获 U 模式页错误.
-必须同时委派:
-
-```asm
-li   t0, (1 << 8)    # ECALL from U-mode
-ori  t0, t0, (1 << 12)  # InstrPageFault
-ori  t0, t0, (1 << 13)  # LdPageFault
-ori  t0, t0, (1 << 15)  # StPageFault
-csrw medeleg, t0
-```
-
-未委派的页错误会路由到 M 模式, M 模式 handler 若仅做 `mepc+4; mret`, 则错误
-被静默跳过 (指令不执行但无任何可见效果, 保护页形同虚设).
-
+仅委派 `ECALL from U-mode` (bit 8) 不足以保证 S 模式捕获 U 模式页错误, 还必须委派 InstrPageFault (bit 12)、LdPageFault (bit 13) 与 StPageFault (bit 15). 未委派的页错误路由到 M 模式; M 模式的处理函数若仅做 `mepc+4; mret`, 错误会被静默跳过, 保护页形同虚设.
 
 ### 每个 bug 修复必须附带回归测试
 
-项目中发现的每一个 bug, 在修复后必须同步补充至少一个根因等价的测试用例，用于确保后续任何代码修改不会再次引发相似的问题.
+每一个 bug 在修复后必须同步补充至少一个根因等价的测试用例:
 
-测试用例要求:
-- 针对该缺陷的触发条件构造, 使缺陷存在时该用例失败
-- 如涉及位掩码/偏移量, 选择能使修前/修后产生不同结果的具体值
+- 针对该缺陷的触发条件构造, 使缺陷存在时该用例失败.
+- 如涉及位掩码或偏移量, 选择能使修前与修后产生不同结果的具体值.
+- 不得去除有效修复, 重新复现失败以证明修复的有效性.
 
-不得去除有效修复，重新复现失败以证明修复的有效性.
+反例: 已有的 `test_megapage_ppn_mask_regression` 使用 `PPN=0xABCD0` (bit 9=0), 而缺陷恰在 bit 9=1 时触发, 故未能拦住 Sv39 2 MiB 掩码回归. 正例: [test_mem_access/test_mmu.py](tests/test_mem_access/test_mmu.py) 的 `test_megapage_ppn_bit9_preserved` 使用真实触发值 `PPN=0x80200`, 并显式断言 `pa != old_buggy_pa`.
 
-反例 — 已有的 `test_megapage_ppn_mask_regression` 使用 `PPN=0xABCD0` (bit 9=0),
-而 bug 恰好在 bit 9=1 时触发, 因此该测试未能拦住 Sv39 2 MiB 掩码回归.
-
-正例 — [test_mem_access/test_mmu.py](tests/test_mem_access/test_mmu.py) `test_megapage_ppn_bit9_preserved`:
-使用真实触发值 `PPN=0x80200` (bit 9=1), 且追加了显式断言 `pa != old_buggy_pa`
-确保旧掩码产生的错误值不再出现.
-
-### 注释与用语规范
+## 注释与用语规范
 
 - 注释用中文书写; 标识符、接口名与代码引用保留英文原文, 不在同一句中中英混排.
-- 中文句子里只允许出现公认的专业缩略语 (协议如 TCP/DNS, 算法如 SM4/ZUC)、编程语言名与
-  内置数据结构名 (Python 的 bytearray 等); 其余英文一律换成公认译名: 写"环形缓冲区"不写ring, 写"接收缓冲区"；不写 recv, 写"尽力而为"不写 best-effort.
-- 缩略语必须能独立指代清楚对象。例如，使用"L2 缓存"或"二级缓存", 不准单独写"L2"。且中途的对现象的表述必须唯一、清晰、连贯一致, 层层递进; 不准在中途变换说法或重复叙述所指代的概念. 
-- 不得使用比喻、拟人与口语化表述; 动作一律用标准动词 (创建/进入/恢复/终止/读取/写入/删除/移除).
-	例 — 一律不准使用以下说法, 而应替换为“写作”后的表述:
-	`回归背景` 与 `— 回归 <名词短语>` 写作直接说明该用例覆盖的行为, 如"FIFO 被填满后引起输入停顿的回归测试";
-	`尾字节` 写作剩余的字节;
-	`水位` 写作 FIFO 占用量与比较阈值 rxcnt 的大小关系;
-	`读走`、`搬走`、`腾出` 写作读出、写入、空出;
-	`送达` 写作进入;
-	`滞留` 写作留在;
-	`兜底` 写作该分支的实际行为, 如"poll 超时后仍排空";
-	`解除半边缺失` 写作 ``can_rx()`` 在 FIFO 满时暂停投递, 恢复投递的另一半缺失;
-	`回显卡死` 写作回显停滞;
-	`落点` 写作投递目标;
-	`写入路径锁存` 写作 IP 在读取时按 FIFO 当前占用与比较阈值算出, 不在写入时置位.
+- 中文句子里只允许出现公认的专业缩略语 (协议如 TCP/DNS, 算法如 SM4/ZUC)、编程语言名与内置数据结构名; 其余英文一律换成公认译名: 写"环形缓冲区"不写 ring, 写"接收缓冲区"不写 recv, 写"尽力而为"不写 best-effort.
+- 缩略语必须能独立指代清楚对象: 使用"L2 缓存"或"二级缓存", 不单独写"L2". 同一现象的表述必须唯一、清晰、连贯一致, 不中途变换说法或重复叙述.
+- 不得使用比喻、拟人与口语化表述; 动作一律用标准动词 (创建/进入/恢复/终止/读取/写入/删除/移除). 一律不准使用以下说法, 应改用列出的表述:
+  - `回归背景` 与 `— 回归 <名词短语>` 写作直接说明该用例覆盖的行为, 如"FIFO 被填满后引起输入停顿的回归测试";
+  - `尾字节` 写作剩余的字节;
+  - `水位` 写作 FIFO 占用量与比较阈值 rxcnt 的大小关系;
+  - `读走`、`搬走`、`腾出` 写作读出、写入、空出;
+  - `送达` 写作进入;
+  - `滞留` 写作留在;
+  - `兜底` 写作该分支的实际行为, 如"poll 超时后仍排空";
+  - `解除半边缺失` 写作 `can_rx()` 在 FIFO 满时暂停投递, 恢复投递的另一半缺失;
+  - `回显卡死` 写作回显停滞;
+  - `落点` 写作投递目标;
+  - `写入路径锁存` 写作 IP 在读取时按 FIFO 当前占用与比较阈值算出, 不在写入时置位.
 - 中断的响应状态写作"打开/使能/屏蔽/关闭", 中断没有"放开"这一动作.
 - 不使用使 IDE 意外高亮的字符; 不把 `->` 当作"变为"使用, 写作"变为"或直接引用原文.
-- 同一概念在全项目只用同一个词, 不做同义替换; 同一事物的表述不因文件而异, 下面术语表登记的词在全项目一律照写.
-- 括号只用于枚举返回值、参数这类独立信息。这与数学中向量记法同理, 与函数返回值的语义相符; 不准用括号接着阐述已经讲完的内容, 也不准在括号里补充说明.
+- 同一概念在全项目只用同一个词, 不做同义替换; 术语表登记的词在全项目一律照写.
+- 括号只用于枚举返回值、参数这类独立信息; 不准用括号接着阐述已经讲完的内容, 也不准在括号里补充说明.
 - 不准新造概念: 一处表述若需要自造名词才能成立, 说明该处没写清事实, 改为直接描述代码的行为, 或先取得同意再引入该名词.
 - 数学公式另起一行, 并在该行原有缩进之上再缩进一级.
-- 改动一处注释, 必须同时检查该处整段注释是否违反本规范, 一次性改到位; 只改被点到的那一句, 等于把一个不全面的修改留在原处. 并且，必须核对该处描述的行为与当前代码是否仍然一致; 确实过期的注释一并更新, 不得只改措辞而留下与代码不符的陈述.
-- 当多个不同场景需要借用同一术语时, 必须为各个场景说明清楚所指代的对象, 如 2 MB 内存映射槽位、提供给 hart 的可用内存槽位.
-- 涉及偏序关系、区间比较、取模以及周期性等概念，需从数学描述的角度出发开展合理的叙述。例如，使用“以256作为取模对象，获取到0~255的可用区间或可用周期”，而不准使用回转、回绕等不准确的描述方法。
-- 不使用没有客观标准的修饰语或不科学的同义改写: 一句话要么给出公认可核查的事实或理由, 要么删掉而不使用. 
-	例 — `老式函数定义` 与 `不带原型的函数定义` 都不写, 该处要说明的是"参数声明写在参数表之后, C99 起不再合法, 故需 -std=gnu89".
+- 改动一处注释, 必须同时检查该处整段注释是否违反本规范, 一次性改到位, 并核对该处描述的行为与当前代码是否仍然一致.
+- 当多个场景需要借用同一术语时, 必须说明各自所指代的对象, 如 2 MB 内存映射槽位、提供给 hart 的可用内存槽位.
+- 涉及偏序关系、区间比较、取模以及周期性的概念, 从数学描述的角度叙述, 例如"以 256 作为取模对象, 得到 0 到 255 的可用区间"; 不使用回转、回绕等描述.
+- 不使用没有客观标准的修饰语或不科学的同义改写: 一句话要么给出可核查的事实或理由, 要么删掉.
 - 新增概念时在本表登记, 表中已有的概念一律按规范用词书写.
-- 中文没有权威译名的外来术语, 在每份文件首次出现处写作「中文译名(英文原文)」, 如 球算术(ball arithmetic), 其后一律只写中文译名; 此处的括号是术语的首次声明.
-- 内核侧输出的日志 (驱动 `pr_err`/`pr_info`/`dev_*`, M 模式 `sbi_printf` 等, 最终进入dmesg) 或缺乏UTF8编解码器支持的场景，一律只准用 ASCII 字符, 不得出现中文或其余非ascii字符。
-- 布尔变量与布尔参数一律以 `is_` 或 `has_` 前缀声明, 不准拿名词、模式名或缩写直接充当布尔名 (不写 `mmode`, 写 `is_mmode`)。
-- 中文没有权威译名时, 不准改用比喻的方式命名或指代。一个动作或对象直述即可说清时, 就直述: 写"投递目标", 不写"落点"。
-- 注释只写该处代码当前的行为与约束。不准写本次改动的理由与命名取舍, 也不准在注释里替自己的措辞辩护: 命名是否恰当由评审判定, 注释不为此陈述理由。
-- 成对的概念 (M 域与 S 域、源与目标、读与写) 在配置字段、参数与常量上必须同时命名到位: 新增其中一个时, 既有的那个必须一并改为对称命名, 同一提交内改完。不准留下一个笼统名 (如 `aplic_base`) 与一个新造的专指名 (如 `aplic_m_base`) 并存。
+- 中文没有权威译名的外来术语, 在每份文件首次出现处写作「中文译名(英文原文)」, 其后只写中文译名.
+- 内核侧输出的日志 (驱动 `pr_err`/`pr_info`/`dev_*`, M 模式 `sbi_printf` 等, 最终进入 dmesg) 或缺乏 UTF-8 编解码器支持的场景, 一律只准用 ASCII 字符.
+- 布尔变量与布尔参数一律以 `is_` 或 `has_` 前缀声明, 不拿名词、模式名或缩写直接充当布尔名 (不写 `mmode`, 写 `is_mmode`).
+- 注释只写该处代码当前的行为与约束. 不写本次改动的理由与命名取舍, 也不在注释里替自己的措辞辩护.
+- 成对的概念 (M 域与 S 域、源与目标、读与写) 在配置字段、参数与常量上必须同时命名到位: 新增其中一个时, 既有的那个一并改为对称命名, 同一提交内改完.
 
 术语表:
 
@@ -800,8 +480,8 @@ csrw medeleg, t0
 | 进程或 hart 之间的同步点 | 同步屏障 | 栅栏 |
 | 被试探或被攻击的飞地 | 目标飞地 | 受害者 |
 | 事件的最终状态 | 结果、最终状态 | 收场、告终 |
-| 2 MiB 内存 | 分区; 块; 页; | 块页、槽 |
-|数组下标|索引、槽位|id|
+| 2 MiB 内存 | 分区; 块; 页 | 块页、槽 |
+| 数组下标 | 索引、槽位 | id |
 | 限定进程或线程只在指定的 hart 上运行 | 绑定 | 钉、钉住、固定 |
 | 任务在某 hart 上执行 | 运行在 | 落在 |
 | 被模拟执行的程序与操作系统 | 受调试程序 | 客机、guest |
@@ -811,55 +491,44 @@ csrw medeleg, t0
 | 乘加指令并到同一指令前缀 | 合并、整合 | 融合 |
 | 以中点与半径表示一个数及其误差界的算术 | 球算术 | 球体算术 |
 | 算得值与真值之差; 数值比较所用的判定阈值 | 误差、误差界; 判定阈值 | 容差、公差、容限、偏差 |
-|用于判定真或者假的变量|判定|门控|
-|代数上的变形、某种数值需要按单位来表示成对应的形式|换算|折算|
+| 用于判定真或者假的变量 | 判定 | 门控 |
+| 代数上的变形、某种数值需要按单位来表示成对应的形式 | 换算 | 折算 |
 
 ## Changelog
 
-关键 bug 修复记录在 [docs/CHANGELOG.md](docs/CHANGELOG.md) 与 [docs/changelogs/](docs/changelogs/) 中, 包含:
-- `_sext()` 返回负 Python int 导致 BEQ/BNE 误判 — 规范化到 `[0, 2^64)`
-- SFENCE.VMA funct12 编码错误 (0x104 -> 0x120)
-- `csrw satp` 绕过 `_mmu_mode` 更新
-- TLB 不可迭代 (缺少 `__iter__`)
-- C.JALR / CSRRW 等 rd==rs1 读写竞争
+关键 bug 修复记录在 [docs/CHANGELOG.md](docs/CHANGELOG.md) 与 [docs/changelogs/](docs/changelogs/) 中.
 
-**归档格式**: `docs/CHANGELOG.md` 仅作索引, 条目按月存放于 [docs/changelogs/](docs/changelogs/)
-(`YYYY-MM.md`, 最新在前)。新增修复记录写入当月文件顶部, 当月文件不存在时新建并在索引表登记。
+**归档格式**: `docs/CHANGELOG.md` 仅作索引, 条目按月存放于 [docs/changelogs/](docs/changelogs/) (`YYYY-MM.md`, 最新在前). 新增修复记录写入当月文件顶部; 当月文件不存在时新建并在索引表登记.
 
 ## Code style
 
-- **函数签名**: 左括号 `(` 和返回类型 `) -> Type:` 各自独占一行, 参数逐行缩进.
-- **注释**: 架构/设计原理/"为什么"使用中文; 行内注释可使用任一语言.
+- **函数签名**: 左括号 `(` 与返回类型 `) -> Type:` 各自独占一行, 参数逐行缩进.
+- **注释**: 架构与设计原理用中文; 行内注释可使用任一语言.
 - **行宽**: 80 字符 (ruff line-length = 80).
-- **Imports**: isort 排序, `combine-as-imports = true`. 所有导入必须在文件开头, 禁止在函数内部 import.
+- **Imports**: isort 排序, `combine-as-imports = true`; 所有导入位于文件开头, 禁止在函数内部 import.
 - **ruff 规则**: F, E, N, I, W, PL, PERF (忽略 E731 单行 lambda, PLR2004 魔数比较).
-- **禁止导入私有符号**: 不 `from module import _PrivateName`, 也不以 `module._private` 的形式跨模块取私有属性;
-  面内私有映射直接在调用点内联.
-- **私有符号的导出范围**: 需要被其它模块引用的私有变量一律改为公开全局变量, 即去掉前导下划线;
-  暂时没有被任何代码引用的全局变量保持私有命名. 判据是"是否被本模块之外引用", 不是"是否是全局变量".
-- **禁止用 `as` 起别名**: 不写 `import package as alias`, 也不写 `from module import name as alias`.
-  引用时使用包名加成员全名: `package.member`, 或 `from module import member` 后直接用其本名.
-  本模块已定义同名符号时, 首选取模块全名引用, 如 `from package import module` 后写 `module.member`.
-  确需起别名时, 别名不得带前导下划线形成私有变量, 且应当以适当、公认的缩略方式给出.
-- **新增函数的位置**: 先判定它与调用方是否无关; 无关的函数放入公共模块, 由各调用方导入,
-  不因方便而留在本次改动的文件里. 与某个操作类共享状态时才作为该类的成员函数.
+- **禁止导入私有符号**: 不 `from module import _PrivateName`, 也不以 `module._private` 的形式跨模块取私有属性; 面内私有映射直接在调用点内联.
+- **私有符号的导出范围**: 需要被其它模块引用的私有变量一律去掉前导下划线; 没有被本模块之外引用的全局变量保持私有命名.
+- **禁止用 `as` 起别名**: 不写 `import package as alias`, 也不写 `from module import name as alias`. 引用时使用包名加成员全名, 或 `from module import member` 后直接用其本名. 本模块已定义同名符号时, 首选取模块全名引用.
+- **新增函数的位置**: 与调用方无关的函数放入公共模块, 由各调用方导入; 与某个操作类共享状态时才作为该类的成员函数.
 - **测试命名**: `test_<what>_<outcome>` 或 `test_<outcome>`.
 - **文件行数上限**: 功能代码 (非测试) 单文件不超过 1500 行; 超过则拆分为 mixin 或模块.
-- **函数行数上限**: 承载业务逻辑的函数 (非测试/命令分发/配置) 不超过 80 行; 超出则提取辅助函数.
-- **重构文件的安全流程**: 1) 复制旧文件为 `.txt` 后缀 (避免 Python 模块发现冲突)
-  1) 在新文件上修改 3) `pytest` 验证全部通过 4) 删除 `.txt` 旧文件.
-- **删除文件原则**: 功能已被替代的空壳文件应删除, 并清理所有引用和文档.
+- **函数行数上限**: 承载业务逻辑的函数 (非测试、命令分发、配置) 不超过 80 行; 超出则提取辅助函数.
+- **重构文件的安全流程**: 1) 复制旧文件为 `.txt` 后缀 (避免 Python 模块发现冲突) 2) 在新文件上修改 3) 用 pytest 验证全部通过 4) 删除 `.txt` 旧文件.
+- **删除文件原则**: 功能已被替代的空壳文件应删除, 并清理所有引用与文档.
 
-对于汇编文件的编写，不能将多条语句压在一行作为某种功能的定义。
+对于汇编文件, 不能将多条语句压在一行作为某种功能的定义.
 
-错误用法：
+错误用法:
+
 ```asm
     li t0, 10; divu t1, s0, t0; remu t2, s0, t0
     addi t2, t2, '0'; sb t2, 0(s1); addi s1, s1, -1; mv s0, t1
     bnez s0, putdec_loop
 ```
 
-正确用法：
+正确用法:
+
 ```asm
     li t0, 10
     # 计算除法结果与余数
@@ -874,104 +543,58 @@ csrw medeleg, t0
     bnez s0, putdec_loop
 ```
 
-### 异常处理: 在源头封装, 而非在各调用方分散
+### 异常处理: 在源头封装
 
-当多个调用方围绕同一 API 重复 try/except 时, 应在 API 层提供安全包装:
-
-```python
-# 合理的做法
-@seize_err_if_any()
-def foo(): ...
-# 不太合理的做法
-def foo():
-    try:
-        ...
-    except Exception as e:
-        print(e)
-        return
-```
+当多个调用方围绕同一 API 重复 try/except 时, 应在 API 层提供安全包装 (如 `Bus.try_read`), 而不是在各调用方分散处理.
 
 ## Error handling
 
-[utils/wrapper.py](pyremu/utils/wrapper.py) 提供以下装饰器:
+[utils/wrapper.py](pyremu/utils/wrapper.py) 提供以下装饰器与上下文管理器:
 
-| 装饰器 | 作用 | 适用场景 |
+| 名称 | 作用 | 适用场景 |
 |--------|------|---------|
-| `@seize_err_if_any(logger_enable=True)` | 捕获所有异常, 记录 traceback, 返回 `None` | 通用兜底 |
+| `@seize_err_if_any(logger_enable=True)` | 捕获所有异常, 记录 traceback, 返回 `None` | 通用处理 |
 | `@die_if_err` | 捕获异常, 打印 traceback, `sys.exit(1)` | 致命错误 |
 | `@seize_val_err(msg)` | 捕获 `ValueError`, 经 `self._err` (Rich) 或 `print` 报告 | 用户输入非法整数 |
-| `@silent_on_err` | 静默忽略异常, 返回 `None` | best-effort 操作 |
-| `@print_exc_on_err` | 捕获异常并通过 Rich Console 打印 traceback | IO 操作失败时展示详情 |
+| `@silent_on_err` | 静默忽略异常, 返回 `None` | 可安全忽略的操作 |
+| `@print_exc_on_err` | 捕获异常并通过 Rich Console 打印 traceback | I/O 操作失败时展示详情 |
+| `with raise_as(exc_types, replacement):` | 捕获指定异常并改抛 replacement, 原异常保留为 `__cause__` | 把底层异常转换为本层异常 |
 
 **装饰器设计约定**:
-- 命名遵循 `seize_*` 前缀 (与已有 `seize_err_if_any` 一致)
-- 用于实例方法时, 优先通过 `self._err` / `self._console` (Rich) 输出; 仅在没有这些属性时降级为 `print`
-- 优先考虑在 API 源头提供安全方法 (如 `Bus.try_read`), 而非在各调用方使用 `@silent_on_err`
+- 命名遵循 `seize_*` 前缀.
+- 用于实例方法时, 优先通过 `self._err` / `self._console` (Rich) 输出; 没有这些属性时降级为 `print`.
+- 优先在 API 源头提供安全方法, 而非在各调用方使用 `@silent_on_err`.
 
 ## Dependencies
 
 - **lief** — ELF/PE 解析
-- **libfdt** (pylibfdt) — 设备树 (FDT/DTB) 生成
-- **rich** — 调试器终端 UI (Table, Panel, Console)
-- **prompt-toolkit** — 调试器 REPL (历史, 补全)
+- **libfdt** (pylibfdt) / **pyfdt** — 设备树的生成与节点树操作
+- **rich** / **prompt-toolkit** — 调试器终端界面与 REPL
 - **loguru** — 日志 (仅 CLI 入口使用)
-- **pytest** / **pytest-cov** / **pytest-timeout** — 测试框架 (每个用例的超时取 `pyproject.toml` 的 `timeout = 10` 秒)
-- **pyyaml** — 平台配置文件反序列化 (YAML)
-- **ruff** — lint & format
+- **pyyaml** — 平台配置文件反序列化
+- **libfsapfs-python**, **libfshfs-python**, **libfsntfs-python** — APFS/HFS+/NTFS 磁盘映像解析
+- **pytest** / **pytest-cov** / **pytest-timeout** — 测试框架 (每个用例超时取 `pyproject.toml` 的 `timeout = 10` 秒)
+- **ruff** — 代码检查与格式化
 
 ## Packaging
 
-`uv build` 产出平台轮子 (`py3-none-<平台>`), 内含 `libdecode.so`、`libtermio.so`
-与生成物 `configs_gen.py`、`ffi_spec.json`、`defs_gen.py`; 安装后
-`native_available()` 为真. 安装后提供 `rvdb` 命令, 入口为
-`pyremu.debugger:debugger`.
+`uv build` 产出平台轮子 (`py3-none-<平台>`), 内含 `libdecode.so`、`libtermio.so` 与生成物 `configs_gen.py`、`ffi_spec.json`、`defs_gen.py`; 安装后 `native_available()` 为真. 安装后按 `pyproject.toml` 的 `[project.scripts]` 注册控制台命令, 入口为 `pyremu.debugger:debugger`.
 
-构建前无须手工生成: [setup.py](setup.py) 的 `build_py` 按需执行
-`make __configs-gen`, `make pyremu/_native/cpu/src/configs_gen.rs`,
-`cargo build --release` 与 `defs_aux.py`; 产物已存在且新于源码时跳过, editable
-安装不会重复编译. 构建要求 make、Rust 工具链与网络, `Cargo.lock` 中的
-`softfloat-pure` 为 git 依赖; `PYREMU_CARGO_OFFLINE=1` 给 `cargo build` 加
-`--offline`, 使用本机缓存或 vendor 目录.
+构建前无须手工生成: [setup.py](setup.py) 的 `build_py` 按需执行 `make __configs-gen`、生成 `pyremu/_native/cpu/src/configs_gen.rs`、`cargo build --release` 与 `defs_aux.py`; 产物已存在且新于源码时跳过. 构建要求 make、Rust 工具链与网络, `Cargo.lock` 中的 `softfloat-pure` 为 git 依赖; `PYREMU_CARGO_OFFLINE=1` 给 `cargo build` 加 `--offline`.
 
-`PYREMU_PURE_WHEEL=1 uv build --wheel` 产出 `py3-none-any` 的纯 Python 轮子:
-不含两个动态库, 保留生成物 `configs_gen.py`、`ffi_spec.json`、`defs_gen.py`,
-安装后 `native_available()` 为假, 计算走纯 Python 实现.
+`PYREMU_PURE_WHEEL=1 uv build --wheel` 产出 `py3-none-any` 的纯 Python 轮子: 不含两个动态库, 保留生成物; 安装后 `native_available()` 为假, 计算走纯 Python 实现.
 
-sdist 含 Rust 源码、`Cargo.lock`、`mk/`、根 `makefile` 与
-`bsp/sittim/config.mk`, 可在目标平台直接构建出同样的轮子.
+sdist 含 Rust 源码、`Cargo.lock`、`mk/`、根 `makefile` 与 `bsp/sittim/config.mk`, 可在目标平台直接构建出同样的轮子.
 
 ## Custom LLVM toolchain
 
-厂商自定义指令集 (`ztee` / `zknh`) 组件使用位于 `/opt/custom-llvm/bin/` 的自定义
-LLVM 工具链、
-`bsp/sittim`、`tests/src-alg`。其余组件 (内核、驱动、tests 汇编、fn_apps)
-改用标准 `clang` / `llvm-mc` / `ld.lld` 工具链。各工具及常用选项:
+自定义指令集 (`ztee` / `zknh`) 组件使用 `/opt/custom-llvm/bin/` 的工具链: `bsp/sittim` 与 `tests/src-alg`. 其余组件 (内核、驱动、tests 汇编、fn_apps) 使用标准 `clang` / `llvm-mc` / `ld.lld`.
 
-| 工具 | 用途 | 常用参数 |
-|------|------|---------|
-| `llvm-mc` | 汇编器 | `--arch=riscv64 --triple=riscv64 --mattr=+m,+a` |
-| `clang` | C 编译器 | `-march=rv64imac -mabi=lp64 -ffreestanding -nostdlib -O2` |
-| `ld.lld` | 链接器 | `-T <script.ld> <input.o...> -o <out.elf>` |
-| `llvm-objdump` | 反汇编 | `-d` (反汇编), 查看 M 扩展指令需加 `--mattr=+m` |
-| `llvm-objcopy` | 格式转换 | `-O binary <in.elf> <out.bin>` |
-| `llvm-readelf` | ELF 分析 | `-s` (符号表), `-S` (段头), `-h` (文件头), `-x <section>` (hex dump) |
+**关键注意事项**:
 
-### 关键注意事项
-
-1. **`llvm-objdump` 解码 M 扩展指令**: 默认不启用 M 扩展反汇编,
-   所有 mul/div/rem 类指令显示为 `<unknown>`.
-   必须加 `--mattr=+m` 才能正确解码:
-   ```bash
-   /opt/custom-llvm/bin/llvm-objdump -d --mattr=+m <file.o>
-   ```
-   **指令本身编码正确, emulator 可正常执行** — 这只是反汇编显示问题.
-
-2. **`--mattr=+m,+a`**: makefile 中汇编器使用此标志启用 M (乘除) 和 A (原子) 扩展.
-   若 C 代码使用除法 (产生 `div`/`rem` 指令), 编译器需 `-march=rv64imac` (含 `m`).
-
-3. **`li` 伪指令**: 加载大于 32 位的常量时 `li` 展开为多指令序列,
-   调试时建议用 `llvm-objdump -d --mattr=+m` 确认实际编码.
-
-4. 当需要通过编写调试文件来确认整个调试系统的正确性（即调试调试器以及受调试程序）时，必须设置超时时间与最大内存限制。基本的超时时间为3分钟。当超时时间不足以复现或诊断缺陷时，才允许增加超时时间至5分钟以及10分钟。最长限制为1小时。最大内存限制的容量不应超过4GB，最大不应使用8GB的内存用于调试。
+1. `llvm-objdump` 默认不启用 M 扩展反汇编, mul/div/rem 类指令显示为 `<unknown>`; 查看这些指令必须加 `--mattr=+m`. 指令编码本身正确, 模拟器可正常执行.
+2. 汇编器的 `--mattr=+m,+a` 启用 M 与 A 扩展; 使用除法的 C 代码需要 `-march=rv64imac` (含 `m`).
+3. `li` 伪指令加载大于 32 位的常量时展开为多条指令, 调试时用 `llvm-objdump -d --mattr=+m` 确认实际编码.
+4. 编写调试文件以核对调试器与受调试程序时, 必须设置超时时间与最大内存限制. 基本超时为 3 分钟, 不足以复现或诊断时允许增至 5 分钟或 10 分钟, 最长 1 小时; 最大内存不超过 4 GB.
 
 TEE 飞地扩展细节见 [[tee-enclave-extension]] (本地介绍文件).

@@ -257,7 +257,9 @@ class TestTryReadPa:
         assert dbg._try_read_pa(pa, 4) is None
 
     @pytest.mark.parametrize("dev_name, base_field, base", DEVICE_SPECS)
-    def test_device_mem_is_readable(self, dev_name, base_field, base):
+    def test_device_mem_is_readable(
+        self, dev_name, base_field, base, legacy_plic
+    ):
         """注册在总线上的设备窗口仍可从物理地址读取."""
         dbg, _, _ = make_test_dbg_buffered(
             prog_cnt=CODE_PA,

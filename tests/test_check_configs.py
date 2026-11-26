@@ -28,7 +28,7 @@ from pyremu.utils import dev_tree
             {
                 "ram_size": 0x1000,
                 "pmp_entries": 8,
-                "num_harts": 1,
+                "harts_num": 1,
                 "memory_limit": 0x1_0000,
             },
             None,
@@ -39,7 +39,7 @@ from pyremu.utils import dev_tree
             {
                 "ram_size": 0x1000,
                 "pmp_entries": MAX_PMP_ENTRIES,
-                "num_harts": 1,
+                "harts_num": 1,
                 "memory_limit": 0x1_0000,
             },
             None,
@@ -50,7 +50,7 @@ from pyremu.utils import dev_tree
             {
                 "ram_size": 0x1_0000,
                 "pmp_entries": 8,
-                "num_harts": 1,
+                "harts_num": 1,
                 "memory_limit": 0x1_0000,
             },
             None,
@@ -61,7 +61,7 @@ from pyremu.utils import dev_tree
             {
                 "ram_size": 0x1000,
                 "pmp_entries": MAX_PMP_ENTRIES + 1,
-                "num_harts": 1,
+                "harts_num": 1,
                 "memory_limit": 0x1_0000,
             },
             None,
@@ -72,7 +72,7 @@ from pyremu.utils import dev_tree
             {
                 "ram_size": 0x1000,
                 "pmp_entries": 0,
-                "num_harts": 1,
+                "harts_num": 1,
                 "memory_limit": 0x1_0000,
             },
             None,
@@ -83,7 +83,7 @@ from pyremu.utils import dev_tree
             {
                 "ram_size": 0x1000,
                 "pmp_entries": 8,
-                "num_harts": 0,
+                "harts_num": 0,
                 "memory_limit": 0x1_0000,
             },
             None,
@@ -94,7 +94,7 @@ from pyremu.utils import dev_tree
             {
                 "ram_size": 0x2_0000,
                 "pmp_entries": 8,
-                "num_harts": 1,
+                "harts_num": 1,
                 "memory_limit": 0x1_0000,
             },
             None,
@@ -102,7 +102,7 @@ from pyremu.utils import dev_tree
         ),
         # PlatformConfig 构造路径同样受检
         (None, {"pmp_entries": MAX_PMP_ENTRIES + 1}, "PMP_ENTRIES"),
-        (None, {"num_harts": 0}, "NUM_HARTS"),
+        (None, {"harts_num": 0}, "NUM_HARTS"),
     ],
 )
 def test_config_limits(kwargs, config_kwargs, raises) -> None:

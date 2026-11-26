@@ -14,7 +14,7 @@ from rich.table import Table
 
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.utils import check_rv64_addr
-from pyremu.memory.l2cache import L2Cache
+from pyremu.memory.l2cache import L2Cache, MESIState
 from pyremu.memory.tlb import decode_tlb_perm
 from pyremu.utils.wrapper import seize_val_err
 
@@ -240,9 +240,10 @@ class TlbCacheOps(SharedAttrs):
 
     def _fmt_cache_line(self, e, set_idx: int, way_idx: int, full: bool) -> str:
         """格式化单条 L2 缓存行: 元数据 + 可选完整 hexdump."""
+        is_dirty = e.mesi == MESIState.MODIFIED
         meta = (
             f"  s={set_idx:3d} w={way_idx}  tag=0x{e.tag:09x}  "
-            f"st={e.mesi.value:<1}  dirty={e.dirty!s:<5}  "
+            f"st={e.mesi.value:<1}  dirty={str(is_dirty):<5}  "
             f"last={e.last_access}"
         )
         if full:
@@ -316,7 +317,7 @@ class TlbCacheOps(SharedAttrs):
                 continue
             valid_count += 1
             mesi_counts[e.mesi.name] += 1
-            dirty_count += int(e.dirty) & 1
+            dirty_count += int(e.mesi == MESIState.MODIFIED)
 
         header = (
             f"[bold]L2 Cache[/]: {valid_count}/{len(entries)} valid, "

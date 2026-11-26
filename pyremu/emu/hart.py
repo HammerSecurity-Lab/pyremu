@@ -5,7 +5,7 @@
 exec_instr 解码字段并按 opcode 查表分发到各处理器. 压缩指令与特权指令的方法由
 ``pyremu.decoder`` 的 CompressedInstrOps 与 SysInstrOps 组合进来; 算术运算与访存
 取值委托给 ``pyremu.decoder`` 的 alu 与 mem_instr 模块. 计算入口统一取自
-``pyremu.generic_ops``, 由它在动态链接库与纯 Python 实现之间选择.
+``pyremu.nexus``, 由它在动态链接库与纯 Python 实现之间选择.
 """
 
 from pyremu.core.hart import HartWithRegs
@@ -30,10 +30,11 @@ from pyremu.disasm import (
     StFn3,
     StFn3_MAP,
 )
-from pyremu.generic_ops import (
+from pyremu.nexus import (
     check_ext_isa,
     CompressedInstrOps,
     decode_fields,
+    DecodedFields,
     exec_alu,
     exec_op32,
     exec_op_imm,
@@ -50,6 +51,9 @@ _MSTATUS_SD = 1 << 63
 
 
 class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
+    # 每条指令复用的字段结构; 首次解码时创建.
+    _decoded: DecodedFields | None = None
+
     # 32-bit 指令分发表: opcode 映射到处理方法名, 索引取值为整数 0 到 127,
     # 分发复杂度为 O(1)
     _DISPATCH: dict[int, str] = {
@@ -194,23 +198,17 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
 
         saved_pc = self.pc
         self.mem_write(addr, data)
-        # mem_write may have delivered a trap (StPageFault / StAccessFault) and
-        # redirected PC to stvec.  If so, return 0 so the caller doesn't advance
-        # PC.
         if self.pc != saved_pc:
             return 0
         return 4
 
-
     def _fp_enabled(self) -> bool:
-        """mstatus.FS != Off。"""
+        """mstatus.FS != Off"""
         return (self.mstatus_val & _MSTATUS_FS) != 0
 
     def _fp_mark_dirty(self) -> None:
         """执行浮点指令后置 FS=Dirty 与 SD。"""
-        self.mstatus_val = (
-            self.mstatus_val | _MSTATUS_FS | _MSTATUS_SD
-        )
+        self.mstatus_val = self.mstatus_val | _MSTATUS_FS | _MSTATUS_SD
 
     def _fp_frm(self) -> int:
         """当前动态舍入模式 fcsr.frm。"""
@@ -318,20 +316,13 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         self._fp_mark_dirty()
         return 4
 
-    # ----------------------------------------------------------
-    #  Atomic Memory Operations (opcode = Opc.amo)
-    # ----------------------------------------------------------
-    # AMO 编码: funct5[31:27] | aq[26] | rl[25] | rs2[24:20] |
-    #           rs1[19:15] | funct3[14:12] | rd[11:7] | opcode=0101111
-    # aq/rl 为内存排序提示, 顺序执行模型中可忽略.
-
     def handle_amo(
         self,
         instr: int,
     ) -> int:
         """执行原子内存操作 (LR/SC/AMOxxx)."""
         f = self._f
-        funct5_val = f.func7 >> 2  # bits[31:27] = func7[6:2]
+        funct5_val = f.func7 >> 2
         op = AMOF5_MAP.get(funct5_val)
         width = AMOW_MAP.get(f.func3)
         if op is None or width is None:
@@ -419,17 +410,12 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         """Execute a FENCE / FENCE.I instruction.
         In a single-hart, in-order emulator these are mostly no-ops."""
         fn3 = self._f.func3
-        if fn3 == 0b000:  # FENCE
-            pass  # no-op: sequential execution is already ordered
-        elif fn3 == 0b001:  # FENCE.I
-            pass  # TODO: flush instruction cache / pipeline
-        else:
+        if fn3 not in (0, 1):
+            # FENCE{.I}
+            # 0 ~ no-op: sequential execution is already ordered
+            # 1 ~ TODO: flush instruction cache / pipeline
             raise ValueError(f"invalid funct3={fn3:#x} for fence")
         return 4
-
-    # ----------------------------------------------------------
-    #  JAL / LUI / AUIPC (从 exec_instr 内联代码提取)
-    # ----------------------------------------------------------
 
     def _handle_jal(self, instr: int) -> int:
         """JAL: rd = pc+4; pc += imm.  Returns 0 (pc always modified)."""
@@ -442,26 +428,17 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         return 0
 
     def _handle_lui(self, instr: int) -> int:
-        """LUI: rd = imm20 << 12.  Returns 4 (pc advances normally)."""
         f = self._f
-        imm20 = sext32(f.imm20_raw << 12)
-        rd = f.rd
-        if rd != 0:
-            self.gprs[rd] = mask64(imm20)
+        if f.rd != 0:
+            self.gprs[f.rd] = mask64(sext32(f.imm20_raw << 12))
         return 4
 
     def _handle_auipc(self, instr: int) -> int:
-        """AUIPC: rd = pc + (imm20 << 12).  Returns 4 (pc advances normally)."""
         f = self._f
-        imm20 = sext32(f.imm20_raw << 12)
-        rd = f.rd
-        if rd != 0:
-            self.gprs[rd] = mask64((self.pc + imm20))
+        if f.rd != 0:
+            self.gprs[f.rd] = mask64((self.pc + sext32(f.imm20_raw << 12)))
         return 4
 
-    # ----------------------------------------------------------
-    #  Top-level dispatch
-    # ----------------------------------------------------------
     def exec_instr(
         self,
         instr: int,
@@ -475,7 +452,9 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
             - 0: PC 已被该指令修改 (分支跳转/JAL/JALR/MRET/SRET/trap)
         """
         # 预解码全部字段 — 一次 FFI 调用替代逐个 parse_* Python 调用
-        f = decode_fields(instr)
+        if self._decoded is None:
+            self._decoded = DecodedFields()
+        f = decode_fields(instr, self._decoded)
         self._f = f
 
         # 平台未声明的扩展所对应的指令不存在, 投递 IllInstr 而不进入处理器
