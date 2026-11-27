@@ -7,8 +7,8 @@ CompressedInstrOps 由 ``pyremu.emu.hart`` 的 Hart 组合, 方法以 hart 自�
 向下传递, 各象限按 funct3 查表分发.
 """
 
-from pyremu._native import CompressedFields
 from pyremu.decoder.compressed_imm import imm_q1_shamt
+from pyremu.lib import CompressedFields
 from pyremu.nexus.decode import decode_compressed
 from pyremu.utils.mask import mask32, mask64, sext, sext32, sint64
 

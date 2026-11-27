@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""统计二进制文件中基本块终结指令 (控制流转移指令) 的静态条数。
+"""统计静态二进制文件中控制流转移指令的条数。
 
 以基本块描述控制流口径更明确: 一个基本块是一段只能从首条进入、除末条以外不会
 转移控制流的最大指令序列, 其末条必然是控制流转移指令。因此 "基本块终结指令的
@@ -16,7 +16,7 @@
   返回      jalr x0, 0(ra) / c.jr ra
   陷入      ecall / ebreak / c.ebreak / mret / sret
 
-分类依据是 RISC-V 调用约定 (写 x1 为过程调用, jalr x0, 0(x1) 为函数返回),
+分类依据是 RISC-V 调用约定,
 不依赖助记符别名 —— ret 一律按展开后的 jalr x0, 0(ra) 识别。
 
 同一批终结指令另按转移目标的来源统计:
@@ -30,12 +30,11 @@
 
 输入文件的容器格式自动判定, 不作特例:
   - ELF (经 LIEF 解析): 逐个扫描带 SHF_EXECINSTR 属性的节, 并排除节内属于数据的
-    字节区间, 即符号表标注为数据对象的区间, 以及节起始处的 PE/COFF 头
-    (EFI 引导桩把头部放在可执行节里, 按 MZ 魔数与 SizeOfHeaders 识别);
+    字节区间, 即符号表标注为数据对象的区间, 以及节起始处的 PE/COFF 头;
   - 其余情况: 按裸二进制处理, 从 --raw-offset 起扫描到文件末尾。
 
-指令流按 RISC-V 压缩指令的判定规则顺序推进 (低两位不等于 0b11 视为 16 位指令,
-否则视为 32 位指令), 逐条交给项目自身的反汇编器 pyremu.disasm.disasm
+指令流按 RISC-V 压缩指令的判定规则顺序推进,
+逐条交给项目自身的反汇编器 pyremu.disasm.disasm
 解释, 再按上述五类归类 —— 不另写解码表, 反汇编口径与调试器一致。
 
 用法::
@@ -81,7 +80,7 @@ KIND_JUMP = "跳转"
 KIND_RET = "返回"
 KIND_TRAP = "陷入"
 _KIND_ORDER = (KIND_COND, KIND_CALL, KIND_JUMP, KIND_RET, KIND_TRAP)
-# 只在函数内部转移控制流的三类 (不含函数间调用与陷入).
+# 只在函数内部转移控制流的三类.
 _INTRA_KINDS = (KIND_COND, KIND_JUMP, KIND_RET)
 
 # 转移目标取自何处:

@@ -1,6 +1,6 @@
 [project]
 name = "pyremu"
-version = "0.11.1"
+version = "0.11.2"
 description = "a riscv emulator"
 readme = "docs/README.md"
 requires-python = ">=3.14.15"
@@ -9,6 +9,7 @@ requires-python = ">=3.14.15"
 # uv lock
 # uv export -o requirements.txt
 # uv pip freeze > requirements.txt
+# uv cache clean
 
 dependencies = [
     "lief==1.0.0",
@@ -55,7 +56,7 @@ include = ["pyremu*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-"pyremu._native" = ["libdecode.so", "libtermio.so", "ffi_spec.json"]
+"pyremu.lib" = ["libdecode.so", "libtermio.so", "ffi_spec.json"]
 
 # https://setuptools.pypa.io/en/latest/build_meta.html
 [build-system]

@@ -3,6 +3,10 @@
 # Author: <jajune257@gmail.com> in 2026
 # 遍く奇跡の始発点
 
+# TODO:
+# 1. Eye Diagram test upon bus for Stability and Reliability
+# 2. hardware initialization
+
 CLANG   ?= clang
 OBJCOPY ?= llvm-objcopy
 firmbin_dir ?= ../../build/firm-bin

@@ -1,43 +1,50 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""用 perf 采集程序运行期的调用栈, 生成火焰图与占用摘要.
+"""测量一次受调试程序运行的宿主开销与指令吞吐.
 
-记录模式在 pty 下启动命令, 待提示符出现后把 perf 附着到该进程并写入输入,
-采样结束时分析 perf.data:
+在驱动脚本中把要测量的运行包在 ``measure`` 内:
 
-  python tools/perf_profile.py -o /tmp/run --wait-prompt rvdbg --send c \\
-      -- .venv/bin/python -m pyremu.debugger <参数...>
+    from pyremu.configs_aux import examed_elf_dir
+    from pyremu.emulator import Emulator
+    from pyremu.platform import PlatformConfig
+    from pyremu.utils.parse_bin import parse_firmware
+    from tools.perf_profile import ProfileConfig, measure
 
-分析模式只处理已有的 perf.data:
+    emu = Emulator(PlatformConfig.basic_machine())
+    emu.load_firmware(parse_firmware(str(examed_elf_dir("kernel.elf"))))
+    with measure(emu, ProfileConfig(out_dir="build/perf")) as m:
+        emu.run(timeout=5)
+        print(m.report())
 
-  python tools/perf_profile.py -o /tmp/run --perf-data /tmp/run/perf.data
+``measure`` 不启动受调试程序; emu 须已装配平台并载入固件. 空平台没有可执行
+映像, ``run`` 会停在入口地址直到超时. 完整启动 Linux 到 zsh 并测量的例子见
+``ex./demo_profile.py``; 上面的片段先执行 ``make test-build`` 生成测试固件.
 
-产物位于输出目录: perf.data, perf-record.log, console.log, stacks.folded,
-flamegraph.svg 与 summary.txt. 火焰图以合并后的调用栈绘制, 线程占用见
-summary.txt.
+``report()`` 在 ``with`` 块内调用时给出截至当时的统计; 块退出时停止采样,
+生成含调用栈分布的最终汇总并写出 ``summary.txt``.
 
-依赖与配置:
+进入时记录起始值; 退出时读取 ``emu.total_instructions`` 与
+``/proc/self/task``, 可选地把 perf 附着到当前进程, 按调用栈统计宿主热点.
+统计代码只在本文件内, 模拟器侧不需要任何改动.
 
-- perf 未安装时按发行版安装: Debian/Ubuntu 用 ``apt install linux-perf``,
-  Fedora 用 ``dnf install perf``, Arch 用 ``pacman -S perf``,
-  openSUSE 用 ``zypper install perf``;
-- 采集用户进程要求 ``/proc/sys/kernel/perf_event_paranoid`` 不大于 2, 需要
-  内核符号时取 1. 临时修改用 ``sysctl -w kernel.perf_event_paranoid=1``,
-  长期生效写入 ``/etc/sysctl.d/99-perf.conf``;
-- 没有 root 时可由管理员执行 ``setcap cap_perfmon+ep <perf 路径>``;
-- 附着失败且提示 ptrace 受限时, 检查 ``kernel.yama.ptrace_scope``; 本工具
-  附着的是自身创建的子进程, 取值为 1 即可.
+产物写入 ``out_dir``:
+
+- ``perf.data`` 与 ``perf-record.log`` — 设置了 ``sample`` 时;
+- ``summary.txt`` — 文本汇总;
+- ``stacks.folded`` 与 ``flamegraph.svg`` — 另设 ``flamegraph=True`` 时.
+
+perf 采样要求 ``/proc/sys/kernel/perf_event_paranoid`` 不大于 2, 需要内核
+符号时取 1. 未安装 perf 或权限不足时照常给出宿主 CPU、线程占用与指令吞吐,
+只是不含调用栈统计. 线程占用取测量起止两次的 tick 增量, 测量期间退出的线程
+不计入.
 """
 
-import argparse
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
-import pty
 import re
-import select
 import shutil
 import signal
 import subprocess
@@ -48,8 +55,9 @@ import zlib
 
 PARANOID_PATH = "/proc/sys/kernel/perf_event_paranoid"
 PTRACE_SCOPE_PATH = "/proc/sys/kernel/yama/ptrace_scope"
-PROMPT_TIMEOUT_SEC = 60.0
-PERF_START_DELAY_SEC = 0.5
+PERF_START_DELAY_SEC = 0.3
+PERF_STOP_TIMEOUT_SEC = 10.0
+TICKS_PER_SEC = os.sysconf("SC_CLK_TCK")
 SVG_WIDTH = 1600
 FRAME_HEIGHT = 18
 FRAME_GAP = 1
@@ -75,6 +83,42 @@ class Sample:
     pid: int
     tid: int
     frames: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass
+class ThreadUsage:
+    """一个线程在测量区间内的 CPU 与调用栈占用."""
+
+    tid: int
+    name: str
+    cpu: float
+    leaves: list[tuple[str, int]] = field(default_factory=list)
+
+
+@dataclass
+class ProfileConfig:
+    """一次测量的选项; 由 ``measure`` 与 ``Profiler`` 共同使用."""
+
+    label: str = ""
+    out_dir: str | os.PathLike | None = "build/perf"
+    sample: bool = True
+    rate: int = 199
+    top: int = SUMMARY_TOP
+    flamegraph: bool = False
+
+
+@dataclass
+class Measurement:
+    """一次测量的结果; ``summary`` 为 None 表示没有调用栈统计."""
+
+    label: str
+    wall: float
+    user: float
+    sys_cpu: float
+    instrs: int | None
+    threads: list[ThreadUsage]
+    summary: Summary | None
+    top: int = SUMMARY_TOP
 
 
 def dso_name(dso: str) -> str:
@@ -225,70 +269,6 @@ def render_svg(path: Path, folded: Counter, title: str) -> None:
     path.write_text("\n".join(parts), encoding="utf-8")
 
 
-def write_summary(path: Path, summary: Summary) -> str:
-    """写出并返回摘要文本: 共享对象、各函数与线程占用分布情况."""
-    total = max(summary.total, 1)
-    lines = [f"样本总数: {summary.total}", "", "共享对象占用分布:"]
-    for dso, n in summary.leaf_dso.most_common(10):
-        lines.append(f"  {n / total * 100:6.2f}%  {n:6d}  {dso}")
-    lines += ["", "自身占用分布:"]
-    for sym, n in summary.leaf_symbol.most_common(SUMMARY_TOP):
-        lines.append(f"  {n / total * 100:6.2f}%  {n:6d}  {sym}")
-    lines += ["", f"线程占用 (共 {len(summary.per_tid)} 个线程):"]
-    for tid, n in summary.per_tid.most_common(SUMMARY_TOP):
-        leaves = " / ".join(
-            f"{sym} {cnt}" for sym, cnt in summary.tid_leaf[tid].most_common(2)
-        )
-        lines.append(f"  {n / total * 100:6.2f}%  {n:6d}  tid={tid}  {leaves}")
-    text = "\n".join(lines) + "\n"
-    path.write_text(text, encoding="utf-8")
-    return text
-
-
-def analyze(data: Path, out_dir: Path, title: str) -> int:
-    """解析 perf.data 并生成折叠栈、火焰图与摘要."""
-    if not data.is_file():
-        print(f"找不到 perf.data: {data}", file=sys.stderr)
-        return 1
-    perf = shutil.which("perf")
-    if perf is None:
-        print(PERF_PACKAGES, file=sys.stderr)
-        return 1
-    proc = subprocess.Popen(
-        [perf, "script", "-i", str(data)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
-    with proc:
-        if proc.stdout is None:
-            print("无法读取 perf script 的输出", file=sys.stderr)
-            return 1
-        summary = summarize(iter_samples(proc.stdout))
-    if summary.total == 0:
-        print("perf.data 中没有样本", file=sys.stderr)
-        return 1
-    write_folded(out_dir / "stacks.folded", summary.folded)
-    render_svg(out_dir / "flamegraph.svg", summary.folded, title)
-    text = write_summary(out_dir / "summary.txt", summary)
-    print(text, end="")
-    return 0
-
-
-def _drain(master: int, buf: bytearray) -> None:
-    while True:
-        ready, _, _ = select.select([master], [], [], 0)
-        if not ready:
-            return
-        try:
-            data = os.read(master, 65536)
-        except OSError:
-            return
-        if not data:
-            return
-        buf.extend(data)
-
-
 PERF_PACKAGES = """\
 未找到 perf, 按发行版安装:
   Debian/Ubuntu: sudo apt install linux-perf
@@ -343,132 +323,284 @@ def check_perf() -> str | None:
     return perf
 
 
-def record(args: argparse.Namespace, out_dir: Path) -> int:
-    """在 pty 下启动命令, 附着 perf 采样, 结束后转入分析."""
-    perf = check_perf()
-    if perf is None:
-        return 1
-    master, slave = pty.openpty()
-    proc = subprocess.Popen(
-        args.command,
-        stdin=slave,
-        stdout=slave,
-        stderr=slave,
-        start_new_session=True,
-        close_fds=True,
-    )
-    os.close(slave)
-    data = out_dir / "perf.data"
-    buf = bytearray()
-    recorder = None
+def _proc_cpu_ticks(pid: int = 0) -> tuple[int, int]:
+    """返回进程已使用的 (用户态, 内核态) tick 数; pid 为 0 表示当前进程."""
+    base = f"/proc/{pid}" if pid else "/proc/self"
     try:
-        if args.wait_prompt:
-            end = time.monotonic() + PROMPT_TIMEOUT_SEC
-            while args.wait_prompt.encode() not in buf:
-                if time.monotonic() > end:
-                    print("等待提示符超时", file=sys.stderr)
-                    return 1
-                _drain(master, buf)
-                time.sleep(0.05)
-        log_path = out_dir / "perf-record.log"
-        with log_path.open("wb") as log:
-            recorder = subprocess.Popen(
-                [
-                    perf,
-                    "record",
-                    "-o",
-                    str(data),
-                    "-e",
-                    args.event,
-                    "-F",
-                    str(args.rate),
-                    "-g",
-                    "--call-graph",
-                    args.call_graph,
-                    "-p",
-                    str(proc.pid),
-                    "--",
-                    "sleep",
-                    str(args.duration),
-                ],
-                stderr=log,
-            )
-            time.sleep(PERF_START_DELAY_SEC)
-            if args.send:
-                os.write(master, args.send.encode())
-            recorder.wait()
-        if recorder.returncode != 0:
-            print(PERF_ATTACH_HINT, file=sys.stderr)
-            print(
-                log_path.read_text(encoding="utf-8", errors="replace"),
-                file=sys.stderr,
-            )
-            return 1
-    finally:
+        data = Path(f"{base}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return 0, 0
+    fields = data.rsplit(")", 1)[1].split()
+    return int(fields[11]), int(fields[12])
+
+
+def _thread_cpu(pid: int = 0) -> dict[int, tuple[str, int, int]]:
+    """读取进程内各线程的 (名称, 用户态 tick, 内核态 tick)."""
+    out: dict[int, tuple[str, int, int]] = {}
+    base = f"/proc/{pid}" if pid else "/proc/self"
+    try:
+        tids = os.listdir(f"{base}/task")
+    except OSError:
+        return out
+    for tid in tids:
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            data = Path(f"{base}/task/{tid}/stat").read_text(encoding="utf-8")
         except OSError:
-            pass
+            continue
+        name = data[data.find("(") + 1 : data.rfind(")")]
+        fields = data[data.rfind(")") + 2 :].split()
+        out[int(tid)] = (name, int(fields[11]), int(fields[12]))
+    return out
+
+
+def _thread_usage(
+    before: dict[int, tuple[str, int, int]],
+    after: dict[int, tuple[str, int, int]],
+    wall: float,
+) -> list[ThreadUsage]:
+    """按 CPU 增量给出各线程占用, 降序排列."""
+    rows: list[ThreadUsage] = []
+    for tid, (name, utime, stime) in after.items():
+        prev = before.get(tid)
+        base = (prev[1] + prev[2]) if prev is not None else 0
+        cpu = (utime + stime - base) / TICKS_PER_SEC
+        if cpu <= 0.0:
+            continue
+        rows.append(ThreadUsage(tid=tid, name=name, cpu=cpu))
+    rows.sort(key=lambda r: -r.cpu)
+    return rows
+
+
+def format_report(m: Measurement) -> str:
+    """把一次测量的结果排版为文本."""
+    total_cpu = m.user + m.sys_cpu
+    pct = total_cpu / m.wall * 100 if m.wall > 0 else 0.0
+    lines = [f"测量: {m.label}" if m.label else "测量"]
+    lines.append(
+        f"  时长 {m.wall:.2f} s, 进程 CPU {m.user:.2f} s 用户态 + "
+        f"{m.sys_cpu:.2f} s 内核态 = {total_cpu:.2f} s, "
+        f"平均 {pct:.1f}% 的 hart 占用"
+    )
+    if m.instrs is not None:
+        rate = m.instrs / m.wall if m.wall > 0 else 0.0
+        lines.append(
+            f"  受调试程序: 指令 {m.instrs:,} 条, 平均 {rate:,.0f} 条/秒"
+        )
+    if m.summary is not None:
+        lines.append(f"  perf 样本: {m.summary.total} 个")
+    if m.threads:
+        lines += ["", "线程占用:"]
+        for row in m.threads[: m.top]:
+            share = row.cpu / m.wall * 100 if m.wall > 0 else 0.0
+            leaves = ""
+            if m.summary is not None and row.tid in m.summary.tid_leaf:
+                leaves = "  自身占用: " + " / ".join(
+                    f"{sym} {cnt}"
+                    for sym, cnt in m.summary.tid_leaf[row.tid].most_common(2)
+                )
+            lines.append(f"  {share:6.1f}%  tid={row.tid}  {row.name}{leaves}")
+    if m.summary is not None and m.summary.total > 0:
+        total = m.summary.total
+        lines += ["", "共享对象占用:"]
+        for dso, n in m.summary.leaf_dso.most_common(10):
+            lines.append(f"  {n / total * 100:6.2f}%  {n:6d}  {dso}")
+        lines += ["", "自身占用分布:"]
+        for sym, n in m.summary.leaf_symbol.most_common(m.top):
+            lines.append(f"  {n / total * 100:6.2f}%  {n:6d}  {sym}")
+    return "\n".join(lines) + "\n"
+
+
+class Profiler:
+    """``measure`` 返回的上下文管理器.
+
+    进入时记录起始值. ``report()`` 在 ``with`` 块内调用时给出截至当时的统计,
+    块退出时停止采样, 生成最终汇总并写出 ``summary.txt``.
+    """
+
+    def __init__(
+        self,
+        emu=None,
+        config: ProfileConfig | None = None,
+    ) -> None:
+        cfg = config if config is not None else ProfileConfig()
+        self.emu = emu
+        self.label = cfg.label
+        self.out_dir = Path(cfg.out_dir) if cfg.out_dir is not None else None
+        self.sample = cfg.sample and self.out_dir is not None
+        self.rate = cfg.rate
+        self.top = cfg.top
+        self.flamegraph = cfg.flamegraph
+        self._perf: subprocess.Popen | None = None
+        self._perf_log = None
+        self._data: Path | None = None
+        self._start = 0.0
+        self._user0 = 0
+        self._sys0 = 0
+        self._instr0 = 0
+        self._threads0: dict[int, tuple[str, int, int]] = {}
+        self._summary: Summary | None = None
+        self._report = ""
+        self._running = False
+
+    def __enter__(self) -> Profiler:
+        self._start = time.monotonic()
+        self._user0, self._sys0 = _proc_cpu_ticks()
+        self._threads0 = _thread_cpu()
+        self._instr0 = self._read_instrs() or 0
+        if self.out_dir is not None:
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+        if self.sample:
+            self._start_perf()
+        self._running = True
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        self._running = False
+        self._stop_perf()
+        if self.sample and self._data is not None:
+            self._summary = self._analyze(self._data)
+            if self._summary is not None and self.flamegraph:
+                assert self.out_dir is not None
+                write_folded(
+                    self.out_dir / "stacks.folded", self._summary.folded
+                )
+                render_svg(
+                    self.out_dir / "flamegraph.svg",
+                    self._summary.folded,
+                    self.label or "pyremu",
+                )
+        self._report = format_report(self._measurement(self._summary))
+        if self.out_dir is not None:
+            (self.out_dir / "summary.txt").write_text(
+                self._report, encoding="utf-8"
+            )
+        return False
+
+    def report(self) -> str:
+        """返回汇总文本.
+
+        在 ``with`` 块内调用时即时计算截至当时的统计, 不含调用栈分布; 块退出
+        之后返回最终汇总.
+        """
+        if self._running:
+            return format_report(self._measurement())
+        return self._report
+
+    def _measurement(self, summary: Summary | None = None) -> Measurement:
+        """按当前读数构造一次测量结果."""
+        wall = time.monotonic() - self._start
+        user, sys_cpu = _proc_cpu_ticks()
+        user = max(0, user - self._user0) / TICKS_PER_SEC
+        sys_cpu = max(0, sys_cpu - self._sys0) / TICKS_PER_SEC
+        instrs = None
+        end = self._read_instrs()
+        if end is not None:
+            instrs = max(0, end - self._instr0)
+        threads = _thread_usage(self._threads0, _thread_cpu(), wall)
+        return Measurement(
+            label=self.label,
+            wall=wall,
+            user=user,
+            sys_cpu=sys_cpu,
+            instrs=instrs,
+            threads=threads,
+            summary=summary,
+            top=self.top,
+        )
+
+    def _read_instrs(self) -> int | None:
+        if self.emu is None:
+            return None
         try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            proc.wait()
-        if recorder is not None and recorder.poll() is None:
-            recorder.kill()
-            recorder.wait()
-        _drain(master, buf)
-        os.close(master)
-        (out_dir / "console.log").write_bytes(bytes(buf))
-    return analyze(data, out_dir, args.title)
+            return int(self.emu.total_instructions)
+        except AttributeError, TypeError, ValueError:
+            return None
+
+    def _start_perf(self) -> None:
+        """把 perf 附着到当前进程; 失败时只记日志, 不影响测量."""
+        perf = check_perf()
+        if perf is None:
+            self.sample = False
+            return
+        assert self.out_dir is not None
+        self._data = self.out_dir / "perf.data"
+        log_path = self.out_dir / "perf-record.log"
+        self._perf_log = log_path.open("wb")
+        self._perf = subprocess.Popen(
+            [
+                perf,
+                "record",
+                "-o",
+                str(self._data),
+                "-e",
+                "cpu-clock",
+                "-F",
+                str(self.rate),
+                "-g",
+                "--call-graph",
+                "dwarf,16384",
+                "-p",
+                str(os.getpid()),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=self._perf_log,
+        )
+        time.sleep(PERF_START_DELAY_SEC)
+        if self._perf.poll() is not None:
+            print(PERF_ATTACH_HINT, file=sys.stderr)
+            self.sample = False
+            self._close_perf_log()
+
+    def _stop_perf(self) -> None:
+        if self._perf is None:
+            return
+        if self._perf.poll() is None:
+            self._perf.send_signal(signal.SIGINT)
+            try:
+                self._perf.wait(timeout=PERF_STOP_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                self._perf.kill()
+                self._perf.wait()
+        self._close_perf_log()
+
+    def _close_perf_log(self) -> None:
+        if self._perf_log is not None:
+            self._perf_log.close()
+            self._perf_log = None
+
+    def _analyze(self, data: Path) -> Summary | None:
+        """解析 perf.data; 没有样本时返回 None."""
+        perf = shutil.which("perf")
+        if perf is None or not data.is_file():
+            return None
+        proc = subprocess.Popen(
+            [perf, "script", "-i", str(data)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        with proc:
+            if proc.stdout is None:
+                return None
+            summary = summarize(iter_samples(proc.stdout))
+        return summary if summary.total > 0 else None
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """命令行参数."""
-    p = argparse.ArgumentParser(
-        description="perf 采样、火焰图与占用摘要",
-        epilog=(
-            "依赖: perf 未安装时按发行版安装 (Debian/Ubuntu: "
-            "apt install linux-perf; Fedora: dnf install perf; "
-            "Arch: pacman -S perf; openSUSE: zypper install perf). "
-            "采集用户进程要求 kernel.perf_event_paranoid 不大于 2, "
-            "需要内核符号时取 1; 需要 root 执行 sysctl -w "
-            "kernel.perf_event_paranoid=1, 或由管理员对 perf 执行 "
-            "setcap cap_perfmon+ep. 附着失败时检查 "
-            "kernel.yama.ptrace_scope 不大于 1."
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("-o", "--output", required=True, help="输出目录")
-    p.add_argument("--perf-data", help="只分析已有 perf.data")
-    p.add_argument("--duration", type=int, default=30, help="采样秒数")
-    p.add_argument("--rate", type=int, default=199, help="每秒采样次数")
-    p.add_argument("--event", default="cpu-clock", help="perf 事件")
-    p.add_argument(
-        "--call-graph", default="dwarf,16384", help="perf 调用栈采集方式"
-    )
-    p.add_argument("--wait-prompt", help="启动后等待的提示符")
-    p.add_argument("--send", default="", help="附着 perf 后写入 pty 的文本")
-    p.add_argument("--title", default="pyremu", help="火焰图标题")
-    p.add_argument("command", nargs=argparse.REMAINDER)
-    return p
+def measure(emu=None, config: ProfileConfig | None = None) -> Profiler:
+    """返回测量上下文管理器; ``report()`` 在 ``with`` 块内即可调用.
+
+    Args:
+        emu: 具有 ``total_instructions`` 属性的对象, 通常为已载入固件的
+            ``pyremu.emulator.Emulator``; 为 None 时只统计宿主进程.
+        config: 测量选项, 为 None 时取 ``ProfileConfig`` 的默认值.
+    """
+    return Profiler(emu, config)
 
 
-def main(argv: list[str] | None = None) -> int:
-    """入口: 记录或分析."""
-    args = build_parser().parse_args(argv)
-    out_dir = Path(args.output)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if args.perf_data:
-        return analyze(Path(args.perf_data), out_dir, args.title)
-    command = args.command
-    if command and command[0] == "--":
-        command = command[1:]
-    if not command:
-        print("缺少要运行的程序", file=sys.stderr)
-        return 1
-    args.command = command
-    return record(args, out_dir)
+def main() -> int:
+    """打印用法; 测量在驱动脚本中经 ``measure`` 完成."""
+    print(__doc__)
+    return 0
 
 
 if __name__ == "__main__":

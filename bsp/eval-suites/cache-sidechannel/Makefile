@@ -20,9 +20,14 @@ phony =
 
 OUT_DIR  = bin
 PROGRAMS = cross_enclave_cache tee_test tee_concurrent tee_malice \
-           random_victim_loader tee_ecall_regress
+           random_victim_loader tee_ecall_regress \
+           prime_probe_host flush_reload_host
 MUSL_PROGS = victim_musl probe_musl tlb_leak_musl \
-             victim_cache victim_kalman attacker_cache
+             victim_cache victim_kalman attacker_cache \
+             prime_probe flush_reload
+
+# Prime+Probe 与 Flush+Reload 共用的计时、组索引与统计实现
+POC_COMMON = payload/cache_poc.c payload/cache_poc.h
 
 BINS      = $(addprefix $(OUT_DIR)/, $(PROGRAMS))
 MUSL_BINS = $(addprefix $(OUT_DIR)/, $(MUSL_PROGS))
@@ -36,6 +41,15 @@ phony += musl
 # ---- 宿主程序 (glibc) ----
 # 宿主程序共用 common/host_util.c 中的辅助函数
 HOST_COMMON = $(EVAL_INCLUDE)/host_util.c $(EVAL_INCLUDE)/enclave_abi.h
+
+# 两种手法的宿主版本共用 payload/cache_poc.c
+$(OUT_DIR)/prime_probe_host: host/prime_probe_host.c $(POC_COMMON)
+	@mkdir -p $(@D)
+	$(CROSS_CC) $(HOST_CFLAGS) -Ipayload $< payload/cache_poc.c -o $@
+
+$(OUT_DIR)/flush_reload_host: host/flush_reload_host.c $(POC_COMMON)
+	@mkdir -p $(@D)
+	$(CROSS_CC) $(HOST_CFLAGS) -Ipayload $< payload/cache_poc.c -o $@
 
 $(OUT_DIR)/%: host/%.c $(HOST_COMMON)
 	@mkdir -p $(@D)
@@ -68,6 +82,17 @@ $(OUT_DIR)/attacker_cache: payload/attacker_cache_payload.c
 	@mkdir -p $(@D)
 	$(MUSL_CC) $(MUSL_CFLAGS) -fuse-ld=lld $(MUSL_LDLIBS) $< -o $@
 
+# Prime+Probe 与 Flush+Reload 的飞地版本, 共用 cache_poc.c
+$(OUT_DIR)/prime_probe: payload/prime_probe_payload.c $(POC_COMMON)
+	@mkdir -p $(@D)
+	$(MUSL_CC) $(MUSL_CFLAGS) -Ipayload -fuse-ld=lld $(MUSL_LDLIBS) \
+		$< payload/cache_poc.c -o $@
+
+$(OUT_DIR)/flush_reload: payload/flush_reload_payload.c $(POC_COMMON)
+	@mkdir -p $(@D)
+	$(MUSL_CC) $(MUSL_CFLAGS) -Ipayload -fuse-ld=lld $(MUSL_LDLIBS) \
+		$< payload/cache_poc.c -o $@
+
 clean:
 	rm -rf $(OUT_DIR)
 phony += clean
@@ -78,7 +103,6 @@ help:
 	@echo "  make musl     build enclave payloads (musl)"
 	@echo "  make clean    remove bin/"
 	@echo "  Host:    $(PROGRAMS)"
-	@echo "  Enclave: $(MUSL_PROGS)"
-phony += help
+	@echo "  Enclave: $(MUSL_PROGS)"phony += help
 
 .PHONY: $(phony)

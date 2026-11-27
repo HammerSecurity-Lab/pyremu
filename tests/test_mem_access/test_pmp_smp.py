@@ -29,10 +29,10 @@ import threading
 
 import pytest
 
-from pyremu._native import FfiPmpCtx, native_available
 from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator
 from pyremu.interrupt.clint import CLINT
+from pyremu.lib import FfiPmpCtx, native_available
 from pyremu.memory.bus import Bus
 from pyremu.nexus import PmpInfo
 from tests.conftest import make_test_emu

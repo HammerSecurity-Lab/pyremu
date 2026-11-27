@@ -40,6 +40,7 @@ from pyremu.nexus import (
     InstrToBeExec,
     kick_harts,
     native_available,
+    termio_set_emu_kick,
     termio_set_emu_stop_flag,
 )
 from pyremu.platform import InterruptMode, PlatformConfig
@@ -97,7 +98,6 @@ class SetupOps:
                 irqs_num=128,
             )
             self.bus.add_device(self.aplic.base_addr, self.aplic)
-            # 未登记的中断源交给 S 域 APLIC.
             self._irq_sink.set_fallback(self.aplic)
 
             if p.aplic_m_base:
@@ -108,13 +108,6 @@ class SetupOps:
                     is_mmode=True,
                 )
                 self.bus.add_device(aplic_m.base_addr, aplic_m)
-                # 该域没有软件写 MMIO 配置中断源路由: 中断源停留在 inactive
-                # 时 set_irq 直接丢弃, 故在此预置网卡中断源的投递目标与使能.
-                # 投递 identity 取外部中断起始值, 不取中断源编号本身: 中断源
-                # 编号与 M 文件上的软件中断 identity 取值可能相同, 该
-                # identity 的 pending 位由 IPI 快路径不经使能位直接投递,
-                # 网卡置位会被当作 IPI 认领. 未注册飞地侧网卡时不占用该
-                # 中断源.
                 if p.virtio_net_m_base:
                     aplic_m.bind_source(p.virtio_net_m_irq, 0, IID_EXT_MIN)
                     self._irq_sink.bind(p.virtio_net_m_irq, aplic_m)
@@ -266,18 +259,13 @@ class SetupOps:
             wake_event=self._wake_event,
             stdio_fds=(stdin_fd, stdout_fd),
             ext_irq=self._native_ext_irq,
-            # RX 排空路径经设备中断投递目标同步 PLIC: 设备线程必须把中断写入
-            # Rust 正在读取的同一批数组, 否则单轮加速执行内 Rust 处理 PLIC 状态
-            # 时看不到新到达的 UART 数据, plic_recompute_mip 覆盖 SEIP, UART
-            # 中断丢失, 输入停滞.
             on_irq=self._irq_sink,
         )
         self.uart.termio = self._termio
-        # 把 CPU 引擎停止标志的地址注入 termio 线程: Ctrl+Q 时由 termio 直接
-        # 置位, 不经 SIGINT 交给 Python 信号处理器再调用 notify_processor.
-        # 主线程阻塞于 run_parallel 时信号处理器不执行, 直接置位使加速执行引擎
-        # 的看门狗仍能即时感知停止请求.
         termio_set_emu_stop_flag(ctypes.addressof(self._native_stop_flag))
+        # 只置位停止标志不会唤醒停驻的看门狗、时钟线程与 WFI 中的 hart;
+        # 注入引擎的唤醒函数, 使 Ctrl+Q 与设备中断走同一条唤醒路径.
+        termio_set_emu_kick()
 
     def _init_for_speedup_lib(self) -> None:
         """初始化加速执行所需的状态.
@@ -297,21 +285,10 @@ class SetupOps:
 
         harts_num = len(self.harts)
         self._speedup_hart_states = (HartState * harts_num)()
-        # 扩展开关是平台的静态属性, 在状态数组分配时写入一次;
-        # 逐轮编组不再重复写入.
         for i, hart in enumerate(self.harts):
             hart.marshall_isa_exts(self._speedup_hart_states[i])
-        # IMSIC 的中断写入目标取引擎正在读取的这份 hart 状态数组, 与 PLIC
-        # 的 pending 与 level 同理: 设备线程经 set_ip_number 注入的 eip
-        # 必须落在引擎正在读的这份数组上, 否则 AIA 模式下外部中断要等到
-        # 轮边界经 _native_sync_plic_mip 才可见, 输入回显延迟以百毫秒计.
         if self.imsic is not None:
             self.imsic.bind_ffi_states(self._speedup_hart_states)
-        # APLIC 的 EOI 由 Python 处理: 内联表未在运行期装配, dev 上下文的
-        # aplic_eoi 为空指针, setipnum_le 写入退出到 Python 的 MMIO 路径.
-        # TLB 刷新计数的两处存放位置: 全局计数由总线持有, 各 hart 上次见到的
-        # 取值由本数组持有. 两者跨 FFI 调用保留, 引擎据此在两次调用之间沿用
-        # 既有的翻译条目; 使条目失效的动作无论发生在哪一侧都计入该计数.
         self._tlb_flush_cnt_per_hart = (ctypes.c_uint64 * harts_num)()
         self._tlb_flush_cnt_before: int = self.bus.tlb_flush_cnt.value
 
@@ -329,13 +306,11 @@ class SetupOps:
         self._pmp_addr_snapshot: bytes = b""
         self._bind_pmp_buffers()
 
-        # UART 的 ctypes 上下文跨轮保持同一份, 与 PLIC 的数组同理: Rust 处理受
-        # 调试程序对 IP 寄存器的读取时, 数据源必须是设备侧持续更新的那个对象,
-        # 而非每轮重新构造的副本, 否则单轮内新到的输入对受调试程序不可见.
-        if self.uart is not None:
-            self._native_uart_ffi = FfiUartCtx()
-            self._native_uart_ffi.tx_stdout_fd = -1
-            self.uart._ffi_ctx = self._native_uart_ffi
+        if self.uart is None:
+            return
+        self._native_uart_ffi = FfiUartCtx()
+        self._native_uart_ffi.tx_stdout_fd = -1
+        self.uart._ffi_ctx = self._native_uart_ffi
 
     def _bind_pmp_buffers(self) -> None:
         """把全部 hart 的 PMP 条目数组指向同一份共享缓冲区中的各自切片.

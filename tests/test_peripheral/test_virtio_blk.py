@@ -1202,7 +1202,9 @@ class TestIrqReportPath:
     """
 
     @pytest.fixture
-    def emu(self, disk_image: str) -> Emulator:
+    def emu(self, disk_image: str, legacy_plic) -> Emulator:
+        # 本类断言 PLIC 的挂起与电平契约; AIA 模式下不创建 PLIC, 故显式取
+        # legacy 模式.
         cfg = PlatformConfig(
             harts_num=1,
             periph=PeripheralConfig(virtio_blk_base=_VBLK_EMU_BASE),

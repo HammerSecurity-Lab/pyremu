@@ -76,13 +76,14 @@ class WfiOps:
         期间置位的事件若被随后的清除覆盖, 本次等待会丢失该唤醒. 调用方已经
         提前清除时取 ``clear_event`` 为假.
         """
-        if waiting_count < len(active) or waiting_count == 0:
-            return
-
-        # 停止请求可能早于本次等待到达. 唤醒事件已由同一轮在搬运接收字节
-        # 之前清除, 此时只剩停止标志. 不进入等待, 下一轮检查到该标志后结束
-        # 连续执行.
-        if self._native_stop_flag.value:
+        if (
+            waiting_count < len(active)
+            or waiting_count == 0
+            or self._native_stop_flag.value
+        ):
+            # 停止请求可能早于本次等待到达. 唤醒事件已由同一轮在搬运接收字节
+            # 之前清除, 此时只剩停止标志. 不进入等待, 下一轮检查到该标志后结束
+            # 连续执行.
             return
 
         sleep_sec = self._wfi_wait_bound_sec(active)

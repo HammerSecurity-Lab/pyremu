@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import ctypes
 
-from pyremu._native import CompressedFields, DecodedFields, loaded_lib
 from pyremu.decoder import compressed_imm
+from pyremu.lib import CompressedFields, DecodedFields, loaded_lib
 from pyremu.utils.mask import (
     creg,
     mask08,

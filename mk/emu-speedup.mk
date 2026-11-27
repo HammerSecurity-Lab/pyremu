@@ -2,7 +2,7 @@
 #
 # Rust 侧编译为 cdylib, 生成 libdecode.so 与 libtermio.so, 由 Python 经 ctypes 加载.
 
-NATIVE_DIR     = pyremu/_native
+NATIVE_DIR     = pyremu/lib
 NATIVE_SO      = $(NATIVE_DIR)/libdecode.so
 TERMIO_SO      = $(NATIVE_DIR)/libtermio.so
 CARGO_FLAGS    ?=

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""tools.perf_profile 的调用栈解析与火焰图绘制."""
+"""tools.perf_profile 的调用栈解析、火焰图与测量汇总."""
 
+from collections import Counter
 import xml.etree.ElementTree as ET
 
 from tools import perf_profile
@@ -52,3 +53,71 @@ def test_render_svg_writes_frames_and_title(tmp_path) -> None:
     assert any("hart_worker" in t for t in titles)
     assert len(list(root.iter(NS + "rect"))) >= 3
     assert any("2 个样本" in (t.text or "") for t in root.iter(NS + "text"))
+
+
+class _FakeEmulator:
+    """只提供测量所需的指令计数."""
+
+    def __init__(self) -> None:
+        self.total_instructions = 0
+
+
+def test_measure_reports_guest_throughput_without_sampling(tmp_path) -> None:
+    """不采样时仍给出时长、进程 CPU 与指令吞吐, 并写出 summary.txt."""
+    emu = _FakeEmulator()
+    config = perf_profile.ProfileConfig(
+        out_dir=tmp_path, sample=False, label="启动"
+    )
+    with perf_profile.measure(emu, config) as m:
+        emu.total_instructions = 2_000_000
+    text = m.report()
+    assert "测量: 启动" in text
+    assert "指令 2,000,000 条" in text
+    assert "条/秒" in text
+    assert (tmp_path / "summary.txt").read_text(encoding="utf-8") == text
+
+
+def test_report_inside_block_returns_current_throughput() -> None:
+    """在 with 块内调用 report() 即给出截至当时的统计."""
+    emu = _FakeEmulator()
+    with perf_profile.measure(
+        emu, perf_profile.ProfileConfig(sample=False, out_dir=None)
+    ) as m:
+        emu.total_instructions = 1_000_000
+        assert "指令 1,000,000 条" in m.report()
+    assert "指令 1,000,000 条" in m.report()
+
+
+def test_measure_without_emulator_omits_throughput() -> None:
+    """没有 Emulator 时只统计宿主进程."""
+    with perf_profile.measure(
+        None, perf_profile.ProfileConfig(sample=False, out_dir=None)
+    ) as m:
+        pass
+    text = m.report()
+    assert "时长" in text
+    assert "受调试程序" not in text
+
+
+def test_format_report_lists_threads_and_symbols() -> None:
+    """汇总按测量区间换算占用百分比与每秒指令数."""
+    summary = perf_profile.Summary()
+    summary.total = 2
+    summary.tid_leaf[7] = Counter({"execute_batch": 1})
+    summary.leaf_dso["libdecode.so"] = 2
+    summary.leaf_symbol["execute_batch"] = 2
+    m = perf_profile.Measurement(
+        label="",
+        wall=2.0,
+        user=1.0,
+        sys_cpu=1.0,
+        instrs=4_000_000,
+        threads=[perf_profile.ThreadUsage(tid=7, name="python", cpu=2.0)],
+        summary=summary,
+        top=5,
+    )
+    text = perf_profile.format_report(m)
+    assert "100.0% 的 hart 占用" in text
+    assert "2,000,000 条/秒" in text
+    assert "tid=7" in text
+    assert "execute_batch" in text

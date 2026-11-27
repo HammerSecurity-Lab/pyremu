@@ -11,9 +11,9 @@ from unittest import mock
 
 import pytest
 
-from pyremu._native import native_available
 from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator, RunStopReason
+from pyremu.lib import native_available
 from pyremu.nexus import run_parallel
 from tests.conftest import make_test_config, make_test_emu
 from tests.instr_encode import (

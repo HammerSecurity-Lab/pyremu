@@ -22,9 +22,9 @@ import time
 
 import pytest
 
-from pyremu._native import FfiUartCtx, native_available
 from pyremu.emulator import Emulator
 from pyremu.interrupt.plic import PLIC
+from pyremu.lib import FfiUartCtx, native_available
 from pyremu.peripheral.uart import (
     IP_RXWM,
     IP_TXWM,

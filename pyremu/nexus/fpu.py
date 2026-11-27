@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from pyremu._native import FpOut, loaded_lib, native_available
+from pyremu.lib import FpOut, loaded_lib, native_available
 
 
 def fp_exec_op(

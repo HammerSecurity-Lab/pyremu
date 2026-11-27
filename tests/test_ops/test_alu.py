@@ -10,6 +10,7 @@ from unittest import mock
 import pytest
 
 from pyremu.disasm import Opc
+from pyremu.lib import loaded_lib
 from pyremu.nexus import (
     CompressedFields,
     decode_compressed,
@@ -93,12 +94,7 @@ def test_fallback_correctness(no_native, hart):
     assert h.gprs[2] == 0x7FFF0
 
     # 关闭加速执行后, ADDI 与 LUI 仍按纯 Python 路径算出正确结果
-    assert no_native is not None
-
-
-# =====================================================================
-#  纯 Python 算术路径 — 逐分支覆盖
-# =====================================================================
+    assert loaded_lib() is None
 
 
 class TestPurePythonAlu:
@@ -157,7 +153,7 @@ class TestPurePythonAlu:
             r_type(OP_ALU, 3, pack_funct(funct7, funct3), pack_src_regs(1, 2))
         )
         assert hart.gprs[3] == expect
-        assert no_native.called
+        assert loaded_lib() is None
 
     @pytest.mark.parametrize(
         "case",
@@ -487,7 +483,7 @@ class TestFallbackMatchesNative:
     def test_compressed_decode_over_all_halfwords(self):
         """全部 65536 个半字的字段逐一比对。"""
         native = {h: decode_compressed(h) for h in range(0x10000)}
-        with mock.patch("pyremu._native._lib", None):
+        with mock.patch("pyremu.lib._lib", None):
             fallback = {h: decode_compressed(h) for h in range(0x10000)}
         fields = [name for name, _ in CompressedFields._fields_]
         diff = [
@@ -516,7 +512,7 @@ class TestFallbackMatchesNative:
                 for v1 in values:
                     for v2 in values:
                         native = op32(funct3, funct7, v1, v2).value
-                        with mock.patch("pyremu._native._lib", None):
+                        with mock.patch("pyremu.lib._lib", None):
                             fallback = op32(funct3, funct7, v1, v2).value
                         assert native == fallback, (funct3, funct7, v1, v2)
 
@@ -538,7 +534,7 @@ class TestFallbackMatchesNative:
                 for a in dividends:
                     for b in divisors:
                         native = alu_op(funct3, funct7, a, b).value
-                        with mock.patch("pyremu._native._lib", None):
+                        with mock.patch("pyremu.lib._lib", None):
                             fallback = alu_op(funct3, funct7, a, b).value
                         assert native == fallback, (funct3, funct7, a, b)
 
@@ -550,7 +546,7 @@ class TestFallbackMatchesNative:
                 for v1 in values:
                     for v2 in values:
                         native = alu_op(funct3, funct7, v1, v2)
-                        with mock.patch("pyremu._native._lib", None):
+                        with mock.patch("pyremu.lib._lib", None):
                             fallback = alu_op(funct3, funct7, v1, v2)
                         assert (native.value, native.trap) == (
                             fallback.value,
@@ -581,7 +577,7 @@ class TestFallbackMatchesNative:
                 for imm in imms:
                     for v1 in (0, 40, MASK64):
                         native = entry(funct3, imm >> 5, v1, imm)
-                        with mock.patch("pyremu._native._lib", None):
+                        with mock.patch("pyremu.lib._lib", None):
                             fallback = entry(funct3, imm >> 5, v1, imm)
                         assert (native.value, native.trap) == (
                             fallback.value,
@@ -596,7 +592,7 @@ class TestFallbackMatchesNative:
                 for v1 in values:
                     for v2 in values:
                         native = op32(funct3, funct7, v1, v2)
-                        with mock.patch("pyremu._native._lib", None):
+                        with mock.patch("pyremu.lib._lib", None):
                             fallback = op32(funct3, funct7, v1, v2)
                         assert (native.value, native.trap) == (
                             fallback.value,
@@ -608,14 +604,9 @@ class TestFallbackMatchesNative:
         for low in range(0x100):
             raw = ((0x80200 << 10) | low) & MASK64
             native = pte_parse(raw)
-            with mock.patch("pyremu._native._lib", None):
+            with mock.patch("pyremu.lib._lib", None):
                 fallback = pte_parse(raw)
             fields = [name for name, _ in PteFields._fields_]
             assert [getattr(native, k) for k in fields] == [
                 getattr(fallback, k) for k in fields
             ], hex(raw)
-
-
-# ============================================================
-#  加速执行引擎: 结构体布局、状态搬运与批处理行为
-# ============================================================

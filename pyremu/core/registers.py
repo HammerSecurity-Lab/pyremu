@@ -336,9 +336,8 @@ csr_bank: dict[int, CSR] = {
     0x357: _MmodeCSR(name="mireg6"),
     0x35C: _MmodeCSR(name="mtopei"),
     0x5A8: _SmodeCSR(name="scontext").add_dmode(),
-    # TEE 内存域 & PMP 虚拟化 (自定义扩展)
-    0x5C0: _MmodeCSR(name="mdid"),  # 内存域 ID — TEE 飞地/服务标识
-    0x5C1: _MmodeCSR(name="pmpsplit"),  # PMP 虚拟化辅助 (预留)
+    0x5C0: _MmodeCSR(name="mdid"),
+    0x5C1: _MmodeCSR(name="pmpsplit"),
     0x600: _HmodeCSR(name="hstatus"),
     0x602: _HmodeCSR(name="hedeleg"),
     0x603: _HmodeCSR(name="hideleg"),

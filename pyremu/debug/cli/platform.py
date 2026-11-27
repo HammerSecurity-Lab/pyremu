@@ -173,9 +173,7 @@ def build_peripheral_config(
         enable_missing_block_device(periph, chip, platform)
         return periph, ns.bootargs, disk_image
     periph = PeripheralConfig()
-    if not disk_image:
-        return periph, ns.bootargs, disk_image
-    if ns.bootargs is not None:
+    if not disk_image or ns.bootargs is not None:
         return periph, ns.bootargs, disk_image
     # debootstrap 的 minbase 变体不创建 /sbin/init, 而它是指向 systemd 的符号
     # 链接; 内核按序查找 init 会落到 /bin/sh 并阻塞在无输入的 stdin 读取上, 表现

@@ -21,13 +21,13 @@ _nexus_dir = _PROJECT_ROOT / "pyremu" / "nexus"
 _CRYPTO_DIR = _PROJECT_ROOT / "pyremu" / "crypto"
 _SOCK_DIR = _PROJECT_ROOT / "pyremu" / "sock"
 _LOWER_LAYER_DIRS = (
-    _PROJECT_ROOT / "pyremu" / "_native",
+    _PROJECT_ROOT / "pyremu" / "lib",
     _PROJECT_ROOT / "pyremu" / "core",
     _PROJECT_ROOT / "pyremu" / "decoder",
     _PROJECT_ROOT / "pyremu" / "utils",
 )
 _ALLOWED_PREFIXES = (
-    "pyremu._native",
+    "pyremu.lib",
     "pyremu.core.priv_defs",
     "pyremu.decoder",
     "pyremu.nexus",

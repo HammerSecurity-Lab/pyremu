@@ -15,7 +15,7 @@ import ctypes
 from dataclasses import dataclass, field
 from typing import Any
 
-from pyremu._native import defs_gen, loaded_lib
+from pyremu.lib import defs_gen, loaded_lib
 from pyremu.utils.mask import mask64
 
 

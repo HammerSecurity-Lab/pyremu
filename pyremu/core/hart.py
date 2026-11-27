@@ -316,11 +316,10 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         # 异常/陷态追踪
         self._halted: bool = False  # 进入不可恢复陷态后置位
 
-        # mdid 缓存 — 与 csrs["mdid"] 同步, 供每次内存访问读取
+        # mdid 缓存
         self._mdid_val: int = 0
-
-        # pmpsplit 缓存 — PMP 条目拆分点: 低 [0, split) 归 host, 高 [split, N)
-        # 归飞地
+        # pmpsplit 缓存 — PMP 条目拆分
+        # 低 [0, split) 归 host, 高 [split, N)归飞地
         self._pmpsplit_val: int = 0
 
         # WFI 低功耗等待状态

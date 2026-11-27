@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import ctypes
 
-from pyremu._native import loaded_lib, native_available
+from pyremu.lib import loaded_lib, native_available
 
 # 加速执行引擎一次读写的宽度: 读取结果暂存在一个 64 位单元格中,
 # 更宽的访问 (例如 64 字节的缓存行填充) 由调用方走 Python 路径.

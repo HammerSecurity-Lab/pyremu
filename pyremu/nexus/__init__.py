@@ -13,14 +13,14 @@
 - engine: 连续执行的配置与 run_parallel 调用
 - hart_ffi: hart 与加速执行引擎之间的状态编组
 
-依赖方向: 本包只导入实现后端 (``pyremu._native`` 与 ``pyremu.decoder``)、
+依赖方向: 本包只导入实现后端 (``pyremu.lib`` 与 ``pyremu.decoder``)、
 ``pyremu.core.priv_defs`` 的枚举与公共工具; 消费方 (``pyremu.emu``、调试器与
 用例) 导入本包, 实现后端不导入本包.
 """
 
 from __future__ import annotations
 
-from pyremu._native import (
+from pyremu.lib import (
     CompressedFields,
     DecodedFields,
     FfiExtIrqCtx,
@@ -33,6 +33,7 @@ from pyremu._native import (
     termio_attach,
     termio_available,
     termio_is_running,
+    termio_set_emu_kick,
     termio_set_emu_stop_flag,
     termio_stop,
     TermIoHandle,
@@ -136,6 +137,7 @@ __all__ = [
     "termio_attach",
     "termio_available",
     "termio_is_running",
+    "termio_set_emu_kick",
     "termio_set_emu_stop_flag",
     "termio_stop",
     "TlbFlushCounter",

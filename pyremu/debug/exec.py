@@ -392,12 +392,17 @@ class ExecutionOps(SharedAttrs):
             self._emu._bp_addrs = saved_bp_addrs
         return True
 
-    def cmd_continue(self) -> None:
+    def cmd_continue(self, timeout: float | None = None) -> None:
+        """连续执行直至停止事件.
+
+        Args:
+            timeout: 时钟源超时秒数; 为 None 时取 DEFAULT_TIMEOUT.
+        """
         self._console.print("[dim]继续执行 (Ctrl+Q 暂停)...[/]")
         # 若任一 hart 的 PC 恰好落在地址断点上, 先步进越过该断点,
         # 否则引擎的 pre-execution 检查会立即再次命中同一断点.
         self._step_over_bp_at_pc()
-        self._run_loop()
+        self._run_loop(timeout=timeout)
 
     def cmd_run(self, n: int = 1) -> None:
         if self._stop_request():

@@ -9,12 +9,12 @@ import threading
 import pytest
 
 from pyremu import configs_gen
-from pyremu._native import HartState, native_available
 from pyremu.core.hart import RiscvMode
 from pyremu.core.registers import AIA_CSR_ADDRS, csr_bank, sync_aia_csr_gate
 from pyremu.core.trap_def import trap_cause_code, TrapType
 from pyremu.emulator import Emulator
 from pyremu.interrupt.imsic import IMSIC
+from pyremu.lib import HartState, native_available
 from pyremu.platform import InterruptMode, PlatformConfig
 from pyremu.termio import TerminalIO
 from tests.conftest import (

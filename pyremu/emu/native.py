@@ -109,13 +109,6 @@ class NativeOps:
         if l2 is not None:
             l2.invalidate_all()
 
-        # 全部 hart 的状态都要复制, 包括已停机的: Rust 侧统计 total_instrs 与
-        # active_hart_num 时用得到每个 hart 的状态.
-        # 接收守护线程已在后台持续把输入写入 UART FIFO. _rx_notify 只用于唤醒
-        # WFI 等待的 hart, 本轮结束时清零.
-        # 进入本轮前先把 PLIC 外部中断的 MEIP 与 SEIP 同步进各 hart 的 mip:
-        # 加速执行引擎内部只同步 CLINT 的 MSIP 与 MTIP, 不感知 PLIC, 否则
-        # virtio 等外设中断无法进入 hart.
         self._native_sync_plic_mip()
         for i, hart in enumerate(self.harts):
             hart.marshall_to(self._speedup_hart_states[i])
@@ -165,9 +158,6 @@ class NativeOps:
         )
 
         result = self._speedup_instr_group
-        # 外部中断为电平触发: 环形缓冲区与 UART FIFO 均为空时才清零 ext_irq.
-        # 否则加速执行期间新到的数据会丢失: 这些数据可能落在排空之后、引擎
-        # 检查 ext_irq 之前.
         ring_empty = True
         if self._termio is not None:
             rd = self._termio._rx_rd.value
@@ -176,18 +166,11 @@ class NativeOps:
         fifo_empty = self.uart is not None and len(self.uart._rx_fifo) == 0
         if ring_empty and fifo_empty:
             self._native_ext_irq.pending = 0
-        # _rx_notify 只用于唤醒 WFI 等待的 hart. 本轮既已结束, 通知即已兑现,
-        # 无条件清零, 避免下一轮在第一条指令之前因陈旧通知再次唤醒;
-        # 尚未写入 UART FIFO 的字节仍留在环形缓冲区, 由每轮 _feed_uart_stdin 与
-        # 接收守护线程继续写入, 不丢失; termio 线程写入新字节时会重新置位.
         if self._termio is not None:
             self._termio._rx_notify.value = 0
         for hid in range(len(self.harts)):
             self.harts[hid].unmarshall_from(self._speedup_hart_states[hid])
 
-        # 本轮引擎内可能执行了使翻译条目失效的动作: 受调试程序执行 SFENCE.VMA
-        # 或改写 satp. 计数发生变化时把 Python 侧的两个 TLB 全部作废, 否则沿用
-        # 既有条目.
         flush_cnt_after = self.bus.tlb_flush_cnt.value
         if flush_cnt_after != self._tlb_flush_cnt_before:
             for hart in self.harts:
@@ -204,28 +187,10 @@ class NativeOps:
         # 不在此处同步调用; UART 输入输出与单轮加速执行循环完全解耦.
         self._native_unmarshall_clint(clint_info)
 
-        # mtime 已由加速执行引擎在执行期间按指令增量推进, 见
-        # advance_clock_source, 此处不再重复推进; _cycle 记录时钟源流逝, 供
-        # run() 返回值与 cycle 属性使用, 不写入 mcycle.
         self._advance_mcycle()
-
-        # CLINT._msip 的电平由 _native_unmarshall_clint 复制回来: 受调试程序的
-        # 陷态处理程序写 0 清除 MSIP 时, Rust 侧 clint_write_msip_concurrent
-        # 同步执行 fetch_and(0xFE) 清零 msip 数组的电平位, unmarshall 据此把
-        # CLINT._msip 恢复为单轮加速执行结束时的真实电平, 取 0 表示已确认.
-        #
-        # 此处不得按本轮开始前的旧电平反向清除 CLINT._msip. 若本轮开始前 MSIP
-        # 已挂起, 执行期间旧 IPI 的陷态处理程序写 0 清电平, 随后另一 hart 又
-        # 写入新 IPI, 使电平重新置 1, 而目标 hart 的 sync_msip 尚未消费该电平,
-        # 即 mip.MSIP 为 0, 则 unmarshall 读到的电平 1 代表一个真实挂起、尚未
-        # 确认的 IPI, 必须保留到下一轮投递. 若按旧电平清除, 该新 IPI 被永久
-        # 丢弃, 发送方永远自旋在 OpenSBI 的 tlb_sync 等待确认, 造成
-        # TLB-shootdown 死锁.
-
         self._native_unmarshall_virtio(virtio_ffi)
 
         all_exec_cnt = self._native_handle_exit(result, result.total_instrs)
-        # 重放至多执行一条指令, 记录随即失效, 后续命令单步不受影响
         if self.virtio_blk is not None:
             self.virtio_blk.clear_notify_served()
 
@@ -248,8 +213,6 @@ class NativeOps:
                 ext_mip = hart._imsic.get_pending_mip(hart.id)
             if ext_mip == 0 and hart._plic is not None:
                 ext_mip = hart._plic.get_pending_mip(hart.id)
-            # 位 9 与位 11 均由中断控制器驱动, 属 mip 的存储值,
-            # 不涉及软件位 SEIP.
             hart.mip_raw_val = (hart.mip_raw_val & ~ext_mask) | ext_mip
 
     def _native_marshall_plic(self) -> PlicInfo | None:

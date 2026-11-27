@@ -14,7 +14,12 @@ import time
 
 import pytest
 
-from pyremu._native import (
+from pyremu.configs_gen import CPU_FREQ_HZ
+from pyremu.core.hart import RatifiedHartAttrs, RiscvMode
+from pyremu.emu.hart import Hart
+from pyremu.emulator import Emulator, RunStopReason
+from pyremu.interrupt.imsic import IMSIC
+from pyremu.lib import (
     CompressedFields,
     DecodedFields,
     defs_gen,
@@ -23,11 +28,6 @@ from pyremu._native import (
     IsaExts,
     TlbEntry,
 )
-from pyremu.configs_gen import CPU_FREQ_HZ
-from pyremu.core.hart import RatifiedHartAttrs, RiscvMode
-from pyremu.emu.hart import Hart
-from pyremu.emulator import Emulator, RunStopReason
-from pyremu.interrupt.imsic import IMSIC
 from pyremu.nexus.decode import decode_compressed, decode_fields
 from pyremu.nexus.engine import ClintInfo, ClintMarshal
 from pyremu.utils.mask import mask64
@@ -784,13 +784,13 @@ class TestImsicMarshalRoundtrip:
 class TestFfiSpecDrift:
     """生成物与 Rust 导出函数集合互为镜像.
 
-    ``pyremu/_native/ffi_spec.json`` 与 ``defs_gen.py`` 均由 defs_aux.py
+    ``pyremu/lib/ffi_spec.json`` 与 ``defs_gen.py`` 均由 defs_aux.py
     从 Rust 侧 LLVM IR 生成; Rust 侧新增或删除 ``#[no_mangle]``
     ``pub extern "C" fn`` 后未重新生成时, 本类用例失败.
     """
 
     REPO_ROOT = Path(__file__).resolve().parents[2]
-    NATIVE_DIR = REPO_ROOT / "pyremu" / "_native"
+    NATIVE_DIR = REPO_ROOT / "pyremu" / "lib"
     EXPORT_PATTERN = re.compile(
         r"#\[no_mangle\]\s*(?:#[^\n]*\n\s*)*"
         r'pub (?:unsafe )?extern "C" fn (\w+)'

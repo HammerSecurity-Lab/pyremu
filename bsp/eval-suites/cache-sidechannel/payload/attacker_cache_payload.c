@@ -43,7 +43,7 @@ static inline uint64_t reload_time(volatile uint8_t *p) {
 		"rdcycle %0\n\t"
 		"lb zero, 0(%2)\n\t"
 		"rdcycle %1\n\t"
-		: "=r"(t0), "=r"(t1)
+		: "=&r"(t0), "=&r"(t1)
 		: "r"(p)
 		: "memory"
 	);

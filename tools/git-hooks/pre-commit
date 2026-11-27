@@ -6,7 +6,7 @@
 #
 # 检查覆盖一直在维护的代码, 范围按语言划分:
 #   Python  pyremu/ tests/ tools/        ruff check 与 ruff format
-#   Rust    pyremu/_native/ bsp/sittim/  rustfmt
+#   Rust    pyremu/lib/ bsp/sittim/  rustfmt
 #   C{pp}       bsp/sittim/ bsp/kei-boot/ bsp/tee-tools/ bsp/eval-suites/
 #               tests/src-alg/ tests/src-env/ tests/src-rv8/  clang-format
 #
@@ -29,7 +29,7 @@
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 PY_CHECK_DIRS="pyremu tests tools"
-RS_CHECK_DIRS="pyremu/_native bsp/sittim"
+RS_CHECK_DIRS="pyremu/lib bsp/sittim"
 C_CHECK_DIRS="bsp/sittim bsp/kei-boot bsp/tee-tools bsp/eval-suites tests/src-alg tests/src-env tests/src-rv8"
 
 PY_EXT_RE='\.py$'

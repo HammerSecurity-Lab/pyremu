@@ -26,11 +26,13 @@ XCACHE  = cross_enclave_cache
 VICTIM  = victim_cache
 ATTACKER = attacker_cache
 REGRESS = tee_ecall_regress
+POC_PP  = prime_probe
+POC_FR  = flush_reload
 
 TEE_BIN_DIR := /eval/cache-sidechannel
 
 .PHONY: probe help install benign uninstall malice-avail malice-conf malice-integ \
-        malice-all cross-enclave concurrent regress
+        malice-all cross-enclave concurrent regress poc
 
 probe: install
 	@echo "=== 全部缓存侧信道测试 ==="
@@ -90,6 +92,17 @@ regress: install
 	@echo "=== ecall handler 修复回归 (suspend/resume + 飞地载荷) ==="
 	"$(TEE_BIN_DIR)/$(REGRESS)" /eval/fn_apps
 
+poc: install
+	@echo "=== 缓存侧信道载荷 (Prime+Probe / Flush+Reload) ==="
+	@echo ""
+	@echo "--- 宿主环境 ---"
+	"$(TEE_BIN_DIR)/prime_probe_host"
+	"$(TEE_BIN_DIR)/flush_reload_host"
+	@echo ""
+	@echo "--- 飞地环境 ---"
+	"$(TEE_BIN_DIR)/tee_test" "$(TEE_BIN_DIR)/$(POC_PP)"
+	"$(TEE_BIN_DIR)/tee_test" "$(TEE_BIN_DIR)/$(POC_FR)"
+
 help:
 	@echo "=== /eval TEE 测试套件 ==="
 	@echo ""
@@ -103,6 +116,7 @@ help:
 	@echo "  make malice-integ 完整性探测 (ID 猜测, 内核 VA 注入)"
 	@echo "  make malice-all   运行全部攻击 (含阻塞式 avail)"
 	@echo "  make regress      ecall handler 修复回归 (suspend/resume + 飞地载荷)"
+	@echo "  make poc          Prime+Probe / Flush+Reload 载荷 (宿主与飞地)"
 	@echo ""
 	@echo "  make install      加载驱动 (insmod)"
 	@echo "  make uninstall    卸载驱动 (rmmod)"

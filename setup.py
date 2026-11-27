@@ -16,7 +16,7 @@ from setuptools.command.bdist_wheel import bdist_wheel
 from setuptools.command.build_py import build_py
 
 ROOT = Path(__file__).resolve().parent
-NATIVE_DIR = ROOT / "pyremu" / "_native"
+NATIVE_DIR = ROOT / "pyremu" / "lib"
 CONFIGS_PY = ROOT / "pyremu" / "configs_gen.py"
 CONFIGS_RS = NATIVE_DIR / "cpu" / "src" / "configs_gen.rs"
 DEFS_PY = NATIVE_DIR / "defs_gen.py"

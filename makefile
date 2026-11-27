@@ -34,7 +34,7 @@ __configs-gen:
 	@$(MAKE) -C pyremu
 phony += __configs-gen
 
-# 由 Rust 侧 LLVM IR 的 DI 元数据生成 pyremu/_native/ffi_spec.json 与
+# 由 Rust 侧 LLVM IR 的 DI 元数据生成 pyremu/lib/ffi_spec.json 与
 # defs_gen.py. 生成物不入版本库; 修改 #[repr(C)] 结构体或 #[no_mangle]
 # 导出的函数之后重跑本目标.
 ffi-defs: __uv-check
@@ -72,7 +72,7 @@ clean-native:
 	rm -rf $(NATIVE_DIR)/target
 phony += clean-native
 
-# 清理 sittim、pyremu/_native 与 opensbi 的编译产物.
+# 清理 sittim、pyremu/lib 与 opensbi 的编译产物.
 # custom-opensbi 目录不存在时跳过该步.
 clean: clean-native
 	$(MAKE) -C $(SITTIM_DIR) clean
@@ -91,7 +91,6 @@ build-native: $(NATIVE_SO) $(TERMIO_SO)
 phony += build-native
 
 
-# 取值得在父 make 中可见才能写入, 故一并读入该配置文件;
 # 各项以 ?= 给出默认值, 命令行覆盖优先生效.
 include $(SITTIM_DIR)/config.mk
 SITTIM_CFG_VARS := $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*?=.*/\1/p' $(SITTIM_DIR)/config.mk)

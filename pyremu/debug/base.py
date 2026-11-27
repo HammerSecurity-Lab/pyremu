@@ -329,7 +329,6 @@ class DebuggerBase(SharedAttrs):
         if uart is None:
             return
         stdin_fd = self._stdin_fd
-        stop_flag = self._emu._native_stop_flag
 
         while self._stdin_daemon_running:
             try:
@@ -349,8 +348,9 @@ class DebuggerBase(SharedAttrs):
             # Ctrl+Q -> 停止模拟, 返回 REPL
             i = data.find(b"\x11")
             if i >= 0:
-                stop_flag.value = 1
-                self._emu._wake_event.set()
+                # 经 notify_processor 置位停止标志并唤醒引擎的看门狗、
+                # 时钟线程与 WFI 中的 hart; 只置位标志不足以让它们退出等待.
+                self._emu.notify_processor()
                 self._stdin_daemon_running = False
                 data = data[:i]  # 仅交付 Ctrl+Q 之前的部分
             if data:

@@ -35,8 +35,12 @@ from pyremu.debug.types import ImageKind, LoadedImage
 from pyremu.emulator import Emulator
 
 
-def debugger(args: list[str] | None = None) -> None:
-    """命令行入口: 加载固件并启动交互调试器."""
+def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
+    """按命令行参数装配模拟器与调试器, 不进入交互循环.
+
+    Returns:
+        (调试器, 已载入固件与引导映像的模拟器).
+    """
     ns = build_arg_parser().parse_args(args)
     setup_logger(ns.log_level)
 
@@ -77,7 +81,12 @@ def debugger(args: list[str] | None = None) -> None:
     if ns.sym_dir:
         dbg._sym_mod_dir = str(Path(ns.sym_dir).expanduser().resolve())
         logger.info(f"符号候选目录: {dbg._sym_mod_dir}")
+    return dbg, emu
 
+
+def debugger(args: list[str] | None = None) -> None:
+    """命令行入口: 加载固件并启动交互调试器."""
+    dbg, emu = build_debugger(args)
     dbg.repl()
     if emu.uart is None or emu.uart.tx_dropped_bytes == 0:
         return
@@ -87,4 +96,4 @@ def debugger(args: list[str] | None = None) -> None:
     )
 
 
-__all__ = ["debugger"]
+__all__ = ["build_debugger", "debugger"]

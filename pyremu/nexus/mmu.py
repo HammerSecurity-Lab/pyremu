@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from pyremu._native import loaded_lib, native_available, PteFields, Sv39Vpn
+from pyremu.lib import loaded_lib, native_available, PteFields, Sv39Vpn
 
 
 def _vpn_fields(va: int) -> Sv39Vpn:

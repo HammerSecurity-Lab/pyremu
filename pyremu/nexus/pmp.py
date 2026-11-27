@@ -5,7 +5,12 @@ from __future__ import annotations
 
 import ctypes
 
-from pyremu._native import loaded_lib, native_available
+from pyremu.lib import (
+    loaded_lib,
+    native_available,
+    PmpAccess,
+    PmpEnv,
+)
 
 
 def check(pmp, info) -> bool:
@@ -26,19 +31,24 @@ def check(pmp, info) -> bool:
         addr_buf = (ctypes.c_uint64 * len(addr_array))(*addr_array)
         ptrs = (ctypes.addressof(cfg_buf), ctypes.addressof(addr_buf))
     cfg_ptr, addr_ptr = ptrs
+    access = PmpAccess(
+        info.pa,
+        info.size,
+        (1 if info.is_write else 0) | (2 if info.is_execute else 0),
+    )
+    env = PmpEnv(
+        info.mode_val,
+        info.pmpsplit,
+        info.mstatus_val,
+        info.mdid,
+    )
     return bool(
         loaded_lib().pmp_check(
             cfg_ptr,
             addr_ptr,
             pmp.num_entries,
-            info.pa,
-            info.size,
-            int(info.is_write),
-            int(info.is_execute),
-            info.mode_val,
-            info.mstatus_val,
-            info.pmpsplit,
-            info.mdid,
+            ctypes.byref(access),
+            ctypes.byref(env),
         )
     )
 

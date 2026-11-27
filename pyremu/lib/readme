@@ -1,0 +1,3 @@
+.so:     Shared Object         ld/lld       ---> ELF
+.dynlib: Dynamic Library       dyld         ---> Mach-O
+.dll:    Dynamic Link Library  ntdll+loader ---> PE

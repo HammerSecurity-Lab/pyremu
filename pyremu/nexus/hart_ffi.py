@@ -14,8 +14,8 @@ from __future__ import annotations
 import ctypes
 import struct
 
-from pyremu._native import HartState
 from pyremu.core.priv_defs import RiscvMode
+from pyremu.lib import HartState
 
 # 线格式中的 u8 特权级取值到 RiscvMode 的映射.
 _MODE_FROM_U8: dict[int, RiscvMode] = {

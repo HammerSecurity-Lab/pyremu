@@ -7,9 +7,8 @@
 
 from __future__ import annotations
 
-from pyremu import _native
-from pyremu._native import loaded_lib
 from pyremu.decoder import alu
+from pyremu.lib import loaded_lib
 
 
 def _value_or_raise(result, func3: int, func7: int) -> int:
@@ -21,7 +20,7 @@ def _value_or_raise(result, func3: int, func7: int) -> int:
 
 def exec_alu(fields, v1: int, v2: int) -> int:
     """计算 R 型 ALU 指令."""
-    if _native.loaded_lib() is None:
+    if loaded_lib() is None:
         return alu.exec_alu(fields, v1, v2)
     result = loaded_lib().exec_alu_op(fields.func3, fields.func7, v1, v2)
     return _value_or_raise(result, fields.func3, fields.func7)
@@ -29,7 +28,7 @@ def exec_alu(fields, v1: int, v2: int) -> int:
 
 def exec_op_imm(fields, v1: int) -> int:
     """计算 I 型立即数 ALU 指令."""
-    if _native.loaded_lib() is None:
+    if loaded_lib() is None:
         return alu.exec_op_imm(fields, v1)
     result = loaded_lib().exec_op_imm(
         fields.func3, fields.func7, v1, fields.imm12_se
@@ -39,7 +38,7 @@ def exec_op_imm(fields, v1: int) -> int:
 
 def exec_op32(fields, v1: int, v2: int) -> int:
     """计算 RV64 的 32 位字运算指令."""
-    if _native.loaded_lib() is None:
+    if loaded_lib() is None:
         return alu.exec_op32(fields, v1, v2)
     result = loaded_lib().exec_op32(fields.func3, fields.func7, v1, v2)
     return _value_or_raise(result, fields.func3, fields.func7)
@@ -47,7 +46,7 @@ def exec_op32(fields, v1: int, v2: int) -> int:
 
 def exec_op_imm32(fields, v1: int) -> int:
     """计算 I 型 32 位字立即数运算指令."""
-    if _native.loaded_lib() is None:
+    if loaded_lib() is None:
         return alu.exec_op_imm32(fields, v1)
     result = loaded_lib().exec_op_imm32(
         fields.func3, fields.func7, v1, fields.imm12_se
