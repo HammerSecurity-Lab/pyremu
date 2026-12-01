@@ -13,7 +13,7 @@ executing==2.3.0
 flow-record==3.21
 fusepy==3.0.1
 iniconfig==2.3.1
-ipython==9.17.1
+ipython==9.19.1
 ipython-pygments-lexers==1.1.1
 jedi==0.20.1
 libbde-python==20260916
