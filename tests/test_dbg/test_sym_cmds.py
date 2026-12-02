@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug import base
-from pyremu.debug.exception import UsageError
 from pyremu.debug.sym import cmd_files, cmd_modules, registry
 from pyremu.debug.sym.model import SymAvailItem, SymMod
 from pyremu.utils.str_aux import fmt_display_name

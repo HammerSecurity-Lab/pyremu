@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from pyremu import configs_gen
-from pyremu.interrupt.clint import CLINT_SIZE
+from pyremu.interrupt.consts import CLINT_SIZE
 from pyremu.interrupt.plic import plic_mem_range
-from pyremu.peripheral.virtio_mmio import VIRTIO_MMIO_SIZE
+from pyremu.peripheral.consts import VIRTIO_MMIO_SIZE
 from pyremu.platform.specs import (
     DEVICE_SPECS,
     DeviceSpec,

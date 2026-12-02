@@ -24,6 +24,7 @@
 
 #include "enclave_abi.h"
 #include "host_util.h"
+#include "tee_host.h"
 
 /* 连续失败该次数后停止 */
 #define MAX_CONSECUTIVE_FAILURES 32
@@ -35,19 +36,12 @@
 
 /* ---- helpers ---- */
 
-
-/* TEE_IOC_SHUTDOWN 为 _IOW, 驱动 copy_from_user 读取 struct tee_enclave_token_args
- * (目标飞地编号 + 管理令牌). 本文件的飞地均由 TEE_IOC_CREATE 创建, 其登记的管理
- * 令牌恒为 0. */
+/* 本文件的飞地均由 TEE_IOC_CREATE 创建, 其登记的管理令牌恒为 0. */
 static int do_shutdown(
 	int fd,
 	uint64_t enclave_id
 ) {
-	struct tee_enclave_token_args args = {
-		.enclave_id = enclave_id,
-		.token		= 0,
-	};
-	return ioctl(fd, TEE_IOC_SHUTDOWN, &args);
+	return (int)host_tee_shutdown(fd, enclave_id, 0);
 }
 
 int main(
@@ -76,7 +70,7 @@ int main(
 		return 1;
 	}
 	printf(
-		"[info] initial: free=%lu partitions (%lu MiB)\n\n",
+		"[info] initial: avail=%lu partitions (%lu MiB)\n\n",
 		(unsigned long)mem_init.free_total, (unsigned long)(mem_init.free_total * 2)
 	);
 
@@ -95,9 +89,13 @@ int main(
 	int consecutive_failures = 0;
 
 	while (consecutive_failures < MAX_CONSECUTIVE_FAILURES) {
-		/* 创建飞地 */
-		uint64_t enclave_id = 0;
-		int rc				= ioctl(fd, TEE_IOC_CREATE, &enclave_id);
+		/* 创建飞地: 载荷在创建时交给 M 模式 */
+		struct tee_create_args cargs = {
+			.token		  = 0,
+			.payload_ptr  = (uint64_t)payload,
+			.payload_size = payload_sz,
+		};
+		int rc = ioctl(fd, TEE_IOC_CREATE, &cargs);
 		if (rc < 0) {
 			consecutive_failures++;
 			printf(
@@ -108,13 +106,12 @@ int main(
 			continue;
 		}
 
+		uint64_t enclave_id = cargs.enclave_id;
 		/* 进入飞地, 执行 stress_payload (完成后保持在线) */
-		struct tee_enclave_args args = {
-			.enclave_id			= enclave_id,
-			.enter.payload_ptr	= (uint64_t)payload,
-			.enter.payload_size = payload_sz,
-			.enter.argc			= 0,
-			.enter.argv_ptr		= 0,
+		struct tee_enclave_run_args args = {
+			.enclave_id	 = enclave_id,
+			.token		 = 0,
+			.max_seconds = 0,
 		};
 		rc = ioctl(fd, TEE_IOC_ENTER, &args);
 		if (rc < 0) {
@@ -156,7 +153,7 @@ int main(
 	printf("\n=== RESULT ===\n");
 	printf("max online enclaves: %d\n", count);
 	printf(
-		"initial free: %lu partitions, final free: %lu partitions\n",
+		"initial avail: %lu partitions, final avail: %lu partitions\n",
 		(unsigned long)mem_init.free_total, (unsigned long)mem_end.free_total
 	);
 	if (count > 0) {

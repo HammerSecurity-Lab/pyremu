@@ -63,7 +63,7 @@ static int attack_exhaust_pool(int max_slots) {
 		return -1;
 	}
 	malice_log(
-		"Pool before: free=%llu max_contig=%llu (2 MiB units)",
+		"Pool before: avail=%llu max_contig=%llu (2 MiB units)",
 		(unsigned long long)before.free_total,
 		(unsigned long long)before.max_contiguous
 	);
@@ -80,7 +80,11 @@ static int attack_exhaust_pool(int max_slots) {
 		/* CREATE transfers into enclave; enclave manager calls SUSPEND
          * and we return here.  We never SHUTDOWN, so the memory and
          * slot stay occupied. */
-		if (ioctl(fd_local, TEE_IOC_CREATE, 0) < 0) {
+		struct tee_create_args cargs = {
+			.token		  = 0,
+			.payload_size = 0,
+		};
+		if (ioctl(fd_local, TEE_IOC_CREATE, &cargs) < 0) {
 			malice_log("CREATE #%d failed (errno=%d) -- pool full?", i + 1, errno);
 			break;
 		}
@@ -93,7 +97,7 @@ static int attack_exhaust_pool(int max_slots) {
 		after = before; /* can't read back */
 	}
 	malice_log(
-		"Pool after:  free=%llu max_contig=%llu (%d slots held)",
+		"Pool after:  avail=%llu max_contig=%llu (%d slots held)",
 		(unsigned long long)after.free_total,
 		(unsigned long long)after.max_contiguous, created
 	);
@@ -170,8 +174,7 @@ static void attack_tlb_probe(void) {
 	avg /= PROBE_LINES;
 
 	malice_log(
-		"Access-time baseline: avg=%llu max=%llu cycles",
-		(unsigned long long)avg,
+		"Access-time baseline: avg=%llu max=%llu cycles", (unsigned long long)avg,
 		(unsigned long long)max_val
 	);
 	malice_log("Lines with >2x avg latency (potential cross-mdid cache alias):");
@@ -180,9 +183,7 @@ static void attack_tlb_probe(void) {
 	for (int i = 0; i < PROBE_LINES; i++) {
 		if (baseline[i] > avg * 2) {
 			malice_log(
-				"  line %3d: %llu cycles",
-				i,
-				(unsigned long long)baseline[i]
+				"  line %3d: %llu cycles", i, (unsigned long long)baseline[i]
 			);
 			suspect++;
 		}
@@ -195,8 +196,8 @@ static void attack_tlb_probe(void) {
 }
 
 static void attack_integrity_probe(void) {
-	struct tee_enclave_args args;
 	unsigned char garbage[4096];
+	uint64_t own_id;
 	int rc;
 
 	malice_log("=== ATTACK C: Integrity Probing ===");
@@ -212,20 +213,37 @@ static void attack_integrity_probe(void) {
 		garbage[i] = (unsigned char)(i * 0x9D + 0x37);
 	}
 
-	args.enter.payload_ptr	= (uint64_t)(unsigned long)garbage;
-	args.enter.payload_size = sizeof(garbage);
-	args.enter.argc			= 0;
-	args.enter.argv_ptr		= 0;
-	args.token				= 0;
+	/* 载荷在创建时提交. 垃圾载荷应在飞地内被拒绝, 不会进入 U 模式. */
+	struct tee_create_args cargs = {
+		.token		  = 0,
+		.payload_ptr  = (uint64_t)(unsigned long)garbage,
+		.payload_size = sizeof(garbage),
+	};
+	if (ioctl(fd, TEE_IOC_CREATE, &cargs) < 0) {
+		malice_log("CREATE with garbage payload failed (errno=%d)", errno);
+		close(fd);
+		fd = -1;
+		return;
+	}
+	own_id = cargs.enclave_id;
+	malice_log("garbage enclave created (id=%llu)", (unsigned long long)own_id);
 
 	/* Try entering enclaves with guessed IDs (1 through 16).
      * A real attacker would brute-force or leak enclave IDs. */
+	struct tee_enclave_run_args args = {
+		.enclave_id	 = 0,
+		.token		 = 0,
+		.max_seconds = 0,
+	};
 	for (uint64_t id = 1; id <= 16; id++) {
+		if (id == own_id) {
+			continue;
+		}
 		args.enclave_id = id;
 		rc				= ioctl(fd, TEE_IOC_ENTER, &args);
 		if (rc >= 0) {
 			malice_log(
-				"!!! ENTER enclave_id=%llu SUCCEEDED with garbage payload !!!",
+				"!!! ENTER enclave_id=%llu SUCCEEDED with token 0 !!!",
 				(unsigned long long)id
 			);
 			malice_log(
@@ -234,31 +252,29 @@ static void attack_integrity_probe(void) {
 			);
 			struct tee_enclave_token_args sd_args = {
 				.enclave_id = id,
-				.token		= args.token,
+				.token		= 0,
 			};
 			ioctl(fd, TEE_IOC_SHUTDOWN, &sd_args);
 		} else if (errno == EINVAL) {
-			/* Normal: enclave doesn't exist or payload rejected */
+			/* Normal: enclave doesn't exist or token rejected */
 		} else {
-			malice_log(
-				"  ENTER id=%llu: errno=%d",
-				(unsigned long long)id,
-				errno
-			);
+			malice_log("  ENTER id=%llu: errno=%d", (unsigned long long)id, errno);
 		}
 	}
 
-	/* Also try ENTER with argv pointing to kernel addresses (info leak probe) */
-	malice_log("Probing with argv pointing to kernel VA range...");
-	args.enclave_id		= 1;
-	args.enter.argc		= 64;
-	args.enter.argv_ptr = 0xFFFFFFDF00000000ULL; /* kernel VA range */
-	rc					= ioctl(fd, TEE_IOC_ENTER, &args);
+	/* 进入自己的垃圾飞地: 载荷装载应失败并终止, 不进入 U 模式. */
+	args.enclave_id = own_id;
+	rc				= ioctl(fd, TEE_IOC_ENTER, &args);
 	if (rc >= 0) {
-		malice_log("!!! ENTER with kernel VA argv succeeded -- possible info leak");
+		malice_log("  ENTER own garbage enclave returned state=%d", rc);
 	} else {
-		malice_log("  ENTER with kernel VA: rejected (errno=%d) -- expected", errno);
+		malice_log("  ENTER own garbage enclave: rejected (errno=%d)", errno);
 	}
+	struct tee_enclave_token_args sd_args = {
+		.enclave_id = own_id,
+		.token		= 0,
+	};
+	ioctl(fd, TEE_IOC_SHUTDOWN, &sd_args);
 
 	close(fd);
 	fd = -1;

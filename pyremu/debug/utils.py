@@ -5,16 +5,16 @@
 
 """调试器无状态工具 — 输入校验、常量与调试器侧的读取辅助.
 
-所有函数均为模块级, 不依赖 Debugger 实例. 通用的格式化与解析工具位于
-``pyremu.utils.str_aux``.
+所有函数均为模块级, 不依赖 Debugger 实例.
 """
 
 from typing import TYPE_CHECKING
 
+from pyremu.basic_types.exceptions import UsageError
 from pyremu.core import trap_def
 from pyremu.core.hart import RiscvMode
-from pyremu.debug.exception import UsageError
 from pyremu.disasm import Opc
+from pyremu.utils.math import check_rv64_addr
 
 if TYPE_CHECKING:
     from pyremu.core.hart import HartWithRegs
@@ -57,11 +57,6 @@ INSTR_BP_NAMES: dict[str, int] = {
 KNOWN_OPCODES: frozenset[int] = frozenset(o.value for o in Opc)
 MAX_ADDR = (1 << 64) - 1
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
-
-
-def check_rv64_addr(v: int) -> bool:
-    """校验 *v* 是否在 RV64 地址范围 [0, 2^64) 内."""
-    return 0 <= v < (1 << 64)
 
 
 def parse_addr_literal(text: str) -> int | None:

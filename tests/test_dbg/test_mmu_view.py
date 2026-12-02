@@ -6,8 +6,8 @@
 
 from pyremu.debug.mmu_view import MmuViewOps
 from pyremu.emulator import Emulator
+from pyremu.memory.consts import PMP_A_TOR, PMP_R, PMP_W, PMP_X
 from pyremu.memory.mmu import PTE
-from pyremu.memory.pmp import PMP_A_TOR, PMP_R, PMP_W, PMP_X
 from tests.conftest import (
     DbgTestBase,
     make_test_dbg,

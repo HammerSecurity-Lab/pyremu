@@ -36,6 +36,16 @@ CRATES: dict[str, tuple[str, str]] = {
     "termio": ("pyremu-termio", "termio"),
 }
 
+# 设备上下文结构体: 引擎按设备登记项的类别解释上下文指针, 故它们不出现在任何
+# 导出函数签名或结构体字段中, 生成器无从按引用找到. Python 侧仍要按同一定义
+# 构造这些上下文, 在此显式登记.
+EXTRA_STRUCT_ROOTS: tuple[str, ...] = (
+    "FfiUartCtx",
+    "FfiVirtIoCtx",
+    "FfiPlicCtx",
+    "FfiWatchdogCtx",
+)
+
 # 标量类型到 ctypes 的映射.
 CTYPES_SCALARS: dict[str, str] = {
     "u8": "ctypes.c_uint8",
@@ -311,6 +321,10 @@ def referenced_structs(
 
     for ref in roots:
         visit(ref)
+    for name in EXTRA_STRUCT_ROOTS:
+        ref = index.get(name)
+        if ref is not None:
+            visit(ref)
     return seen
 
 

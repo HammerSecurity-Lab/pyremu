@@ -13,38 +13,22 @@ from __future__ import annotations
 
 from array import array
 import bisect
-from dataclasses import dataclass
-import os
 import struct
 
-from pyremu.debug.exception import ElfFormatError
-from pyremu.utils.parse_bin import (
+from pyremu.basic_types.exceptions import ElfFormatError
+from pyremu.utils.parse_bin.elf import (
     ELF64_SYM_FMT,
     ELF64_SYM_SIZE,
-    STB_LOCAL,
-    STT_FUNC,
+    ElfFile,
+    ElfSection,
+    is_local_symbol_skipped,
+    LOCAL_SYMBOL_SKIP_THRESHOLD,
 )
-
-ELF_HEADER_SIZE = 64
-SECTION_HEADER_SIZE = 64
-PROGRAM_HEADER_SIZE = 56
-
-SHT_NOBITS = 8
-SHT_SYMTAB = 2
-SHT_DYNSYM = 11
-
-SHF_ALLOC = 0x2
-SHF_EXECINSTR = 0x4
-
-PT_LOAD = 1
 
 # 符号表的扫描分块与名称读取的规模
 SCAN_CHUNK_BYTES = 4 * 1024 * 1024
 NAME_READ_LIMIT = 256
 NAME_CACHE_SIZE = 4096
-
-# 超过该条目数时跳过 LOCAL 的非函数符号
-LOCAL_SYMBOL_SKIP_THRESHOLD = 500_000
 
 # 索引规模的上限与提示阈值
 WARN_SYMBOL_ENTRIES = 2_000_000
@@ -57,167 +41,6 @@ NAME_INDEX_BYTES_PER_SYMBOL = 8
 
 _PREDECESSOR_LIMIT = 0x10000
 _LOCAL_NAME_PREFIXES = ("$", ".L")
-
-
-@dataclass
-class ElfSection:
-    """ELF 节头中与符号加载有关的字段."""
-
-    index: int
-    sh_type: int
-    flags: int
-    addr: int
-    offset: int
-    size: int
-    link: int
-    entsize: int
-
-
-@dataclass
-class ElfProgram:
-    """ELF 程序头中与校验样本定位有关的字段."""
-
-    p_type: int
-    offset: int
-    vaddr: int
-    filesz: int
-    memsz: int
-
-
-class ElfFile:
-    """已解析头部表的 ELF 文件, 按偏移读取任意区间."""
-
-    def __init__(self, path: str) -> None:
-        self.path = path
-        self._fd = os.open(path, os.O_RDONLY)
-        try:
-            self._load_headers()
-        except BaseException:
-            self.close()
-            raise
-
-    def close(self) -> None:
-        if self._fd >= 0:
-            os.close(self._fd)
-            self._fd = -1
-
-    def pread(self, offset: int, size: int) -> bytes:
-        if size <= 0:
-            return b""
-        return os.pread(self._fd, size, offset)
-
-    def _load_headers(self) -> None:
-        self.file_size = os.fstat(self._fd).st_size
-        head = self.pread(0, ELF_HEADER_SIZE)
-        if len(head) < ELF_HEADER_SIZE:
-            raise ElfFormatError("文件长度不足一个 ELF 头")
-        if head[:4] != b"\x7fELF":
-            raise ElfFormatError("不是 ELF 文件")
-        if head[4] != 2:
-            raise ElfFormatError("不是 64 位 ELF")
-        if head[5] != 1:
-            raise ElfFormatError("不是小端 ELF")
-
-        self.entry = struct.unpack_from("<Q", head, 24)[0]
-        phoff = struct.unpack_from("<Q", head, 32)[0]
-        shoff = struct.unpack_from("<Q", head, 40)[0]
-        phentsize = struct.unpack_from("<H", head, 54)[0]
-        phnum = struct.unpack_from("<H", head, 56)[0]
-        shentsize = struct.unpack_from("<H", head, 58)[0]
-        shnum = struct.unpack_from("<H", head, 60)[0]
-
-        if shnum == 0:
-            raise ElfFormatError("没有节头表")
-        if shentsize != SECTION_HEADER_SIZE:
-            raise ElfFormatError(f"节头长度非法: {shentsize}")
-        if shoff + shnum * SECTION_HEADER_SIZE > self.file_size:
-            raise ElfFormatError("节头表越出文件")
-        if phnum and phentsize != PROGRAM_HEADER_SIZE:
-            raise ElfFormatError(f"程序头长度非法: {phentsize}")
-        if phnum and phoff + phnum * PROGRAM_HEADER_SIZE > self.file_size:
-            raise ElfFormatError("程序头表越出文件")
-
-        self.sections = self._read_sections(shoff, shnum)
-        self.programs = self._read_programs(phoff, phnum)
-
-    def _read_sections(self, shoff: int, shnum: int) -> list[ElfSection]:
-        data = self.pread(shoff, shnum * SECTION_HEADER_SIZE)
-        sections: list[ElfSection] = []
-        for i in range(shnum):
-            off = i * SECTION_HEADER_SIZE
-            sh_type = struct.unpack_from("<I", data, off + 4)[0]
-            flags = struct.unpack_from("<Q", data, off + 8)[0]
-            addr = struct.unpack_from("<Q", data, off + 16)[0]
-            offset = struct.unpack_from("<Q", data, off + 24)[0]
-            size = struct.unpack_from("<Q", data, off + 32)[0]
-            link = struct.unpack_from("<I", data, off + 40)[0]
-            entsize = struct.unpack_from("<Q", data, off + 56)[0]
-            sections.append(
-                ElfSection(
-                    index=i,
-                    sh_type=sh_type,
-                    flags=flags,
-                    addr=addr,
-                    offset=offset,
-                    size=size,
-                    link=link,
-                    entsize=entsize,
-                )
-            )
-        return sections
-
-    def _read_programs(self, phoff: int, phnum: int) -> list[ElfProgram]:
-        if phnum == 0:
-            return []
-        data = self.pread(phoff, phnum * PROGRAM_HEADER_SIZE)
-        programs: list[ElfProgram] = []
-        for i in range(phnum):
-            off = i * PROGRAM_HEADER_SIZE
-            p_type = struct.unpack_from("<I", data, off)[0]
-            offset = struct.unpack_from("<Q", data, off + 8)[0]
-            vaddr = struct.unpack_from("<Q", data, off + 16)[0]
-            filesz = struct.unpack_from("<Q", data, off + 32)[0]
-            memsz = struct.unpack_from("<Q", data, off + 40)[0]
-            programs.append(
-                ElfProgram(
-                    p_type=p_type,
-                    offset=offset,
-                    vaddr=vaddr,
-                    filesz=filesz,
-                    memsz=memsz,
-                )
-            )
-        return programs
-
-    def find_symbol_table(self) -> tuple[ElfSection, ElfSection] | None:
-        """返回符号表节与其字符串表节; 优先 .symtab, 退回 .dynsym."""
-        symtab = None
-        for sec in self.sections:
-            if sec.sh_type == SHT_SYMTAB:
-                symtab = sec
-                break
-        if symtab is None:
-            for sec in self.sections:
-                if sec.sh_type == SHT_DYNSYM:
-                    symtab = sec
-                    break
-        if symtab is None:
-            return None
-        if symtab.link >= len(self.sections):
-            raise ElfFormatError(f"符号表的字符串表索引非法: {symtab.link}")
-        if symtab.offset + symtab.size > self.file_size:
-            raise ElfFormatError("符号表越出文件")
-        strtab = self.sections[symtab.link]
-        if strtab.offset + strtab.size > self.file_size:
-            raise ElfFormatError("符号表的字符串表越出文件")
-        return symtab, strtab
-
-
-def _is_local_symbol_skipped(st_info: int, skip_local: bool) -> bool:
-    """跳过 LOCAL 的非函数符号."""
-    if not skip_local:
-        return False
-    return (st_info >> 4) == STB_LOCAL and (st_info & 0xF) != STT_FUNC
 
 
 def _name_hash(raw: bytes) -> int:
@@ -288,7 +111,7 @@ class ElfSymbolIndex:
                 if values is None:
                     continue
                 st_name, st_info, st_value, st_size = values
-                if _is_local_symbol_skipped(st_info, skip_local):
+                if is_local_symbol_skipped(st_info, skip_local):
                     continue
                 yield done + k, st_name, st_value, st_size
 

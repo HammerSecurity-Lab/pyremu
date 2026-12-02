@@ -12,8 +12,8 @@ hart、PMP、CLINT、PLIC、UART 与 virtio-blk 的状态在每轮加速执行�
 
 import ctypes
 
+from pyremu.basic_types.exceptions import MemoryAccessError
 from pyremu.configs_aux import cfg_int
-from pyremu.core.mem_check_aux import MemoryAccessError
 from pyremu.core.trap_def import TrapType
 from pyremu.emu.hart import Hart
 from pyremu.emu.run import RunStopReason
@@ -76,7 +76,7 @@ class NativeOps:
         取指校验投递访问故障. 返回执行的指令数, 取值为 0 或 1.
         """
         if self._bp_addrs and hart.pc in self._bp_addrs:
-            self._run_stop_reason = RunStopReason.BREAKPOINT
+            self._exec.stop_reason = RunStopReason.BREAKPOINT
             return 0
         pc = hart.pc
         ok, fetch_pa = hart.check_instruction_fetch(pc)
@@ -111,7 +111,7 @@ class NativeOps:
 
         self._native_sync_plic_mip()
         for i, hart in enumerate(self.harts):
-            hart.marshall_to(self._speedup_hart_states[i])
+            hart.marshall_to(self._native.hart_states[i])
 
         dev_info = self._native_marshall_dev()
         pmp_info = self._native_marshall_pmp(active)
@@ -127,20 +127,20 @@ class NativeOps:
         virtio_ffi = run_parallel(
             RunConfig(
                 hart=HartRunConfig(
-                    states=self._speedup_hart_states,
+                    states=self._native.hart_states,
                     harts_num=len(self.harts),
-                    result=self._speedup_instr_group,
-                    stop_flag=self._native_stop_flag,
+                    result=self._native.instr_group,
+                    stop_flag=self._exec.stop_flag,
                     bp_addrs=self._bp_addrs if self._bp_addrs else None,
                 ),
                 mem=MemRunConfig(
-                    ram_ptr=self._native_ram_ptr,
+                    ram_ptr=self._native.ram_ptr,
                     ram_size=self.bus.ram_size,
                     ram_base=self.bus.ram_base,
                     shadow_base=pie_ofs_base,
                     shadow_size=pie_ofs_size,
                     flush_cnt=self.bus.tlb_flush_cnt.cell,
-                    flush_cnt_per_hart=self._tlb_flush_cnt_per_hart,
+                    flush_cnt_per_hart=self._native.tlb_flush_cnt_per_hart,
                     pmp=pmp_info,
                 ),
                 device=DeviceRunConfig(
@@ -157,7 +157,7 @@ class NativeOps:
             )
         )
 
-        result = self._speedup_instr_group
+        result = self._native.instr_group
         ring_empty = True
         if self._termio is not None:
             rd = self._termio._rx_rd.value
@@ -169,14 +169,14 @@ class NativeOps:
         if self._termio is not None:
             self._termio._rx_notify.value = 0
         for hid in range(len(self.harts)):
-            self.harts[hid].unmarshall_from(self._speedup_hart_states[hid])
+            self.harts[hid].unmarshall_from(self._native.hart_states[hid])
 
         flush_cnt_after = self.bus.tlb_flush_cnt.value
-        if flush_cnt_after != self._tlb_flush_cnt_before:
+        if flush_cnt_after != self._native.tlb_flush_cnt_before:
             for hart in self.harts:
                 hart.itlb.flush_all()
                 hart.dtlb.flush_all()
-        self._tlb_flush_cnt_before = flush_cnt_after
+        self._native.tlb_flush_cnt_before = flush_cnt_after
 
         # 加速执行期间可能直接修改了 bytearray; 使 L2 缓存全部失效,
         # 强制 Python 侧后续读取从 bytearray 重新加载.
@@ -248,36 +248,23 @@ class NativeOps:
             for j, (base, dev) in enumerate(sorted(devices.items())):
                 dev_bases[j] = base
                 dev_ends[j] = base + dev.size
-        aplic = self.aplic
-        eoi = getattr(self, "_aplic_eoi", None)
         rom_base = rom_size = 0
         rom_data = None
         rom = self.bus.boot_rom
         if rom is not None and len(rom.data) != 0:
-            keep = getattr(self, "_rom_view", None)
+            keep = self._native.rom_view
             if keep is None or keep[1] is not rom.data:
                 keep = (
                     (ctypes.c_ubyte * len(rom.data)).from_buffer(rom.data),
                     rom.data,
                 )
-                self._rom_view = keep
+                self._native.rom_view = keep
             rom_base = rom.base_addr
             rom_size = rom.size
             rom_data = ctypes.addressof(keep[0])
-        if aplic is None or eoi is None:
-            return DevInfo(
-                bases=dev_bases,
-                ends=dev_ends,
-                rom_base=rom_base,
-                rom_size=rom_size,
-                rom_data=rom_data,
-            )
         return DevInfo(
             bases=dev_bases,
             ends=dev_ends,
-            aplic_base=aplic.base_addr,
-            aplic_eoi=eoi.table,
-            aplic_num=aplic.irqs_num,
             rom_base=rom_base,
             rom_size=rom_size,
             rom_data=rom_data,
@@ -293,11 +280,11 @@ class NativeOps:
         for hart in self.harts:
             if hart.pmp.is_cache_dirty:
                 hart.pmp.rebuild_cache()
-        self._pmp_cfg_snapshot = bytes(self._pmp_cfg_buf)
-        self._pmp_addr_snapshot = bytes(self._pmp_addr_buf)
+        self._native.pmp_cfg_snapshot = bytes(self._native.pmp_cfg_buf)
+        self._native.pmp_addr_snapshot = bytes(self._native.pmp_addr_buf)
         return PmpInfo.from_buffers(
-            cfg=self._pmp_cfg_buf,
-            addr=self._pmp_addr_buf,
+            cfg=self._native.pmp_cfg_buf,
+            addr=self._native.pmp_addr_buf,
             hart_num=len(self.harts),
             pmpsplit=active[0].pmpsplit_val if active else 0,
         )
@@ -309,26 +296,26 @@ class NativeOps:
         表示 PMP 无变化, 此时不写 CSR. 某个 hart 的切片发生变化时, 只同步该 hart
         的 pmpcfg 与 pmpaddr.
         """
-        if self._pmp_num <= 0:
+        if self._native.pmp_num <= 0:
             return
-        cfg_now = bytes(self._pmp_cfg_buf)
-        addr_now = bytes(self._pmp_addr_buf)
+        cfg_now = bytes(self._native.pmp_cfg_buf)
+        addr_now = bytes(self._native.pmp_addr_buf)
         if (
-            cfg_now == self._pmp_cfg_snapshot
-            and addr_now == self._pmp_addr_snapshot
+            cfg_now == self._native.pmp_cfg_snapshot
+            and addr_now == self._native.pmp_addr_snapshot
         ):
             return
-        cfg_before = self._pmp_cfg_snapshot
-        addr_before = self._pmp_addr_snapshot
-        self._pmp_cfg_snapshot = cfg_now
-        self._pmp_addr_snapshot = addr_now
-        addr_stride = self._pmp_num * ctypes.sizeof(ctypes.c_uint64)
+        cfg_before = self._native.pmp_cfg_snapshot
+        addr_before = self._native.pmp_addr_snapshot
+        self._native.pmp_cfg_snapshot = cfg_now
+        self._native.pmp_addr_snapshot = addr_now
+        addr_stride = self._native.pmp_num * ctypes.sizeof(ctypes.c_uint64)
         for hid, hart in enumerate(self.harts):
-            cfg_base = hid * self._pmp_num
+            cfg_base = hid * self._native.pmp_num
             addr_base = hid * addr_stride
             if (
-                cfg_now[cfg_base : cfg_base + self._pmp_num]
-                == cfg_before[cfg_base : cfg_base + self._pmp_num]
+                cfg_now[cfg_base : cfg_base + self._native.pmp_num]
+                == cfg_before[cfg_base : cfg_base + self._native.pmp_num]
                 and addr_now[addr_base : addr_base + addr_stride]
                 == addr_before[addr_base : addr_base + addr_stride]
             ):
@@ -351,15 +338,15 @@ class NativeOps:
         """
         clint = self.clint
         total = len(self.harts)
-        self._clint_mtimecmp_arr = (ctypes.c_uint64 * total)()
-        self._clint_msip_arr = (ctypes.c_uint8 * total)()
+        self._native.clint_mtimecmp_arr = (ctypes.c_uint64 * total)()
+        self._native.clint_msip_arr = (ctypes.c_uint8 * total)()
         if getattr(self, "_clint_edge_at_start", None) is None:
             self._clint_edge_at_start = [0] * total
         if clint is None:
             return ClintInfo(
                 mtime=0,
-                mtimecmp=self._clint_mtimecmp_arr,
-                msip=self._clint_msip_arr,
+                mtimecmp=self._native.clint_mtimecmp_arr,
+                msip=self._native.clint_msip_arr,
                 base=0,
                 timebase_hz=0,
                 frac=0,
@@ -370,24 +357,24 @@ class NativeOps:
 
         for hid in range(total):
             if hid < len(clint._mtimecmp):
-                self._clint_mtimecmp_arr[hid] = clint._mtimecmp[hid]
+                self._native.clint_mtimecmp_arr[hid] = clint._mtimecmp[hid]
             if hid < len(clint._msip):
                 level = clint._msip[hid] & 1
-                prev = self._clint_msip_prev[hid]
+                prev = self._native.clint_msip_prev[hid]
                 if level == 1 and prev == 0:
-                    edge = self._clint_msip_edge[hid] + 1
-                    self._clint_msip_edge[hid] = edge & 0x7F
-                self._clint_msip_prev[hid] = level
-                edge = self._clint_msip_edge[hid]
-                self._clint_msip_arr[hid] = level | (edge << 1)
+                    edge = self._native.clint_msip_edge[hid] + 1
+                    self._native.clint_msip_edge[hid] = edge & 0x7F
+                self._native.clint_msip_prev[hid] = level
+                edge = self._native.clint_msip_edge[hid]
+                self._native.clint_msip_arr[hid] = level | (edge << 1)
                 self._clint_edge_at_start[hid] = edge
         return ClintInfo(
             mtime=clint.get_mtime(),
-            mtimecmp=self._clint_mtimecmp_arr,
-            msip=self._clint_msip_arr,
+            mtimecmp=self._native.clint_mtimecmp_arr,
+            msip=self._native.clint_msip_arr,
             base=clint.base_addr,
             timebase_hz=self._cfg.timebase_freq,
-            frac=self._mtime_instr_frac,
+            frac=self._exec.mtime_instr_frac,
         )
 
     def _native_unmarshall_clint(self, clint_info: ClintInfo) -> None:
@@ -404,9 +391,9 @@ class NativeOps:
             return
         for hid in range(len(self.harts)):
             if hid < len(clint._mtimecmp):
-                clint._mtimecmp[hid] = self._clint_mtimecmp_arr[hid]
+                clint._mtimecmp[hid] = self._native.clint_mtimecmp_arr[hid]
             if hid < len(clint._msip):
-                raw = self._clint_msip_arr[hid]
+                raw = self._native.clint_msip_arr[hid]
                 raw_edge = (raw >> 1) & 0x7F
                 # 本轮边沿未变化且 Python 侧已清电平, 说明清除发生在引擎之外,
                 # 不得用引擎中的陈旧电平覆盖它.
@@ -417,12 +404,12 @@ class NativeOps:
                     level = 0
                 else:
                     level = raw & 1
-                self._clint_msip_edge[hid] = raw_edge
+                self._native.clint_msip_edge[hid] = raw_edge
                 clint._msip[hid] = level
                 # 下轮进入本步时不重复计数
-                self._clint_msip_prev[hid] = level
+                self._native.clint_msip_prev[hid] = level
         clint._mtime = clint_info.mtime
-        self._mtime_instr_frac = clint_info.frac
+        self._exec.mtime_instr_frac = clint_info.frac
 
     def _native_marshall_uart(self) -> UartInfo:
         """构造 UartInfo, 使 Rust 直接处理 TXDATA 与 IE、IP、TXCTRL 寄存器访问.
@@ -436,13 +423,13 @@ class NativeOps:
         if (
             self._termio is None
             or self.uart is None
-            or self._native_uart_ffi is None
+            or self._native.uart_ffi is None
         ):
             return UartInfo(base=0)
 
         # 此处刷新 termio 持有的字段与 UART 基址; 寄存器字段由下一行的
         # uart._publish_native_regs() 写入.
-        ctx = self._native_uart_ffi
+        ctx = self._native.uart_ffi
         ctx.base = self.uart.base_addr
         ctx.tx_buf = ctypes.addressof(self._termio.tx_buf)
         ctx.tx_cap = len(self._termio.tx_buf)
@@ -550,8 +537,8 @@ class NativeOps:
                 break
             batch_guard += 1
             if batch_guard >= max_batches:
-                if not self._warned_infinite_virtio:
-                    self._warned_infinite_virtio = True
+                if not self._native.warned_infinite_virtio:
+                    self._native.warned_infinite_virtio = True
                 break
         # 队列已清空时记录本次通知, 使随后重放的该次存储指令不再处理队列.
         # 触及批次上限时不记录, 由重放的这次处理继续清空剩余请求.
@@ -580,14 +567,14 @@ class NativeOps:
         elif result.exit_reason == EXIT_BREAKPOINT:
             # 断点命中; PC 已核对 bp_addrs. 记录停止原因供 run() 与调试器区分于
             # 设备暂停事件. 若不就此退出, 重入单轮加速执行会立即再命中而空转.
-            self._run_stop_reason = RunStopReason.BREAKPOINT
+            self._exec.stop_reason = RunStopReason.BREAKPOINT
         elif result.exit_reason == EXIT_EBREAK:
             # 固件停机序列, 全部 hart 停止.
-            self._run_stop_reason = RunStopReason.EBREAK
+            self._exec.stop_reason = RunStopReason.EBREAK
         elif result.exit_reason == EXIT_TIMEOUT:
             # 时钟源超时: 看门狗线程在单轮加速执行内推进 mtime 越过截止时间时
             # 置停止标志; 记录原因供 run() 抛出 TimeoutError.
-            self._run_stop_reason = RunStopReason.TIMEOUT
+            self._exec.stop_reason = RunStopReason.TIMEOUT
         return all_exec_cnt
 
     def _native_finalize(self, all_exec_cnt: int) -> int:
@@ -596,8 +583,8 @@ class NativeOps:
         mtime 由加速执行引擎按指令增量推进, 见 advance_clock_source, 边界处
         不再重复推进; 此处仅同步 mcycle、minstret 与 time 等 CSR 镜像.
         """
-        instr_delta = all_exec_cnt - self._prev_all_exec_cnt
-        self._prev_all_exec_cnt = all_exec_cnt
+        instr_delta = all_exec_cnt - self._exec.prev_all_exec_cnt
+        self._exec.prev_all_exec_cnt = all_exec_cnt
 
         self.sync_counters(max(0, instr_delta))
 

@@ -15,7 +15,8 @@ import pytest
 from pyremu.core.hart import RiscvMode
 from pyremu.emu import wfi
 from pyremu.emulator import Emulator, TimeoutError
-from pyremu.peripheral.uart import UART, UART_IRQ
+from pyremu.peripheral.consts import UART_IRQ
+from pyremu.peripheral.uart import UART
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from pyremu.termio import TerminalIO, translate_host_keys
 from tests.hart_helpers import set_mie, set_mip
@@ -565,7 +566,7 @@ class TestWfiIdleSleep:
         """无定时器时等待上限取运行超时的剩余时间."""
         emu = Emulator(harts_num=1, ram_base=0x80000000, ram_size=0x20000)
         emu.clint.set_mtimecmp(0, 0)
-        emu._timeout_deadline = time.monotonic() + 2.0
+        emu._exec.timeout_deadline = time.monotonic() + 2.0
 
         bound = emu._wfi_wait_bound_sec([emu.harts[0]])
 
@@ -575,7 +576,7 @@ class TestWfiIdleSleep:
         """既无定时器也无运行超时时不设等待上限."""
         emu = Emulator(harts_num=1, ram_base=0x80000000, ram_size=0x20000)
         emu.clint.set_mtimecmp(0, 0)
-        emu._timeout_deadline = 0.0
+        emu._exec.timeout_deadline = 0.0
 
         assert emu._wfi_wait_bound_sec([emu.harts[0]]) is None
 
@@ -668,7 +669,7 @@ class TestWfiIdleSleep:
         时由引擎线程等待唤醒, 不经过 ``_wfi_sleep_if_idle``.
         """
         emu = Emulator(harts_num=1, ram_base=0x80000000, ram_size=0x10000)
-        emu._speedup_hart_states = None
+        emu._native.hart_states = None
         emu.harts[0]._waiting = True
         calls: list[tuple[int, int]] = []
 
@@ -794,7 +795,7 @@ class TestWfiIdleSleep:
             on_irq=emu.irq_sink,
         )
         emu._init_for_speedup_lib()
-        ctx = emu._native_uart_ffi
+        ctx = emu._native.uart_ffi
         assert ctx is not None and ctx is uart._ffi_ctx
 
         # 数据到达 -> 无需重新 marshall 即可被 native 侧看到
@@ -838,10 +839,10 @@ class TestSpeedupPmpBuffers:
     def test_hart_slices_share_buffer(self):
         """每个 hart 的条目数组是共享缓冲区中从 hid*n 开始的切片."""
         emu = self._make_speedup_emu(2)
-        n = emu._pmp_num
+        n = emu._native.pmp_num
         assert n > 0
-        base_cfg = ctypes.addressof(emu._pmp_cfg_buf)
-        base_addr = ctypes.addressof(emu._pmp_addr_buf)
+        base_cfg = ctypes.addressof(emu._native.pmp_cfg_buf)
+        base_addr = ctypes.addressof(emu._native.pmp_addr_buf)
         for hid, hart in enumerate(emu.harts):
             assert len(hart.pmp.flat_cfg) == n
             assert ctypes.addressof(hart.pmp.flat_cfg) == base_cfg + hid * n

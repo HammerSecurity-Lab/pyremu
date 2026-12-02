@@ -49,7 +49,7 @@ mod attest_key {
 ///
 /// `ext_mod::loader` 对内存的全部使用只有三项: 建立映像槽位时的 `alloc_adjacent_pages`,
 /// 为该槽位建成映射的 `map_pages_at`, 与可执行部分写入完毕后的 `set_partition_attr`。
-/// 三者自身的记账由 `src/mem.rs` 的用例覆盖, 本入口因此以本模块代替它, 同时判定五件事:
+/// 三者自身的记账由 `src/mm/mem.rs` 的用例覆盖, 本入口因此以本模块代替它, 同时判定五件事:
 /// 可执行部分与可写部分各申请一次分区, 两次请求的类别都取数据类; 申请失败 (返回 `!0u64`)
 /// 时取入以 `LoadError::MapFailed` 结束, 且不建立任何映射; 映射按 4 KiB 页推进; 改判请求的
 /// 长度等于可执行部分的字节数; 改判失败时同样以 `LoadError::MapFailed` 结束。
@@ -89,10 +89,16 @@ mod mem {
 		POOL_PA
 	}
 
-	/// 逐页建立映射, 与 `src/mem.rs` 的同名函数一致: 某一页失败即返回假, 已建立的页保留。
+	/// 逐页建立映射, 与 `src/mm/mem.rs` 的同名函数一致: 某一页失败即返回假, 已建立的页保留。
 	pub fn map_pages_at(va: u64, pa: u64, pages: u64, flags: u64) -> bool {
 		for i in 0..pages {
-			if paging::map_page(va + i * PAGE_SIZE, pa + i * PAGE_SIZE, flags, LEVEL_PAGE).is_err()
+			if paging::map_page(
+				va + i * PAGE_SIZE,
+				pa + i * PAGE_SIZE,
+				flags,
+				LEVEL_PAGE,
+			)
+			.is_err()
 			{
 				return false;
 			}
@@ -110,15 +116,15 @@ mod mem {
 	}
 }
 
-/// 主机侧的 `paging`, 以固定结果代替 `src/paging.rs` 的页表项安装。
+/// 主机侧的 `paging`, 以固定结果代替 `src/mm/paging.rs` 的页表项安装。
 ///
 /// `ext_mod::loader` 对页表的全部使用只有两项: 映像槽位的逐页 `map_page`, 与可执行部分
 /// 写入完毕后的逐页 `set_leaf_flags`。页表项安装自身由 `tests/paging_host.rs` 与
-/// `src/paging.rs` 的用例覆盖, 本入口因此以本模块代替它, `src/ext_mod/` 的源码不因测试而
+/// `src/mm/paging.rs` 的用例覆盖, 本入口因此以本模块代替它, `src/ext_mod/` 的源码不因测试而
 /// 改动, 同时仍能判定五件事: 每一页按给定的虚拟地址与物理地址调用一次映射, 二者逐页
 /// 同步推进; 建立时权限取可读可写且层级取 4 KiB 页; 封口时逐页改写成可读可执行; 页表页的
 /// 分配失败时以 `LoadError::MapFailed` 结束; 封口失败时同样以 `LoadError::MapFailed`
-/// 结束。失败原因取 `src/paging.rs` 的同名变体 `OutOfPool`: 该路径上 `map_page` 只能因
+/// 结束。失败原因取 `src/mm/paging.rs` 的同名变体 `OutOfPool`: 该路径上 `map_page` 只能因
 /// 中间页表页无法分配而失败。
 ///
 /// `Pte` 只为 `context` 声明页表根而存在, 本入口不安装任何页表项。
@@ -129,7 +135,7 @@ mod paging {
 	#[derive(Clone, Copy)]
 	pub struct Pte(pub u64);
 
-	/// 页表项安装的失败原因。与 `src/paging.rs` 的 `MapError` 同名, 本入口只用到其中
+	/// 页表项安装的失败原因。与 `src/mm/paging.rs` 的 `MapError` 同名, 本入口只用到其中
 	/// 会在映像接收缓冲区这条路径上出现的一项。
 	#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 	pub enum MapError {
@@ -152,7 +158,12 @@ mod paging {
 	pub static PAGE_TABLE_ALLOC_FAIL: AtomicBool = AtomicBool::new(false);
 
 	/// 记录一次映射请求, 按 `PAGE_TABLE_ALLOC_FAIL` 给出结果。
-	pub fn map_page(vaddr: u64, paddr: u64, flags: u64, level: u8) -> Result<(), MapError> {
+	pub fn map_page(
+		vaddr: u64,
+		paddr: u64,
+		flags: u64,
+		level: u8,
+	) -> Result<(), MapError> {
 		if MAP_CALLS.load(Ordering::SeqCst) == 0 {
 			MAP_FIRST_VA.store(vaddr, Ordering::SeqCst);
 			MAP_FIRST_PA.store(paddr, Ordering::SeqCst);
@@ -199,6 +210,7 @@ mod arith;
 /// 部分整块以 0 填充, 该部分在主机上落在测试程序自身的内存之内, 实际写入会改坏测试程序。
 mod prim {
 	pub(crate) use super::arith;
+	pub(crate) use crate::sync;
 
 	pub mod string {
 		use core::sync::atomic::{AtomicU64, Ordering};
@@ -215,8 +227,9 @@ mod prim {
 	}
 }
 
-#[path = "../src/sync_aux.rs"]
-mod sync_aux;
+/// 与 sittim 共用的自旋锁, 由 [`prim`] 按 sittim 的模块路径转出。
+#[path = "../src/prim/sync.rs"]
+mod sync;
 
 #[path = "../src/context.rs"]
 mod context;
@@ -228,11 +241,13 @@ mod attest;
 mod ext_mod;
 
 use constants::{
-	CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_DATA, ENCLAVE_MEM_ATTR_INSTR, ENCLAVE_MODULE_LOAD_VA_INIT,
-	EXT_MODS_VAS_SIZE, LEVEL_PAGE, PAGE_SIZE, PTE_R, PTE_W, PTE_X, SIG_LEN,
+	CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_DATA, ENCLAVE_MEM_ATTR_INSTR,
+	ENCLAVE_MODULE_LOAD_VA_INIT, EXT_MODS_VAS_SIZE, LEVEL_PAGE, PAGE_SIZE, PTE_R,
+	PTE_W, PTE_X, SIG_LEN,
 };
 use ext_mod::abi::{
-	GetterFn, MAX_MODULES, MODULE_NAME_LEN, ModuleDesc, ModuleInterface, SyscallTable,
+	GetterFn, MAX_MODULES, MODULE_NAME_LEN, ModuleDesc, ModuleInterface,
+	SyscallTable,
 };
 use ext_mod::img_descriptor::{
 	DescError, IMAGE_DESC_ABI_VERSION, IMAGE_DESC_LEN, IMAGE_DESC_MAGIC,
@@ -249,7 +264,8 @@ const IMG_LEN: u64 = 2 * PAGE_SIZE;
 /// 可执行部分的字节数: 映像本体 (不含末尾的签名) 按页向上取整。
 ///
 /// `IMG_LEN` 取 2 页时该值同为 2 页, 故可写部分自映像末尾之后的第一个页边界开始。
-const EXEC_LEN: u64 = ((IMG_LEN - (SIG_LEN as u64) + PAGE_SIZE - 1) / PAGE_SIZE) * PAGE_SIZE;
+const EXEC_LEN: u64 =
+	((IMG_LEN - (SIG_LEN as u64) + PAGE_SIZE - 1) / PAGE_SIZE) * PAGE_SIZE;
 
 /// 一个模块在扩展模块虚拟地址空间内占用的字节数, 与 `src/ext_mod/loader.rs` 的 `MODULE_SLOT_SIZE` 取值
 /// 相同。
@@ -275,7 +291,7 @@ static WORLD: Once = Once::new();
 
 fn world() {
 	WORLD.call_once(|| {
-		context::init_context(0, ENCLAVE_MODULE_LOAD_VA_INIT);
+		context::init_context(0, 0, 0, ENCLAVE_MODULE_LOAD_VA_INIT);
 	});
 }
 
@@ -339,7 +355,14 @@ const MAP_ANONYMOUS: i32 = 0x20;
 
 unsafe extern "C" {
 	/// 建立或映射一段内存, 本入口只用它建立匿名映射。
-	fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+	fn mmap(
+		addr: *mut u8,
+		len: usize,
+		prot: i32,
+		flags: i32,
+		fd: i32,
+		offset: i64,
+	) -> *mut u8;
 }
 
 /// 建立映像缓冲区并返回其起始地址; 已建立时直接返回。
@@ -410,7 +433,8 @@ fn stage_image(size: u64) {
 static ATTEST_SIGNING_KEY: OnceLock<SigningKey> = OnceLock::new();
 
 /// 编码私钥标量所用的掩码, 按字节位置每 8 个字节循环一次, 见 `tools/gen_attest_key.py`。
-const ATTEST_PRIV_KEY_MASK: [u8; 8] = [0x5a, 0x3c, 0xe7, 0x91, 0x24, 0xbb, 0x6d, 0xf0];
+const ATTEST_PRIV_KEY_MASK: [u8; 8] =
+	[0x5a, 0x3c, 0xe7, 0x91, 0x24, 0xbb, 0x6d, 0xf0];
 
 /// 恢复私钥的标量并建立签名密钥。
 ///
@@ -422,11 +446,13 @@ fn signing_key() -> &'static SigningKey {
 	ATTEST_SIGNING_KEY.get_or_init(|| {
 		let mut scalar = attest_key::ATTEST_PRIV_KEY_ENCODED;
 		for (index, byte) in scalar.iter_mut().enumerate() {
-			*byte =
-				(*byte ^ ATTEST_PRIV_KEY_MASK[index % ATTEST_PRIV_KEY_MASK.len()]).rotate_right(3);
+			*byte = (*byte
+				^ ATTEST_PRIV_KEY_MASK[index % ATTEST_PRIV_KEY_MASK.len()])
+			.rotate_right(3);
 		}
-		let secret = SecretKey::from_slice(&scalar)
-			.unwrap_or_else(|err| panic!("the restored private key is not a valid scalar: {err}"));
+		let secret = SecretKey::from_slice(&scalar).unwrap_or_else(|err| {
+			panic!("the restored private key is not a valid scalar: {err}")
+		});
 		SigningKey::from(secret)
 	})
 }
@@ -440,7 +466,8 @@ fn sign_image(size: u64) {
 	let body_len = (size - (SIG_LEN as u64)) as usize;
 	let body = unsafe { slice::from_raw_parts(image_va() as *const u8, body_len) };
 	let digest = attest::digest(body);
-	let signature: Signature = signing_key().sign_prehash(&digest).expect("sign failed");
+	let signature: Signature =
+		signing_key().sign_prehash(&digest).expect("sign failed");
 	let bytes = signature.to_bytes();
 	write_image_bytes(size - (SIG_LEN as u64), bytes.as_slice());
 }
@@ -530,7 +557,11 @@ struct HostTransport {
 }
 
 impl HostTransport {
-	fn new(size: Option<u64>, written: Option<u64>, accepts_registration: bool) -> Self {
+	fn new(
+		size: Option<u64>,
+		written: Option<u64>,
+		accepts_registration: bool,
+	) -> Self {
 		Self {
 			size,
 			written,
@@ -745,7 +776,8 @@ fn test_load_rejects_an_image_shorter_than_one_signature() {
 fn test_load_rejects_an_image_that_overruns_the_module_vas() {
 	let _guard = serial();
 	let (_, man) = prepare(0x03);
-	context::ctx_mut().enclave_module_load_va = ENCLAVE_MODULE_LOAD_VA_INIT + EXT_MODS_VAS_SIZE;
+	context::ctx_mut().enclave_module_load_va =
+		ENCLAVE_MODULE_LOAD_VA_INIT + EXT_MODS_VAS_SIZE;
 	let transport = HostTransport::writing(IMG_LEN);
 
 	assert_load_fails(
@@ -923,12 +955,14 @@ fn test_load_returns_the_registered_getter_without_fetching_again() {
 	let _guard = serial();
 	let (_, man) = prepare(0x0c);
 	let first = HostTransport::writing(IMG_LEN);
-	let getter = ext_mod::loader::load(0x0c, &first, &man).expect("First load. First success");
+	let getter = ext_mod::loader::load(0x0c, &first, &man)
+		.expect("First load. First success");
 	assert_eq!(first.fetch_calls(), 1);
 
 	// 第二次的通路不提供任何模块: 若重新取入一遍, 结果会是 `NotFound`。
 	let second = HostTransport::new(None, None, true);
-	let again = ext_mod::loader::load(0x0c, &second, &man).expect("should return loaded module");
+	let again = ext_mod::loader::load(0x0c, &second, &man)
+		.expect("should return loaded module");
 	assert_eq!(second.fetch_calls(), 0);
 	assert_eq!(again as usize, getter as usize);
 	assert_eq!(
@@ -992,7 +1026,8 @@ fn test_load_succeeds_and_advances_the_next_free_va() {
 	let (va, man) = prepare(0x15);
 	let transport = HostTransport::writing(IMG_LEN);
 
-	let getter = ext_mod::loader::load(0x15, &transport, &man).expect("取入应当成功");
+	let getter =
+		ext_mod::loader::load(0x15, &transport, &man).expect("取入应当成功");
 	assert_eq!(transport.fetch_calls(), 1);
 
 	// 物理页的入参: 可执行部分与可写部分各申请一个分区, 两次的类别都取数据类; 建立映射时

@@ -35,6 +35,14 @@ pub fn attest_image(va: u64, size: u64) -> bool {
 	verify_trail_sign(data)
 }
 
+/// 校验一段已在内存中的签名字节块, 末尾 [`SIG_LEN`] 字节为签名.
+pub fn verify_signed_slice(data: &[u8]) -> bool {
+	if data.len() <= SIG_LEN {
+		return false;
+	}
+	verify_trail_sign(data)
+}
+
 /// 拆分未签名的映像与尾部签名, 计算摘要并验证签名。
 ///
 /// `data` 的长度必须大于 [`SIG_LEN`]。

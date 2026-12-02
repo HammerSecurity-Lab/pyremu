@@ -1,7 +1,8 @@
 //! 并发执行引擎的单元测试.
 use super::*;
 use crate::ffi::{
-	DevMMIOAddrInfo, FfiPmpCtx, FfiUartCtx, FfiWatchdogCtx, MemCtx,
+	DevMMIOAddrInfo, FfiDeviceEntry, FfiPmpCtx, FfiUartCtx, FfiWatchdogCtx, MemCtx,
+	FFI_DEV_KIND_UART, FFI_DEV_KIND_WATCHDOG,
 };
 use crate::state::CFG_AIA;
 use crate::state::{riscv_mode, IsaExts};
@@ -78,19 +79,11 @@ unsafe fn run_parallel_defaults(
 		mem: &mem,
 		pmp: &pmp,
 	};
-	let intr_ctx = FfiInterruptCtx {
-		clint: &clint,
-		plic: std::ptr::null(),
-	};
+	let intr_ctx = FfiInterruptCtx { clint: &clint };
 	let dev_ctx = FfiDevicesCtx {
 		dev: &dev,
-		uart: std::ptr::null(),
-		virtio: std::ptr::null(),
-		watchdog: std::ptr::null(),
-		aplic_base: 0,
-		aplic_eoi: std::ptr::null(),
-		aplic_num: 0,
-		_aplic_pad: 0,
+		devices: std::ptr::null(),
+		num: 0,
 	};
 	let bp = FfiBpCtx {
 		addrs: std::ptr::null(),
@@ -147,16 +140,10 @@ unsafe fn run_harts_until_not_mainram(ram: *mut u8) -> usize {
 	let _dev_bases: [u64; 0] = [];
 	let _dev_ends: [u64; 0] = [];
 	let shared_dev = SharedDevCtx {
-		virtio_base: 0,
-		virtio_raw: std::ptr::null_mut(),
-		plic: std::ptr::null_mut(),
-		aplic_base: 0,
-		aplic_eoi: std::ptr::null(),
-		aplic_num: 0,
+		devices: std::ptr::null(),
+		dev_num: 0,
 		addrs: std::ptr::null(),
-		num: 0,
-		uart: std::ptr::null(),
-		clint: std::ptr::null(),
+		addrs_num: 0,
 	};
 	run_harts(Batch {
 		harts_num: 1,
@@ -283,19 +270,11 @@ fn wfi_stimecmp_deadline_exits_wfi_wait_in_legacy_mode() {
 			mem: &mem,
 			pmp: &pmp,
 		};
-		let intr_ctx = FfiInterruptCtx {
-			clint: &clint,
-			plic: std::ptr::null(),
-		};
+		let intr_ctx = FfiInterruptCtx { clint: &clint };
 		let dev_ctx = FfiDevicesCtx {
 			dev: &dev,
-			uart: std::ptr::null(),
-			virtio: std::ptr::null(),
-			watchdog: std::ptr::null(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
-			_aplic_pad: 0,
+			devices: std::ptr::null(),
+			num: 0,
 		};
 		let bp = FfiBpCtx {
 			addrs: std::ptr::null(),
@@ -401,19 +380,23 @@ unsafe fn run_rx_notify_case(imsic_owns: bool) -> (u8, u64) {
 		mem: &mem,
 		pmp: &pmp,
 	};
-	let intr_ctx = FfiInterruptCtx {
-		clint: &clint,
-		plic: std::ptr::null(),
-	};
+	let intr_ctx = FfiInterruptCtx { clint: &clint };
+	let entries = [
+		FfiDeviceEntry {
+			ctx: &uart as *const FfiUartCtx as *mut core::ffi::c_void,
+			base: uart.base,
+			kind: FFI_DEV_KIND_UART,
+		},
+		FfiDeviceEntry {
+			ctx: &watchdog as *const FfiWatchdogCtx as *mut core::ffi::c_void,
+			base: 0,
+			kind: FFI_DEV_KIND_WATCHDOG,
+		},
+	];
 	let dev_ctx = FfiDevicesCtx {
 		dev: &dev,
-		uart: &uart,
-		virtio: std::ptr::null(),
-		watchdog: &watchdog,
-		aplic_base: 0,
-		aplic_eoi: std::ptr::null(),
-		aplic_num: 0,
-		_aplic_pad: 0,
+		devices: entries.as_ptr(),
+		num: entries.len() as u64,
 	};
 	let bp = FfiBpCtx {
 		addrs: std::ptr::null(),
@@ -734,19 +717,11 @@ fn parallel_stop_on_mmio_store() {
 			mem: &mem,
 			pmp: &pmp,
 		};
-		let intr_ctx = FfiInterruptCtx {
-			clint: &clint,
-			plic: std::ptr::null(),
-		};
+		let intr_ctx = FfiInterruptCtx { clint: &clint };
 		let dev_ctx = FfiDevicesCtx {
 			dev: &dev,
-			uart: std::ptr::null(),
-			virtio: std::ptr::null(),
-			watchdog: std::ptr::null(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
-			_aplic_pad: 0,
+			devices: std::ptr::null(),
+			num: 0,
 		};
 		let bp = FfiBpCtx {
 			addrs: std::ptr::null(),
@@ -957,20 +932,17 @@ unsafe fn run_parallel_with_clint_timeout(
 		mem: &mem,
 		pmp: &pmp,
 	};
-	let intr_ctx = FfiInterruptCtx {
-		clint: &clint,
-		plic: std::ptr::null(),
-	};
+	let intr_ctx = FfiInterruptCtx { clint: &clint };
 	let watchdog = FfiWatchdogCtx { timeout_ns };
+	let entries = [FfiDeviceEntry {
+		ctx: &watchdog as *const FfiWatchdogCtx as *mut core::ffi::c_void,
+		base: 0,
+		kind: FFI_DEV_KIND_WATCHDOG,
+	}];
 	let dev_ctx = FfiDevicesCtx {
 		dev: &dev,
-		uart: std::ptr::null(),
-		virtio: std::ptr::null(),
-		watchdog: &watchdog,
-		aplic_base: 0,
-		aplic_eoi: std::ptr::null(),
-		aplic_num: 0,
-		_aplic_pad: 0,
+		devices: entries.as_ptr(),
+		num: 1,
 	};
 	let bp = FfiBpCtx {
 		addrs: std::ptr::null(),
@@ -1358,19 +1330,11 @@ fn regression_bltz_negative_takes_branch() {
 			mem: &mem,
 			pmp: &pmp,
 		};
-		let intr_ctx = FfiInterruptCtx {
-			clint: &clint,
-			plic: std::ptr::null(),
-		};
+		let intr_ctx = FfiInterruptCtx { clint: &clint };
 		let dev_ctx = FfiDevicesCtx {
 			dev: &dev,
-			uart: std::ptr::null(),
-			virtio: std::ptr::null(),
-			watchdog: std::ptr::null(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
-			_aplic_pad: 0,
+			devices: std::ptr::null(),
+			num: 0,
 		};
 		let bp = FfiBpCtx {
 			addrs: std::ptr::null(),
@@ -1467,19 +1431,11 @@ fn pmp_concurrent_csrw_two_harts() {
 			mem: &mem,
 			pmp: &pmp,
 		};
-		let intr_ctx = FfiInterruptCtx {
-			clint: &clint,
-			plic: std::ptr::null(),
-		};
+		let intr_ctx = FfiInterruptCtx { clint: &clint };
 		let dev_ctx = FfiDevicesCtx {
 			dev: &dev,
-			uart: std::ptr::null(),
-			virtio: std::ptr::null(),
-			watchdog: std::ptr::null(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
-			_aplic_pad: 0,
+			devices: std::ptr::null(),
+			num: 0,
 		};
 		let bp = FfiBpCtx {
 			addrs: std::ptr::null(),

@@ -1,0 +1,81 @@
+/*
+    ioctl.c — /dev/tee_enclave 的 ioctl 分发
+
+    本驱动的 ENTER/RESUME ioctl 直接以该枚举作为返回值:
+      rc >= 0 表示控制已交还 host, rc 即枚举值;
+      rc < 0 为调用期失败 (errno), 载荷未被转入运行.
+      其余 ioctl (CREATE/SUSPEND/SHUTDOWN) 保持 rc < 0 为错误否则 0 的既有语义.
+
+    各命令的实现分置于 ioctl/ 下的同名文件, 本文件只保留分发表.
+
+    SPDX-License-Identifier: MIT
+*/
+
+#include <linux/fs.h>
+
+#include "drv_internal.h"
+#include "ioctl/ioctl_ops.h"
+#include "tee_enclave_drv.h"
+
+long tee_ioctl(
+	struct file *filp,
+	unsigned int cmd,
+	unsigned long arg
+) {
+	(void)filp;
+
+	switch (cmd) {
+	case TEE_IOC_CREATE:
+		return tee_ioctl_create(arg);
+	case TEE_IOC_ENTER:
+		return tee_ioctl_enter(arg);
+	case TEE_IOC_GET_ID:
+		return tee_ioctl_get_id(arg);
+	case TEE_IOC_GET_MEM:
+		return tee_ioctl_get_mem(arg);
+	case TEE_IOC_GET_CAPACITY:
+		return tee_ioctl_get_cap(arg);
+	case TEE_IOC_TA_BATCH_BEGIN:
+		return tee_ioctl_ta_batch(arg);
+	case TEE_IOC_TA_ADD:
+		return tee_ioctl_ta_add(arg);
+	case TEE_IOC_TA_QUERY:
+		return tee_ioctl_ta_query(arg);
+	case TEE_IOC_ENTER_BATCH:
+		return tee_ioctl_enter_batch(arg);
+	case TEE_IOC_RUN:
+		return tee_ioctl_run(arg);
+	case TEE_IOC_BATCH_BEGIN:
+		return tee_ioctl_batch_begin(arg);
+	case TEE_IOC_BATCH_ADD:
+		return tee_ioctl_batch_add(arg);
+	case TEE_IOC_BATCH_COMMIT:
+		return tee_ioctl_batch_commit(arg);
+	case TEE_IOC_BATCH_ITEM:
+		return tee_ioctl_batch_item(arg);
+	case TEE_IOC_BATCH_WAIT:
+		return tee_ioctl_batch_wait(arg);
+	case TEE_IOC_BATCH_RESULT:
+		return tee_ioctl_batch_result(arg);
+	case TEE_IOC_BATCH_RELEASE:
+		return tee_ioctl_batch_release(arg);
+	case TEE_IOC_GET_SHARED_CODE:
+		return tee_ioctl_get_shared_code(arg);
+	case TEE_IOC_SUSPEND:
+		return tee_ioctl_suspend(arg);
+	case TEE_IOC_RESUME:
+		return tee_ioctl_resume(arg);
+	case TEE_IOC_SHUTDOWN:
+		return tee_ioctl_shutdown(arg);
+	case TEE_IOC_REQUEST_SHUTDOWN:
+		return tee_ioctl_request_shutdown(arg);
+	case TEE_IOC_MODULE_REQ:
+		return tee_ioctl_module_req(arg);
+	case TEE_IOC_MODULE_SIZE:
+		return tee_ioctl_module_size(arg);
+	case TEE_IOC_MODULE_IMG:
+		return tee_ioctl_module_img(arg);
+	default:
+		return -ENOTTY;
+	}
+}

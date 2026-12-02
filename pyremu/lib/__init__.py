@@ -183,7 +183,7 @@ def termio_is_running() -> bool:
 def termio_set_emu_stop_flag(ptr: int) -> None:
     """把 CPU 引擎停止标志地址注入 termio 线程, 供 Ctrl+Q 直连置位.
 
-    *ptr* 为 ``ctypes.addressof(emu._native_stop_flag)``. termio 线程检测到
+    *ptr* 为 ``ctypes.addressof(emu._exec.stop_flag)``. termio 线程检测到
     Ctrl+Q 时直接写该标志, 绕过 SIGINT -> Python handler 往返 (主线程阻塞在
     run_parallel 时信号处理器不执行, 直连路径保证 Rust 引擎仍能即时停止).
     """

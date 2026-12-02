@@ -89,6 +89,53 @@ class TestImsicSummary:
         assert imsic.get_pending_mip(0) & (1 << 9)
         assert imsic._files[0][1]._pending_words & 1
 
+    def test_masked_external_bit_is_not_visible_in_topei(self):
+        """eie 屏蔽期间最高优先级查询不读出该编号, 使能之后才读出."""
+        imsic = _make_imsic()
+        imsic.csr_write(0, "S", 0x70, 1)
+        imsic.set_ip_number(0, "S", 10)
+
+        assert imsic._files[0][1].peek_topei() == 0
+
+        imsic.csr_write(0, "S", 0xC0, 1 << 10)
+
+        assert (imsic._files[0][1].peek_topei() >> 16) == 10
+
+    def test_identity_zero_is_not_in_the_summary(self):
+        """编号 0 不是有效标识, 不进入摘要.
+
+        摘要非 0 用于判定线路电平; 计入编号 0 会让线路置位而 topei 读不出
+        标识, 陷态处理函数反复进入而没有中断可响应.
+        """
+        imsic = _make_imsic()
+        imsic.csr_write(0, "S", 0x70, 1)
+        imsic.csr_write(0, "S", 0xC0, 1)  # 只使能编号 0
+        imsic.csr_write(0, "S", 0x80, 1)  # 置位编号 0
+
+        file = imsic._files[0][1]
+        assert file.eip[0] & 1
+        assert file._pending_words & 1 == 0
+        assert file.peek_topei() == 0
+        assert imsic.get_pending_mip(0) & (1 << 9) == 0
+
+    def test_has_ext_pending_reads_the_summary(self):
+        """外部中断的挂起判定只看摘要, 与 eip 屏蔽位无关."""
+        imsic = _make_imsic()
+        imsic.csr_write(0, "S", 0x70, 1)
+        file = imsic._files[0][1]
+
+        imsic.set_ip_number(0, "S", 10)
+        assert not file.has_ext_pending()
+
+        imsic.csr_write(0, "S", 0xC0, 1 << 10)
+        assert file.has_ext_pending()
+
+        # 软件中断不计入外部中断的摘要.
+        imsic.csr_write(0, "S", 0xC0, 0)
+        imsic.set_ip_number(0, "S", 1)
+        assert not file.has_ext_pending()
+        assert file.has_pending()
+
 
 class TestImsicMMIO:
     """IMSIC MMIO (seteipnum / clreipnum) 寄存器."""
@@ -815,6 +862,29 @@ class TestImsicFfiWriteThrough:
         )
         assert states[1].imsic_s.eip[0] == 0, "其它 hart 的数组不得被污染"
 
+    def test_set_ip_number_marks_changed_words_dirty(self):
+        """写穿只标出发生变化的字, 摘要由引擎按自己的 eie 重算.
+
+        加速执行期间的 eie 以引擎侧为准, Python 侧可能落后一个批次; 发布摘要
+        会让引擎按旧 eie 判定线路, 故只置位待重算位.
+        """
+        imsic = _make_imsic()
+        states = (HartState * 2)()
+        imsic.bind_ffi_states(states)
+        imsic.csr_write(0, "S", 0x70, 1)
+        imsic.set_ip_number(0, "S", 10)
+
+        assert states[0].imsic_s.eip_dirty_words & 1, "变化的字必须置位待重算位"
+
+        # 重复注入同一编号不改变字, 不产生新的待重算位.
+        states[0].imsic_s.eip_dirty_words = 0
+        imsic.set_ip_number(0, "S", 10)
+        assert states[0].imsic_s.eip_dirty_words == 0
+
+        # 另一个字发生变化时只标该字.
+        imsic.set_ip_number(0, "S", 40)
+        assert states[0].imsic_s.eip_dirty_words == 1 << 1
+
     def test_clear_ip_number_republishes(self):
         """clear_ip_number 后写穿的位随之清除, 缓存归零."""
         imsic = _make_imsic()
@@ -852,10 +922,8 @@ class TestImsicFfiWriteThrough:
         emu._init_for_speedup_lib()
 
         assert emu.imsic is not None
-        assert emu._speedup_hart_states is not None, (
-            "回归测试必须走 native 路径"
-        )
-        assert emu.imsic._ffi_states is emu._speedup_hart_states, (
+        assert emu._native.hart_states is not None, "回归测试必须走 native 路径"
+        assert emu.imsic._ffi_states is emu._native.hart_states, (
             "IMSIC 必须绑定引擎实际读写的同一份 hart 状态数组"
         )
 
@@ -869,7 +937,7 @@ class TestImsicFfiWriteThrough:
         emu.imsic.csr_write(0, "S", 0x70, 1)
         emu.imsic.csr_write(0, "S", 0xC0, 1 << 10)
         emu.imsic.set_ip_number(0, "S", 10)
-        assert emu._speedup_hart_states[0].imsic_s.eip[0] == 1 << 10
+        assert emu._native.hart_states[0].imsic_s.eip[0] == 1 << 10
 
 
 # ============================================================

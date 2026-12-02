@@ -66,7 +66,7 @@ int mod_loader_table_init(
 
 	table->count = 0;
 	for (size_t i = 0; i < count; i++) {
-		const char *name				= MODULE_IMAGES[i].name;
+		const char *name			   = MODULE_IMAGES[i].name;
 		struct mod_loader_entry *entry = &table->entries[i];
 		int n = snprintf(entry->path, sizeof(entry->path), "%s/%s", dir, name);
 		if (n < 0 || (size_t)n >= sizeof(entry->path)) {
@@ -147,57 +147,61 @@ int mod_loader_serve(
 	}
 
 	const struct mod_loader_entry *entry = module_lookup(table, module_id);
-	uint64_t kind						  = args.req.kind;
+	uint64_t kind						 = args.req.kind;
 
 	if (kind == TEE_MODULE_KIND_SIZE) {
 		uint64_t size = entry ? image_size(entry->path) : 0;
-		printf("req enclave=%lu id=%u kind=size -> %lu\n", enclave_id, module_id, size);
+		printf(
+			"req enclave=%lu id=%u kind=size -> %lu\n", enclave_id, module_id, size
+		);
 		return report_size(fd, enclave_id, token, size) < 0 ? -1 : 1;
 	}
-
-	if (kind == TEE_MODULE_KIND_LOAD) {
-		if (!entry) {
-			printf(
-				"req enclave=%llu id=%u kind=load -> absent\n",
-				(unsigned long long)enclave_id, module_id
-			);
-			return report_size(fd, enclave_id, token, 0) < 0 ? -1 : 1;
-		}
-
-		uint64_t size = image_size(entry->path);
-		FILE *fp	  = size ? fopen(entry->path, "rb") : NULL;
-		if (!fp) {
-			printf(
-				"req enclave=%llu id=%u kind=load -> unreadable\n",
-				(unsigned long long)enclave_id, module_id
-			);
-			return report_size(fd, enclave_id, token, 0) < 0 ? -1 : 1;
-		}
-
-		uint8_t *image = malloc((size_t)size);
-		if (!image) {
-			fprintf(stderr, "out of memory for %llu bytes\n", (unsigned long long)size);
-			fclose(fp);
-			return -1;
-		}
-		size_t got = fread(image, 1, (size_t)size, fp);
-		fclose(fp);
-
-		/* 交付的字节数取实际读出的字节数: 它与报告过的字节数不一致时由 M 模式
-		 * 拒绝并记为写入失败, 使映像文件的改动在此暴露. */
-		int ret = deliver_image(fd, enclave_id, token, image, got);
-		free(image);
-		if (ret < 0) {
-			fprintf(stderr, "deliver id=%u failed (errno=%d)\n", module_id, -ret);
-			return -1;
-		}
-		printf(
-			"req enclave=%llu id=%u kind=load -> %zu bytes from %s\n",
-			(unsigned long long)enclave_id, module_id, got, entry->path
+	if (kind != TEE_MODULE_KIND_LOAD) {
+		fprintf(
+			stderr, "unknown kind %llu for id=%u\n", (unsigned long long)kind,
+			module_id
 		);
-		return 1;
+		return report_size(fd, enclave_id, token, 0) < 0 ? -1 : 1;
 	}
 
-	fprintf(stderr, "unknown kind %llu for id=%u\n", (unsigned long long)kind, module_id);
-	return report_size(fd, enclave_id, token, 0) < 0 ? -1 : 1;
+	if (!entry) {
+		printf(
+			"req enclave=%llu id=%u kind=load -> absent\n",
+			(unsigned long long)enclave_id, module_id
+		);
+		return report_size(fd, enclave_id, token, 0) < 0 ? -1 : 1;
+	}
+
+	uint64_t size = image_size(entry->path);
+	FILE *fp	  = size ? fopen(entry->path, "rb") : NULL;
+	if (!fp) {
+		printf(
+			"req enclave=%llu id=%u kind=load -> unreadable\n",
+			(unsigned long long)enclave_id, module_id
+		);
+		return report_size(fd, enclave_id, token, 0) < 0 ? -1 : 1;
+	}
+
+	uint8_t *image = malloc((size_t)size);
+	if (!image) {
+		fprintf(stderr, "out of memory for %llu bytes\n", (unsigned long long)size);
+		fclose(fp);
+		return -1;
+	}
+	size_t got = fread(image, 1, (size_t)size, fp);
+	fclose(fp);
+
+	/* 交付的字节数取实际读出的字节数: 它与报告过的字节数不一致时由 M 模式
+		* 拒绝并记为写入失败, 使映像文件的改动在此暴露. */
+	int ret = deliver_image(fd, enclave_id, token, image, got);
+	free(image);
+	if (ret < 0) {
+		fprintf(stderr, "deliver id=%u failed (errno=%d)\n", module_id, -ret);
+		return -1;
+	}
+	printf(
+		"req enclave=%llu id=%u kind=load -> %zu bytes from %s\n",
+		(unsigned long long)enclave_id, module_id, got, entry->path
+	);
+	return 1;
 }

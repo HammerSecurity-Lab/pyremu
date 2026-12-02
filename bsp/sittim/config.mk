@@ -2,7 +2,8 @@
 # Override these in the Makefile or via environment, e.g.
 #   make SCHED_FREQ=500 UART_BASE=0x10011000
 
-# 时钟源频率 (Hz). 模拟器按该频率推进 mtime, DTB 的 timebase-frequency 取同一值.
+# 时钟源频率 (Hz). 模拟器按该频率推进 mtime,
+# DTB 的 timebase-frequency 取同一值.
 TIMER_FREQ ?= 100000
 # 调度定时器的中断频率 (Hz), 即调度所依赖的最小触发频率. 运行时每 TIMER_FREQ / SCHED_FREQ
 # 个时钟源计数请求一次中断.

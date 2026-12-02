@@ -55,8 +55,8 @@ class TestNativeBatchBitmanip:
 
         emu.run(timeout=15)
 
-        assert emu._run_stop_reason == RunStopReason.BREAKPOINT, (
-            f"应在程序末尾命中断点, 实际 reason={emu._run_stop_reason} "
+        assert emu._exec.stop_reason == RunStopReason.BREAKPOINT, (
+            f"应在程序末尾命中断点, 实际 reason={emu._exec.stop_reason} "
             f"pc=0x{h.pc:x} mcause=0x{h.csrs['mcause'].val:x}"
         )
         assert h.csrs["mcause"].val == 0, "不应投递任何异常"
@@ -84,9 +84,7 @@ class TestNativeBatchAmoWSignExtension:
         emu = Emulator(
             harts_num=1, prog_cnt=self.TEXT_PA, ram_base=0, ram_size=64 * 1024
         )
-        assert emu._speedup_hart_states is not None, (
-            "回归测试必须走加速执行引擎"
-        )
+        assert emu._native.hart_states is not None, "回归测试必须走加速执行引擎"
         h = emu.harts[0]
         h.gprs[6] = self.DATA_PA
         h.gprs[7] = 0x8000_0000
@@ -99,8 +97,8 @@ class TestNativeBatchAmoWSignExtension:
         emu.run(timeout=15)
         emu.close()
 
-        assert emu._run_stop_reason == RunStopReason.BREAKPOINT, (
-            f"应在程序末尾命中断点, 实际 reason={emu._run_stop_reason} "
+        assert emu._exec.stop_reason == RunStopReason.BREAKPOINT, (
+            f"应在程序末尾命中断点, 实际 reason={emu._exec.stop_reason} "
             f"pc=0x{h.pc:x} mcause=0x{h.csrs['mcause'].val:x}"
         )
         assert h.gprs[14] == 0xFFFF_FFFF_8000_0000, (
@@ -157,13 +155,11 @@ class TestNativeScReservation:
 
     def _run_engine(self):
         emu, h, prog = self._prepare()
-        assert emu._speedup_hart_states is not None, (
-            "回归测试必须走加速执行引擎"
-        )
+        assert emu._native.hart_states is not None, "回归测试必须走加速执行引擎"
         emu._bp_addrs = [self.TEXT_PA + len(prog)]
         emu.run(timeout=15)
         out = self._readbacks(emu, h)
-        reason = emu._run_stop_reason
+        reason = emu._exec.stop_reason
         emu.close()
         assert reason == RunStopReason.BREAKPOINT, (
             f"应在程序末尾命中断点, 实际 reason={reason} "
@@ -300,8 +296,8 @@ class TestNativeXonlyFetch:
 
         emu.run(timeout=15)
 
-        assert emu._run_stop_reason == RunStopReason.BREAKPOINT, (
-            f"应在 trap_vector+4 命中断点, 实际 reason={emu._run_stop_reason} "
+        assert emu._exec.stop_reason == RunStopReason.BREAKPOINT, (
+            f"应在 trap_vector+4 命中断点, 实际 reason={emu._exec.stop_reason} "
             f"pc=0x{h.pc:x} mode={h.mode} mcause=0x{h.csrs['mcause'].val:x}"
         )
         assert h.pc == self.TRAP_VEC_VA + 4, (
@@ -833,4 +829,4 @@ class TestNativeIdleWaitStop:
             emu.run()
         finally:
             timer.cancel()
-        assert emu._native_stop_flag.value == 1
+        assert emu._exec.stop_flag.value == 1

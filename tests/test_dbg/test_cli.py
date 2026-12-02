@@ -17,10 +17,14 @@ from pyremu.debug import Debugger
 from pyremu.debug.cli import args, boot, debugger, images, platform
 from pyremu.debug.types import ImageKind
 from pyremu.emulator import Emulator
-from pyremu.interrupt.plic import PLIC_PENDING_BASE
-from pyremu.peripheral.uart import IP_RXWM, REG_IE, UART_IRQ
-from pyremu.peripheral.virtio_mmio import VIRTIO_MMIO_SIZE
-from pyremu.peripheral.watchdog import WATCHDOG_IRQ
+from pyremu.interrupt.consts import PLIC_PENDING_BASE
+from pyremu.peripheral.consts import (
+    UART_IP_RXWM,
+    UART_IRQ,
+    UART_REG_IE,
+    VIRTIO_MMIO_SIZE,
+    WATCHDOG_IRQ,
+)
 from pyremu.platform import (
     periph_from_chip,
     PlatformConfig,
@@ -636,6 +640,12 @@ class TestResolveDiskImage:
             images.resolve_disk_image(_ns(disk=None), _chip())
         assert exc_info.value.code == 1
 
+    def test_default_image_resolves_against_repository_root(self):
+        repo_root = Path(images.__file__).resolve().parents[3]
+        assert images.DEFAULT_DISK_IMAGE == (
+            repo_root / "bsp" / "setup-rootfs" / "debootstrap" / "riscv-sd.ext4"
+        )
+
 
 class TestEnableChipBlockDevice:
     """芯片树缺少块设备时按通用规则选定区间与中断源编号."""
@@ -775,7 +785,7 @@ class TestUartIrqWiring:
         assert emu.uart is not None
         assert emu.uart._irq == 1
         # 打开接收中断并预置一个字节: 只有树中声明的源 1 挂起.
-        emu.uart.write(REG_IE, IP_RXWM.to_bytes(4, "little"))
+        emu.uart.write(UART_REG_IE, UART_IP_RXWM.to_bytes(4, "little"))
         emu.uart.preload(b"a")
         pending = int.from_bytes(emu.plic.read(PLIC_PENDING_BASE, 4), "little")
         assert pending & (1 << 1)

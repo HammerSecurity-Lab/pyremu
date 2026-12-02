@@ -17,14 +17,20 @@ import pytest
 from pyremu import configs_gen
 from pyremu.emulator import Emulator
 from pyremu.memory.bus import Bus
+from pyremu.peripheral.consts import (
+    GPIO_REG_INPUT_EN,
+    GPIO_REG_INPUT_VAL,
+    GPIO_REG_OUTPUT_EN,
+    GPIO_REG_OUTPUT_VAL,
+)
 from pyremu.peripheral.gpio import GPIO
 from pyremu.platform import PeripheralConfig
 from tests.conftest import make_test_config
 
-INPUT_VAL = GPIO.REG_INPUT_VAL
-INPUT_EN = GPIO.REG_INPUT_EN
-OUTPUT_EN = GPIO.REG_OUTPUT_EN
-OUTPUT_VAL = GPIO.REG_OUTPUT_VAL
+INPUT_VAL = GPIO_REG_INPUT_VAL
+INPUT_EN = GPIO_REG_INPUT_EN
+OUTPUT_EN = GPIO_REG_OUTPUT_EN
+OUTPUT_VAL = GPIO_REG_OUTPUT_VAL
 
 GPIO_BASE = 0x1000_3000
 

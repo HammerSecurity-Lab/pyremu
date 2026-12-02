@@ -56,7 +56,7 @@ class TestPreemptPurePython:
     ``_make_kernel_emu`` 构造 Emulator 时调用 ``_init_for_speedup_lib``,
     后者调用公开的 ``native_available()`` 判断加速执行是否可用, 该函数在装配
     阶段读取全局标志. patch ``native_available()`` 返回 False, 使
-    ``_speedup_hart_states`` 保持 None, 故 ``run()`` 走纯 Python ``step()``
+    ``NativeState.hart_states`` 保持 None, 故 ``run()`` 走纯 Python ``step()``
     路径 — 无需触及私有库加载状态.
     """
 
@@ -65,7 +65,7 @@ class TestPreemptPurePython:
             "pyremu.emu.setup.native_available", return_value=False
         ):
             emu, loader = _make_kernel_emu("u_prog_a_entry", "u_prog_b_entry")
-            assert emu._speedup_hart_states is None, "应走纯 Python 路径"
+            assert emu._native.hart_states is None, "应走纯 Python 路径"
             out = loader.run()
         seq = "".join(c for c in out if c in "AB")
         transitions = sum(

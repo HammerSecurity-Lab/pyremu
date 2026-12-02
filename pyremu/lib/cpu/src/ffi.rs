@@ -258,26 +258,39 @@ pub struct FfiMemCtx {
 	pub pmp: *const FfiPmpCtx,
 }
 
-/// 跨 FFI 边界的中断控制器上下文，记录 CLINT 提供定时器与 IPI, PLIC 提供外部中断.
+/// 跨 FFI 边界的中断控制器上下文，记录 CLINT 提供的定时器与 IPI.
 #[repr(C)]
 pub struct FfiInterruptCtx {
 	pub clint: *const FfiClintCtx,
-	pub plic: *const FfiPlicCtx,
 }
 
-/// 跨 FFI 边界的设备上下文，记录 MMIO 地址范围, 以及 UART、virtio 与看门狗设备指针.
+/// 引擎侧的设备类别.
+///
+/// 类别与上下文指针的含义由引擎与登记方共同约定; 新增设备只增加一个类别与
+/// 引擎侧的构造分支, 设备登记表与 `FfiDevicesCtx` 的结构不随之改变.
+pub const FFI_DEV_KIND_UART: u64 = 1;
+pub const FFI_DEV_KIND_VIRTIO: u64 = 2;
+pub const FFI_DEV_KIND_PLIC: u64 = 3;
+pub const FFI_DEV_KIND_WATCHDOG: u64 = 4;
+
+/// 跨 FFI 边界的设备登记项.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FfiDeviceEntry {
+	/// 类别专属上下文; 由引擎按 `kind` 解释.
+	pub ctx: *mut core::ffi::c_void,
+	/// 设备的 MMIO 基址; 不占用 MMIO 的设备取 0.
+	pub base: u64,
+	/// 设备类别.
+	pub kind: u64,
+}
+
+/// 跨 FFI 边界的设备上下文: MMIO 地址范围表与设备登记表.
 #[repr(C)]
 pub struct FfiDevicesCtx {
 	pub dev: *const DevMMIOAddrInfo,
-	pub uart: *const FfiUartCtx,
-	pub virtio: *const FfiVirtIoCtx,
-	pub watchdog: *const FfiWatchdogCtx,
-	/// APLIC 的 MMIO 基址; 为 0 时不注册 APLIC.
-	pub aplic_base: u64,
-	/// 按源号索引的 EOI 重投目标表; 空指针表示无 APLIC.
-	pub aplic_eoi: *const u64,
-	pub aplic_num: u32,
-	pub _aplic_pad: u32,
+	pub devices: *const FfiDeviceEntry,
+	pub num: u64,
 }
 
 /// 跨 FFI 边界传递的断点配置.
@@ -294,4 +307,3 @@ pub struct FfiTlbCtx {
 	pub flush_cnt: *mut u64,
 	pub flush_cnt_per_hart: *mut u64,
 }
-

@@ -25,7 +25,13 @@ from pyremu.core.hart import RiscvMode
 from pyremu.core.priv_defs import MSTATUS_MIE
 from pyremu.emulator import Emulator
 from pyremu.interrupt.clint import CLINT
-from pyremu.interrupt.imsic import IID_M_IPI, IID_S_IPI, IMSIC
+from pyremu.interrupt.consts import (
+    IID_M_IPI,
+    IID_S_IPI,
+    IMSIC_EIPNUM_SET_OFF,
+    IMSIC_PAGE_STRIDE,
+)
+from pyremu.interrupt.imsic import IMSIC
 from pyremu.memory.bus import Bus
 from pyremu.platform import PlatformConfig
 from tests.conftest import make_test_emu
@@ -36,8 +42,6 @@ from tests.hart_helpers import make_hart, make_pmp, set_mie, set_msip
 # ============================================================
 
 _IMSIC_M_BASE = 0x2400_0000
-_PAGE_STRIDE = 0x1000
-_EIPNUM_SET_OFF = 0x0000
 
 # CSR addresses (RISC-V AIA spec)
 _CSR_STOPEI = 0x15C
@@ -57,8 +61,8 @@ class TestIpiLifecycle:
     def test_ipi_set_peek_claim_clear(self):
         """S-file seteipnum(1) -> peek sees IID=1 -> claim clears eip."""
         imsic = IMSIC(harts_num=2, m_base_addr=_IMSIC_M_BASE)
-        s_base = 2 * _PAGE_STRIDE  # N=2, S-files after M-files
-        imsic.write(s_base + _EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
+        s_base = 2 * IMSIC_PAGE_STRIDE  # N=2, S-files after M-files
+        imsic.write(s_base + IMSIC_EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
 
         sf = imsic._file_for(0, "S")
         assert sf is not None
@@ -76,8 +80,8 @@ class TestIpiLifecycle:
     def test_peek_does_not_claim(self):
         """peek_topei should NOT clear eip — idempotent."""
         imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
-        s_base = 1 * _PAGE_STRIDE
-        imsic.write(s_base + _EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
+        s_base = 1 * IMSIC_PAGE_STRIDE
+        imsic.write(s_base + IMSIC_EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
 
         p1 = imsic.peek_topei(0, "S")
         p2 = imsic.peek_topei(0, "S")
@@ -87,8 +91,8 @@ class TestIpiLifecycle:
     def test_eidelivery_zero_ipi_visible(self):
         """With eidelivery=0, IPI should still be visible via peek_topei."""
         imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
-        s_base = 1 * _PAGE_STRIDE
-        imsic.write(s_base + _EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
+        s_base = 1 * IMSIC_PAGE_STRIDE
+        imsic.write(s_base + IMSIC_EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
         assert imsic.peek_topei(0, "S") != 0
         assert imsic.get_pending_mip(0) & (1 << 9), "SEIP should be set"
 
@@ -97,7 +101,7 @@ class TestIpiLifecycle:
         (no cross-file routing)."""
         imsic = IMSIC(harts_num=2, m_base_addr=_IMSIC_M_BASE)
         imsic.write(
-            0 * _PAGE_STRIDE, (1).to_bytes(4, "little")
+            0 * IMSIC_PAGE_STRIDE, (1).to_bytes(4, "little")
         )  # M-file, IID=1
 
         mf = imsic._file_for(0, "M")
@@ -111,9 +115,9 @@ class TestIpiLifecycle:
     def test_external_interrupt_blocked_without_eidelivery(self):
         """External IID blocked when eidelivery=0; IPI IIDs still visible."""
         imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
-        s_base = 1 * _PAGE_STRIDE
+        s_base = 1 * IMSIC_PAGE_STRIDE
         # External IID=10 with eidelivery=0
-        imsic.write(s_base + _EIPNUM_SET_OFF, (10).to_bytes(4, "little"))
+        imsic.write(s_base + IMSIC_EIPNUM_SET_OFF, (10).to_bytes(4, "little"))
         # Should NOT be visible — peek_topei blocks external IIDs
         # without eidelivery
         assert imsic.peek_topei(0, "S") == 0, (
@@ -124,7 +128,7 @@ class TestIpiLifecycle:
         )
 
         # But IPI (IID=1) should still be visible via IPI fast-path
-        imsic.write(s_base + _EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
+        imsic.write(s_base + IMSIC_EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
         assert imsic.peek_topei(0, "S") != 0, (
             "IPI visible even with eidelivery=0"
         )
@@ -145,8 +149,8 @@ class TestCrossHartIpi:
         """Write to hart 1's S-file seteipnum -> hart 1 sees IPI,
         hart 0 does not."""
         imsic = IMSIC(harts_num=2, m_base_addr=_IMSIC_M_BASE)
-        s_base = 2 * _PAGE_STRIDE
-        target = s_base + 1 * _PAGE_STRIDE + _EIPNUM_SET_OFF
+        s_base = 2 * IMSIC_PAGE_STRIDE
+        target = s_base + 1 * IMSIC_PAGE_STRIDE + IMSIC_EIPNUM_SET_OFF
         imsic.write(target, (1).to_bytes(4, "little"))
 
         assert imsic.peek_topei(1, "S") != 0, "Hart 1 sees IPI"
@@ -156,7 +160,7 @@ class TestCrossHartIpi:
     def test_mfile_ipi_stays_in_target_mfile(self):
         """M-file seteipnum for hart 1 + IID=1 stays in hart 1's M-file."""
         imsic = IMSIC(harts_num=2, m_base_addr=_IMSIC_M_BASE)
-        target = 1 * _PAGE_STRIDE + _EIPNUM_SET_OFF  # hart 1 M-file
+        target = 1 * IMSIC_PAGE_STRIDE + IMSIC_EIPNUM_SET_OFF  # hart 1 M-file
         imsic.write(target, (1).to_bytes(4, "little"))
 
         mf_h1 = imsic._file_for(1, "M")
@@ -404,7 +408,7 @@ class TestImsicAddressing:
         imsic = IMSIC(harts_num=4, m_base_addr=_IMSIC_M_BASE)
         # _resolve maps MMIO offset -> (hart_id, file, file_off)
         for h in range(4):
-            off = h * _PAGE_STRIDE
+            off = h * IMSIC_PAGE_STRIDE
             resolved = imsic._resolve_mmio_ofs(off)
             assert resolved is not None
             hart_id, file, file_off = resolved
@@ -421,7 +425,7 @@ class TestImsicAddressing:
         harts_num = 4
         imsic = IMSIC(harts_num=harts_num, m_base_addr=_IMSIC_M_BASE)
         for h in range(harts_num):
-            off = harts_num * _PAGE_STRIDE + h * _PAGE_STRIDE
+            off = harts_num * IMSIC_PAGE_STRIDE + h * IMSIC_PAGE_STRIDE
             resolved = imsic._resolve_mmio_ofs(off)
             assert resolved is not None
             hart_id, file, file_off = resolved
@@ -632,8 +636,8 @@ class TestCrossHartMsip:
             # 1) 目标 hart 1 的 handler 写 0 清除旧 MSIP
             # 2) 随后另一 hart 写入新 IPI, msip 数组电平位重新置 1
             # 3) 目标 hart 的 sync_msip 尚未消费该电平, mip.MSIP 保持 0
-            emu._clint_msip_arr[1] = 1
-            emu._speedup_hart_states[1].mip &= ~(1 << 3)
+            emu._native.clint_msip_arr[1] = 1
+            emu._native.hart_states[1].mip &= ~(1 << 3)
 
         with mock.patch(
             "pyremu.emu.native.run_parallel", side_effect=_stub_batch

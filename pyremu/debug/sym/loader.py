@@ -10,10 +10,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from pyremu.debug.exception import DeployError, ElfFormatError
+from pyremu.basic_types.exceptions import DeployError, ElfFormatError
 from pyremu.debug.sym import elf_idx, model
 from pyremu.utils.mask import mask64
 from pyremu.utils.parse_bin import ELF64_SYM_SIZE
+from pyremu.utils.parse_bin.elf import (
+    ElfFile,
+    PT_LOAD,
+    SHF_ALLOC,
+    SHF_EXECINSTR,
+    SHT_NOBITS,
+)
 
 # 校验样本的最大字节数
 SAMPLE_MAX_BYTES = 256
@@ -85,15 +92,15 @@ def _build_module(
     index = _build_index(dbg, elf, path)
     try:
         mod = _deploy_and_verify(dbg, path, index, space, base)
-    except DeployError:
+    except BaseException:
         index.close()
         raise
     return mod
 
 
-def _open_elf(path: str) -> "elf_idx.ElfFile":
+def _open_elf(path: str) -> "ElfFile":
     try:
-        return elf_idx.ElfFile(path)
+        return ElfFile(path)
     except OSError as exc:
         raise DeployError(
             f"无法读取符号文件 {path}: {exc.strerror or exc}"
@@ -104,7 +111,7 @@ def _open_elf(path: str) -> "elf_idx.ElfFile":
 
 def _build_index(
     dbg,
-    elf: "elf_idx.ElfFile",
+    elf: "ElfFile",
     path: str,
 ) -> "elf_idx.ElfSymbolIndex":
     try:
@@ -112,7 +119,7 @@ def _build_index(
     except ElfFormatError as exc:
         elf.close()
         raise DeployError(f"无法加载符号文件 {path}: {exc}") from exc
-    except DeployError:
+    except BaseException:
         elf.close()
         raise
 
@@ -134,7 +141,7 @@ def _build_index(
 
 
 def _create_index(
-    elf: "elf_idx.ElfFile",
+    elf: "ElfFile",
     path: str,
 ) -> "elf_idx.ElfSymbolIndex":
     found = elf.find_symbol_table()
@@ -198,7 +205,7 @@ def _deploy_and_verify(
 
 
 def _prepare_sample(
-    elf: "elf_idx.ElfFile",
+    elf: "ElfFile",
     index: "elf_idx.ElfSymbolIndex",
     path: str,
 ) -> _Sample:
@@ -227,12 +234,10 @@ def _prepare_sample(
 
 
 def _coverage(
-    elf: "elf_idx.ElfFile",
+    elf: "ElfFile",
     index: "elf_idx.ElfSymbolIndex",
 ) -> tuple[int, int] | None:
-    alloc = [
-        s for s in elf.sections if s.flags & elf_idx.SHF_ALLOC and s.size > 0
-    ]
+    alloc = [s for s in elf.sections if s.flags & SHF_ALLOC and s.size > 0]
     if alloc:
         start = min(s.addr for s in alloc)
         end = max(s.addr + s.size for s in alloc)
@@ -243,7 +248,7 @@ def _coverage(
 
 
 def _find_anchor(
-    elf: "elf_idx.ElfFile",
+    elf: "ElfFile",
     cover_start: int,
     cover_end: int,
 ) -> int | None:
@@ -259,27 +264,23 @@ def _find_anchor(
     return exec_start
 
 
-def _lowest_exec_start(elf: "elf_idx.ElfFile") -> int | None:
+def _lowest_exec_start(elf: "ElfFile") -> int | None:
     starts = [
         s.addr
         for s in elf.sections
-        if (
-            s.size > 0
-            and s.flags & elf_idx.SHF_ALLOC
-            and s.flags & elf_idx.SHF_EXECINSTR
-        )
+        if (s.size > 0 and s.flags & SHF_ALLOC and s.flags & SHF_EXECINSTR)
     ]
     return min(starts) if starts else None
 
 
-def _locate_sample(elf: "elf_idx.ElfFile", addr: int) -> int | None:
+def _locate_sample(elf: "ElfFile", addr: int) -> int | None:
     for sec in elf.sections:
-        if sec.sh_type == elf_idx.SHT_NOBITS or sec.size == 0:
+        if sec.sh_type == SHT_NOBITS or sec.size == 0:
             continue
         if sec.addr <= addr < sec.addr + sec.size:
             return sec.offset + (addr - sec.addr)
     for prog in elf.programs:
-        if prog.p_type != elf_idx.PT_LOAD:
+        if prog.p_type != PT_LOAD:
             continue
         if prog.vaddr <= addr < prog.vaddr + prog.filesz:
             return prog.offset + (addr - prog.vaddr)

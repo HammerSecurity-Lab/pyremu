@@ -107,19 +107,19 @@ class TestEmulatorPowerCtrl:
         emu = make_test_emu(uart_base=0)
         emu.bus.write(POWER_BASE, _ctrl_val(PowerRequest.SHUTDOWN))
         assert emu.power_ctrl.request is PowerRequest.SHUTDOWN
-        assert emu._native_stop_flag.value == 1
+        assert emu._exec.stop_flag.value == 1
 
     def test_run_stops_on_shutdown(self):
         emu = make_test_emu(uart_base=0)
         emu.bus.write(POWER_BASE, _ctrl_val(PowerRequest.SHUTDOWN))
         assert emu.run(timeout=1) == 0
-        assert emu._run_stop_reason == RunStopReason.SHUTDOWN
+        assert emu._exec.stop_reason == RunStopReason.SHUTDOWN
 
     def test_run_stops_on_reboot(self):
         emu = make_test_emu(uart_base=0)
         emu.bus.write(POWER_BASE, _ctrl_val(PowerRequest.REBOOT))
         assert emu.run(timeout=1) == 0
-        assert emu._run_stop_reason == RunStopReason.REBOOT
+        assert emu._exec.stop_reason == RunStopReason.REBOOT
 
 
 class TestPostPowerRequestExecution:

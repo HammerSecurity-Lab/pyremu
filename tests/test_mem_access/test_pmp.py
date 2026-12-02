@@ -10,24 +10,20 @@ import ctypes
 import pytest
 
 from pyremu import configs_gen
+from pyremu.basic_types.exceptions import MemoryAccessError
 from pyremu.core.hart import RatifiedHartAttrs, RiscvMode
-from pyremu.core.mem_check_aux import (
-    MemoryAccessError,
-)
 from pyremu.core.registers import CSR, CsrAccess, register_csr
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.memory.bus import Bus
-from pyremu.memory.pmp import (
-    decode_napot,
-    Pmp,
+from pyremu.memory.consts import (
     PMP_A_NAPOT,
     PMP_L,
     PMP_R,
     PMP_W,
     PMP_X,
-    PmpAccessInfo,
 )
+from pyremu.memory.pmp import decode_napot, Pmp, PmpAccessInfo
 
 # ============================================================
 #  NAPOT 编解码

@@ -15,9 +15,7 @@
 use std::sync::atomic::Ordering;
 
 use crate::ffi::FfiExtIrqCtx;
-use crate::interrupt::imsic::{
-	imsic_topei_peek, sync_imsic, sync_imsic_one, IID_M_IPI, IID_S_IPI,
-};
+use crate::interrupt::imsic::{imsic_line_asserted, sync_imsic, sync_imsic_one};
 use crate::peripheral::bus::BusCtx;
 use crate::state::HartState;
 
@@ -77,37 +75,15 @@ pub(crate) fn apply_device_pending(
 pub(crate) fn clear_stale_files(state: &mut HartState) {
 	if state.imsic_m.present != 0
 		&& (state.mip.load(Ordering::Acquire) & MIP_MEIP) != 0
+		&& !imsic_line_asserted(&state.imsic_m)
 	{
-		if state.imsic_m.eidelivery != 0 {
-			let (val, _) = imsic_topei_peek(&state.imsic_m);
-			if val == 0 {
-				state.mip.fetch_and(!MIP_MEIP, Ordering::AcqRel);
-			}
-		} else {
-			let ipi_mask: u32 = (1 << IID_S_IPI) | (1 << IID_M_IPI);
-			let has_ipi =
-				(state.imsic_m.eip[0].load(Ordering::Acquire) & ipi_mask) != 0;
-			if !has_ipi {
-				state.mip.fetch_and(!MIP_MEIP, Ordering::AcqRel);
-			}
-		}
+		state.mip.fetch_and(!MIP_MEIP, Ordering::AcqRel);
 	}
 	if state.imsic_s.present != 0
 		&& (state.mip.load(Ordering::Acquire) & MIP_SEIP) != 0
+		&& !imsic_line_asserted(&state.imsic_s)
 	{
-		if state.imsic_s.eidelivery != 0 {
-			let (val, _) = imsic_topei_peek(&state.imsic_s);
-			if val == 0 {
-				state.mip.fetch_and(!MIP_SEIP, Ordering::AcqRel);
-			}
-		} else {
-			let ipi_mask: u32 = (1 << IID_S_IPI) | (1 << IID_M_IPI);
-			let has_ipi =
-				(state.imsic_s.eip[0].load(Ordering::Acquire) & ipi_mask) != 0;
-			if !has_ipi {
-				state.mip.fetch_and(!MIP_SEIP, Ordering::AcqRel);
-			}
-		}
+		state.mip.fetch_and(!MIP_SEIP, Ordering::AcqRel);
 	}
 }
 
@@ -192,17 +168,16 @@ mod tests {
 	}
 
 	fn bus_with_plic<'a>(irq: &'a IrqCtx, plic: *mut FfiPlicCtx) -> BusCtx<'a> {
+		let entries = [crate::ffi::FfiDeviceEntry {
+			ctx: plic as *mut core::ffi::c_void,
+			base: 0,
+			kind: crate::ffi::FFI_DEV_KIND_PLIC,
+		}];
 		let dev = SharedDevCtx {
-			virtio_base: 0,
-			virtio_raw: std::ptr::null_mut(),
-			plic,
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
+			devices: entries.as_ptr(),
+			dev_num: 1,
 			addrs: std::ptr::null(),
-			num: 0,
-			uart: std::ptr::null(),
-			clint: irq as *const IrqCtx,
+			addrs_num: 0,
 		};
 		BusCtx::new(
 			DevCtx {

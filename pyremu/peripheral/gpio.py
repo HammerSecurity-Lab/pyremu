@@ -19,15 +19,16 @@ GPIO 控制器.
 """
 
 from pyremu.memory.bus import Device
+from pyremu.peripheral.consts import (
+    GPIO_REG_INPUT_EN,
+    GPIO_REG_INPUT_VAL,
+    GPIO_REG_OUTPUT_EN,
+    GPIO_REG_OUTPUT_VAL,
+)
 
 
 class GPIO(Device):
     """通用 I/O 控制器."""
-
-    REG_INPUT_VAL = 0x00
-    REG_INPUT_EN = 0x04
-    REG_OUTPUT_EN = 0x08
-    REG_OUTPUT_VAL = 0x0C
 
     def __init__(
         self,
@@ -97,26 +98,26 @@ class GPIO(Device):
         self._write_reg(offset, val)
 
     def _read_reg(self, offset: int) -> int:
-        if offset == self.REG_INPUT_VAL:
+        if offset == GPIO_REG_INPUT_VAL:
             # 外部电平经输入使能、输出值经输出使能分别掩码后取并集
             in_part = self._input_val & self._input_en
             out_part = self._output_val & self._output_en
             return (in_part | out_part) & self._pin_mask
-        if offset == self.REG_INPUT_EN:
+        if offset == GPIO_REG_INPUT_EN:
             return self._input_en
-        if offset == self.REG_OUTPUT_EN:
+        if offset == GPIO_REG_OUTPUT_EN:
             return self._output_en
-        if offset == self.REG_OUTPUT_VAL:
+        if offset == GPIO_REG_OUTPUT_VAL:
             return self._output_val
         return 0
 
     def _write_reg(self, offset: int, val: int) -> None:
-        if offset == self.REG_INPUT_EN:
+        if offset == GPIO_REG_INPUT_EN:
             self._input_en = val & self._pin_mask
             return
-        if offset == self.REG_OUTPUT_EN:
+        if offset == GPIO_REG_OUTPUT_EN:
             self._output_en = val & self._pin_mask
             return
-        if offset == self.REG_OUTPUT_VAL:
+        if offset == GPIO_REG_OUTPUT_VAL:
             self._output_val = val & self._pin_mask
             return

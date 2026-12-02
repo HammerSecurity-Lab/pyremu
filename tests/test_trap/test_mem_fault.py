@@ -9,11 +9,8 @@ import struct
 
 import pytest
 
+from pyremu.basic_types.exceptions import AccessFaultError, PageFaultError
 from pyremu.core.hart import RiscvMode
-from pyremu.core.mem_check_aux import (
-    AccessFaultError,
-    PageFaultError,
-)
 from pyremu.core.priv_defs import (
     MSTATUS_MXR,
     MSTATUS_SUM,

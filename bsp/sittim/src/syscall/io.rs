@@ -25,6 +25,10 @@ fn uart_getc() -> Option<u8> {
 /// va_to_pa 换算, 与运行时自身的诊断输出走同一条已验证的路径。
 /// 每块一次 ecall, 由 M-mode 的控制台锁保证整块原子写出, 不与其他 hart 交织。
 pub(crate) unsafe fn console_write_bytes(buf: *const u8, len: u64) -> u64 {
+	// 并发评测中载荷的输出会互相交织; 置静默标志时只记账不写出.
+	if crate::context::ctx().console_quiet {
+		return len;
+	}
 	let mut chunk = [0u8; CONSOLE_CHUNK];
 	let mut off: u64 = 0;
 	while off < len {

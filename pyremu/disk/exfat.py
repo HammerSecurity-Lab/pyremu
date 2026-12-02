@@ -18,7 +18,8 @@ from pathlib import Path
 import struct
 from typing import BinaryIO
 
-from pyremu.disk.base import DiskFormatError, DiskRegion, DiskSummary
+from pyremu.basic_types.exceptions import DiskFormatError
+from pyremu.disk.base import DiskRegion, DiskSummary
 from pyremu.utils.str_aux import flag_names, join_names
 
 FORMAT_NAME = "exfat"

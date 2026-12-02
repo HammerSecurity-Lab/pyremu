@@ -3,11 +3,15 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
+use crate::constants::{CHUNK_2M_SIZE, ENCLAVE_MAN_VA_START};
 use crate::paging::Pte;
 
 #[derive(Debug, Clone, Copy)]
 pub struct PoolDesc {
-	pub offset: u64,
+	/// 池的物理起始地址.
+	pub pa: u64,
+	/// 池的第一个页在管理程序虚拟地址空间中的地址.
+	pub va: u64,
 	pub size: u64,
 	pub used_pages: u64,
 }
@@ -16,7 +20,8 @@ impl PoolDesc {
 	#[allow(dead_code)]
 	pub const fn empty() -> Self {
 		Self {
-			offset: 0,
+			pa: 0,
+			va: 0,
 			size: 0,
 			used_pages: 0,
 		}
@@ -48,8 +53,20 @@ static mut PAGE_TABLE_ROOT: PageTableRoot = PageTableRoot([Pte(0); 512]);
 //  EnclaveContext
 
 pub struct EnclaveContext {
-	/// 飞地管理器物理起始地址。
-	pub manager_pa_start: u64,
+	/// 共享代码段的物理基址, 全部飞地相同.
+	pub code_pa: u64,
+
+	/// 启动期完整映像的物理基址. 代码段与数据段在启动期连续.
+	pub boot_pa: u64,
+
+	/// 本飞地数据段 (映像的数据类部分) 的物理基址.
+	pub data_pa: u64,
+
+	/// 授予的数据分区上界, 不含上界.
+	pub granted_end_pa: u64,
+
+	/// 屏蔽载荷经控制台写出的字节; 运行时自身的诊断输出不受影响.
+	pub console_quiet: bool,
 
 	/// 扩展模块虚拟地址空间内下一个空闲 VA, 即下一个模块映像的加载地址。
 	///
@@ -91,7 +108,6 @@ pub struct EnclaveContext {
 }
 
 //  OnceCell —— 单次写入，多次读取
-
 struct OnceCell<T> {
 	value: UnsafeCell<MaybeUninit<T>>,
 	ready: UnsafeCell<bool>,
@@ -150,14 +166,20 @@ impl<T> OnceCell<T> {
 
 static CTX: OnceCell<EnclaveContext> = OnceCell::new();
 
-//  Public API
-
 /// 初始化 CTX — 逐字段写入, 不依赖任何 memcpy.
 /// CTX 位于 BSS 段, 启动时已全零, 故仅需设置非零字段.
 /// PAGE_TABLE_ROOT 独立于 CTX 以 `#[repr(align(4096))]` 强制对齐.
-pub fn init_context(man_pa_start: u64, enclave_module_load_va: u64) {
+pub fn init_context(
+	code_pa: u64,
+	boot_pa: u64,
+	granted_end_pa: u64,
+	enclave_module_load_va: u64,
+) {
 	CTX.init_direct(|ptr| unsafe {
-		(*ptr).manager_pa_start = man_pa_start;
+		(*ptr).code_pa = code_pa;
+		(*ptr).boot_pa = boot_pa;
+		(*ptr).data_pa = boot_pa + CHUNK_2M_SIZE;
+		(*ptr).granted_end_pa = granted_end_pa;
 		(*ptr).enclave_module_load_va = enclave_module_load_va;
 		(*ptr).time_quota = crate::constants::TIME_QUOTA;
 		// 其余字段 = 0 (umode_heap_top, smode_pool, ticks_consumed, shared_buffer, ...)
@@ -168,6 +190,28 @@ pub fn init_context(man_pa_start: u64, enclave_module_load_va: u64) {
 #[inline]
 pub fn ctx() -> &'static EnclaveContext {
 	CTX.get()
+}
+
+/// 设置是否屏蔽载荷的控制台输出. 须在 init_context 之后调用.
+#[inline]
+pub fn set_console_quiet(is_quiet: bool) {
+	ctx_mut().console_quiet = is_quiet;
+}
+
+impl EnclaveContext {
+	/// 共享代码段物理地址到管理程序虚拟地址的偏移.
+	#[inline]
+	pub fn code_va_offset(&self) -> u64 {
+		ENCLAVE_MAN_VA_START.wrapping_sub(self.code_pa)
+	}
+
+	/// 数据分区物理地址到管理程序数据段虚拟地址的偏移.
+	///
+	/// 数据段的虚拟基址固定为代码段虚拟基址加一个 2 MiB 分区.
+	#[inline]
+	pub fn data_va_offset(&self) -> u64 {
+		(ENCLAVE_MAN_VA_START + CHUNK_2M_SIZE).wrapping_sub(self.data_pa)
+	}
 }
 
 /// 返回页表根的当前映射地址 (始终 4 KiB 对齐).

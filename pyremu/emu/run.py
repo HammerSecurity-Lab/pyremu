@@ -12,11 +12,9 @@ from enum import IntEnum
 import random
 import time
 
+from pyremu.basic_types.exceptions import MemoryAccessError, TimeoutError
 from pyremu.configs_aux import cfg_int
 from pyremu.configs_gen import CPU_FREQ_HZ
-from pyremu.core.mem_check_aux import (
-    MemoryAccessError,
-)
 from pyremu.core.trap_def import TrapType
 from pyremu.peripheral.power_ctrl import PowerRequest
 from pyremu.platform.devices import stop_request
@@ -28,7 +26,7 @@ CYCLES_PER_INSTR = cfg_int("NS_PER_INSTR") * CPU_FREQ_HZ // 1_000_000_000
 
 class RunStopReason(IntEnum):
     """run() 的停止原因, 由边界检查或引擎退出映射写入
-    ``Emulator._run_stop_reason``.
+    ``ExecutionState.stop_reason``.
 
     设备暂停事件由外部置位 stop_flag 表示, 不属于本枚举列出的停止: 该标志保留给
     调用方消费, 此时的停止原因为 NONE. 关机与复位请求同样置位该标志, 停止原因
@@ -43,24 +41,6 @@ class RunStopReason(IntEnum):
     REBOOT = 5  # 受调试程序请求复位
 
 
-class TimeoutError(RuntimeError):
-    """执行超时, 可能是死循环."""
-
-    def __init__(
-        self,
-        timeout_sec: float,
-        cycles: int,
-        pc: int | None = None,
-    ) -> None:
-        self.timeout_sec = timeout_sec
-        self.cycles = cycles
-        self.pc = pc
-        msg = f"模拟器超时 ({timeout_sec:g}s), 已执行 {cycles} 周期"
-        if pc is not None:
-            msg += f", 最后 PC={pc:#018x}"
-        super().__init__(msg)
-
-
 class RunOps:
     """执行循环、时钟推进与停止原因."""
 
@@ -71,9 +51,9 @@ class RunOps:
         该值不写入 mcycle: mcycle 由各 hart 的指令数折算, 见 ``sync_counters``.
         """
         now = time.monotonic()
-        elapsed = now - self._last_clock_sync
-        self._last_clock_sync = now
-        self._cycle += int(elapsed * CPU_FREQ_HZ)
+        elapsed = now - self._exec.last_clock_sync
+        self._exec.last_clock_sync = now
+        self._exec.cycles += int(elapsed * CPU_FREQ_HZ)
 
     def _advance_mtime_instr(self, instr_delta: int) -> None:
         """按指令条数推进 mtime, 每条指令计 NS_PER_INSTR=20ns.
@@ -90,16 +70,16 @@ class RunOps:
         if self.clint is None or instr_delta <= 0:
             return
         total = instr_delta * self._cfg.timebase_freq * cfg_int("NS_PER_INSTR")
-        total += self._mtime_instr_frac
-        ticks, self._mtime_instr_frac = divmod(total, 1_000_000_000)
+        total += self._exec.mtime_instr_frac
+        ticks, self._exec.mtime_instr_frac = divmod(total, 1_000_000_000)
         if ticks:
             self.clint.tick(ticks)
 
     def _watchdog_timeout_ns(self) -> int:
         """剩余时钟源超时时间 (纳秒), 注入 FfiWatchdogCtx; 取 0 表示禁用."""
-        if self._timeout_deadline <= 0.0:
+        if self._exec.timeout_deadline <= 0.0:
             return 0
-        remaining = self._timeout_deadline - time.monotonic()
+        remaining = self._exec.timeout_deadline - time.monotonic()
         if remaining <= 0.0:
             return 0
         return int(remaining * 1_000_000_000)
@@ -116,7 +96,7 @@ class RunOps:
                 全局 ``_total_instrs``; 各 hart 的 ``_total_instrs`` 由执行路径
                 自行递增.
         """
-        self._total_instrs += instr_delta
+        self._exec.total_instrs += instr_delta
         time_val = mask64(self.clint.get_mtime())
         for h in self.harts:
             # 各 hart 的 mcycle 只由该 hart 的指令数给出, 不受其它 hart 与
@@ -288,23 +268,23 @@ class RunOps:
             yield_interval: 每次让出时等待的秒数, 默认 0.001.
 
         Returns:
-            实际流逝的时钟周期数, 即 self._cycle, 按真实流逝时间记录; 各 hart 的
-            mcycle 另由该 hart 的指令数折算, 见 sync_counters.
+            实际流逝的时钟周期数, 即 self._exec.cycles, 按真实流逝时间记录;
+            各 hart 的 mcycle 另由该 hart 的指令数折算, 见 sync_counters.
 
         Raises:
             TimeoutError: 当 *timeout* 秒数被超过.
         """
         # 清除上次未处理的设备暂停标志; 执行期间新置位的标志留给调用方.
-        self._native_stop_flag.value = 0
-        self._run_stop_reason = RunStopReason.NONE
+        self._exec.stop_flag.value = 0
+        self._exec.stop_reason = RunStopReason.NONE
 
         # 超时直接依据时钟源 time.monotonic() 判定, 不依赖 mtime 的推进速率.
         if timeout > 0:
-            self._timeout_deadline = time.monotonic() + timeout
+            self._exec.timeout_deadline = time.monotonic() + timeout
         else:
-            self._timeout_deadline = 0.0
+            self._exec.timeout_deadline = 0.0
         do_yield = yield_every > 0
-        instr_start = self._total_instrs
+        instr_start = self._exec.total_instrs
         last_yield = instr_start
 
         while True:
@@ -319,17 +299,17 @@ class RunOps:
                 self._stdin_forward_callback()
             if self._run_one_round(active, timeout, instr_start):
                 break
-            if do_yield and self._total_instrs - last_yield >= yield_every:
+            if do_yield and self._exec.total_instrs - last_yield >= yield_every:
                 yield_cpu(yield_interval)
-                last_yield = self._total_instrs
+                last_yield = self._exec.total_instrs
 
         stop_reason = self._power_stop_reason()
         if stop_reason is not None:
-            self._run_stop_reason = stop_reason
+            self._exec.stop_reason = stop_reason
         self._native_flush_uart()
         if self.uart is not None:
             self.uart.flush_tx_pending()
-        return self._cycle
+        return self._exec.cycles
 
     def _check_run_timeout(self, timeout: float, instr_start: int) -> None:
         """达到时钟源超时则置停止原因并抛出 TimeoutError.
@@ -337,40 +317,40 @@ class RunOps:
         截止时刻取 0 表示禁用超时, 此时不检查.
         """
         if (
-            abs(self._timeout_deadline) <= 1e-9
-            or time.monotonic() < self._timeout_deadline
+            abs(self._exec.timeout_deadline) <= 1e-9
+            or time.monotonic() < self._exec.timeout_deadline
         ):
             return
-        self._run_stop_reason = RunStopReason.TIMEOUT
+        self._exec.stop_reason = RunStopReason.TIMEOUT
         raise TimeoutError(
             timeout,
-            self._total_instrs - instr_start,
+            self._exec.total_instrs - instr_start,
             self.harts[0].pc if self.harts else None,
         )
 
     def _run_one_round(self, active, timeout: float, instr_start: int) -> bool:
         """执行一轮; 返回 True 表示应结束连续执行."""
-        if self._speedup_hart_states is not None:
+        if self._native.hart_states is not None:
             self._speedup_for_cmd_step(active)
-            if self._run_stop_reason == RunStopReason.TIMEOUT:
+            if self._exec.stop_reason == RunStopReason.TIMEOUT:
                 raise TimeoutError(
                     timeout,
-                    self._total_instrs - instr_start,
+                    self._exec.total_instrs - instr_start,
                     self.harts[0].pc if self.harts else None,
                 )
             # 设备暂停事件的标志保留给调用方消费; 断点命中与固件停机若不在
             # 此返回, 重入单轮加速执行会立即再次命中.
-            has_stop_flag = self._native_stop_flag.value != 0
-            return has_stop_flag or self._run_stop_reason in (
+            has_stop_flag = self._exec.stop_flag.value != 0
+            return has_stop_flag or self._exec.stop_reason in (
                 RunStopReason.BREAKPOINT,
                 RunStopReason.EBREAK,
             )
         if self._check_breakpoint_hit():
-            self._run_stop_reason = RunStopReason.BREAKPOINT
+            self._exec.stop_reason = RunStopReason.BREAKPOINT
             return True
         self.step()
         if self._consume_semihosting_exit():
-            self._run_stop_reason = RunStopReason.EBREAK
+            self._exec.stop_reason = RunStopReason.EBREAK
             return True
         live = [h for h in active if not h._halted]
         if live and all(h._waiting for h in live):

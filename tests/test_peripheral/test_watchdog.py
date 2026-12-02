@@ -20,7 +20,8 @@ import pytest
 from pyremu import configs_gen
 from pyremu.configs_gen import TIMER_FREQ
 from pyremu.emulator import Emulator
-from pyremu.peripheral.watchdog import HartWatchdog, WATCHDOG_IRQ
+from pyremu.peripheral.consts import WATCHDOG_IRQ
+from pyremu.peripheral.watchdog import HartWatchdog
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from tests.conftest import make_test_config
 

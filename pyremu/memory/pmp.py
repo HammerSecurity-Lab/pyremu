@@ -23,21 +23,19 @@ from typing import Any
 
 from pyremu import nexus
 from pyremu.configs_gen import PMP_ENTRIES
+from pyremu.memory.consts import (
+    PMP_A_MASK,
+    PMP_A_NA4,
+    PMP_A_NAPOT,
+    PMP_A_OFF,
+    PMP_A_TOR,
+    PMP_L,
+    PMP_MODE_M,
+    PMP_R,
+    PMP_W,
+    PMP_X,
+)
 from pyremu.utils.mask import mask64
-
-# PMP 配置位 (每 8-bit 条目中的位偏移)
-PMP_R = 0b0000_0001
-PMP_W = 0b0000_0010
-PMP_X = 0b0000_0100
-PMP_A_MASK = 0b0001_1000  # A[1:0]
-PMP_A_OFF = 0b0000_0000  # 禁用
-PMP_A_TOR = 0b0000_1000  # Top of Range
-PMP_A_NA4 = 0b0001_0000  # Naturally Aligned 4-byte
-PMP_A_NAPOT = 0b0001_1000  # Naturally Aligned Power-of-Two
-PMP_L = 0b1000_0000  # 锁定位
-
-# RiscvMode 的 M 模式取值: 有效特权级为 M 时只有锁定条目参与检查
-_MODE_M = 3
 
 
 def _decode_pmpcfg(cfg_val: int, entry_idx: int) -> int:
@@ -290,7 +288,7 @@ class Pmp:
         # MPRV 不作用于取指; M 模式的数据访问在 MPRV=1 且 MPP 不为 M 时
         # 按 MPP 检查
         eff_mode = mode_val
-        if mode_val == _MODE_M and not is_execute:
+        if mode_val == PMP_MODE_M and not is_execute:
             mprv = (mstatus_val >> 17) & 1
             if mprv:
                 mpp = (mstatus_val >> 11) & 3
@@ -298,7 +296,7 @@ class Pmp:
                 eff_mode = mpp_map.get(mpp, 3)
 
         # 有效特权级为 M 时只有锁定条目参与检查, 未命中条目时放行
-        is_mmode = eff_mode == _MODE_M
+        is_mmode = eff_mode == PMP_MODE_M
         if self._num_entries == 0:
             return is_mmode
 

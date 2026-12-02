@@ -368,17 +368,16 @@ mod tests {
 
 	/// 构造只登记 UART 的设备表, 供 ecall 快速路径的用例使用.
 	fn test_bus<'a>(uart: *const FfiUartCtx, irq: &'a IrqCtx) -> BusCtx<'a> {
+		let entries = [crate::ffi::FfiDeviceEntry {
+			ctx: uart as *mut core::ffi::c_void,
+			base: 0,
+			kind: crate::ffi::FFI_DEV_KIND_UART,
+		}];
 		let dev = SharedDevCtx {
-			virtio_base: 0,
-			virtio_raw: std::ptr::null_mut(),
-			plic: std::ptr::null_mut(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
+			devices: entries.as_ptr(),
+			dev_num: 1,
 			addrs: std::ptr::null(),
-			num: 0,
-			uart,
-			clint: irq as *const IrqCtx,
+			addrs_num: 0,
 		};
 		BusCtx::new(
 			DevCtx {
@@ -405,7 +404,7 @@ mod tests {
 		mtimecmp: &AtomicU64,
 		msip: &AtomicU8,
 	) -> IrqCtx {
-IrqCtx {
+		IrqCtx {
 			timer: crate::shared::TimerCtx {
 				base: 0x2000000,
 				mtime: mtime as *const AtomicU64,

@@ -24,12 +24,10 @@ use std::sync::{
 use pool::{Batch, Pool};
 
 use crate::ffi::{
-	FfiBpCtx, FfiClintCtx, FfiDevicesCtx, FfiHartCtx, FfiInterruptCtx,
-	FfiMemCtx, FfiPlicCtx, FfiTlbCtx, FfiVirtIoCtx, InstrToBeExec,
+	FfiBpCtx, FfiClintCtx, FfiDevicesCtx, FfiHartCtx, FfiInterruptCtx, FfiMemCtx,
+	FfiTlbCtx, FfiWatchdogCtx, InstrToBeExec, FFI_DEV_KIND_WATCHDOG,
 };
-use crate::shared::{
-	IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx,
-};
+use crate::shared::{IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx};
 use crate::state::{exit_reason, HartState};
 
 //  FFI 入口辅助函数
@@ -83,7 +81,10 @@ unsafe fn run_harts(batch: Batch) {
 	let pool = pool.get_or_insert_with(|| Pool::new(harts_num));
 	pool.ensure_capacity(harts_num);
 	// 安全前提: 批次内的 CLINT 上下文在本轮存续期间有效.
-	unsafe { &*batch.clint }.harts.hart_threads.set(pool.hart_threads.as_ptr());
+	unsafe { &*batch.clint }
+		.harts
+		.hart_threads
+		.set(pool.hart_threads.as_ptr());
 	pool.run(batch);
 }
 
@@ -138,6 +139,23 @@ unsafe fn writeback_tlb_flush_cnt(
 #[inline]
 unsafe fn writeback_mtime(clint_raw: &FfiClintCtx, cc_clint: &IrqCtx) {
 	*clint_raw.mtime = (*cc_clint.timer.mtime).load(Ordering::SeqCst);
+}
+
+/// 本轮加速执行的宿主侧超时时间; 未登记看门狗设备时返回 0.
+///
+/// 看门狗不占用 MMIO, 只携带超时时间, 故按登记表中的类别取它的上下文.
+unsafe fn device_timeout_ns(dev_ctx: &FfiDevicesCtx) -> u64 {
+	if dev_ctx.devices.is_null() {
+		return 0;
+	}
+	for i in 0..dev_ctx.num as usize {
+		let entry = unsafe { &*dev_ctx.devices.add(i) };
+		if entry.kind == FFI_DEV_KIND_WATCHDOG && !entry.ctx.is_null() {
+			let watchdog = entry.ctx as *const FfiWatchdogCtx;
+			return unsafe { (*watchdog).timeout_ns };
+		}
+	}
+	0
 }
 
 #[no_mangle]
@@ -214,20 +232,14 @@ pub unsafe extern "C" fn run_parallel(
 		unsafe { *clint_raw.mtime },
 		instr_ref_num,
 	));
-	cc_clint.harts.msip_pending.set(module.msip_pending.as_ptr());
+	cc_clint
+		.harts
+		.msip_pending
+		.set(module.msip_pending.as_ptr());
 
-	let timeout_ns = if dev_ctx.watchdog.is_null() {
-		0
-	} else {
-		unsafe { (*dev_ctx.watchdog).timeout_ns }
-	};
+	let timeout_ns = unsafe { device_timeout_ns(dev_ctx) };
 
 	// 4. 构造共享上下文
-	let virtio_raw: *mut FfiVirtIoCtx = if dev_ctx.virtio.is_null() {
-		std::ptr::null_mut()
-	} else {
-		dev_ctx.virtio as *mut FfiVirtIoCtx
-	};
 	let shared_mem = SharedMemCtx {
 		ram: mem.ram,
 		ram_size: mem.ram_size,
@@ -241,26 +253,11 @@ pub unsafe extern "C" fn run_parallel(
 		addr: pmp_raw.addr,
 		num: pmp_raw.num,
 	};
-	let plic_raw: *mut FfiPlicCtx = if intr_ctx.plic.is_null() {
-		std::ptr::null_mut()
-	} else {
-		intr_ctx.plic as *mut FfiPlicCtx
-	};
 	let shared_dev = SharedDevCtx {
-		virtio_base: if virtio_raw.is_null() {
-			0
-		} else {
-			unsafe { (*virtio_raw).base }
-		},
-		virtio_raw,
-		plic: plic_raw,
-		aplic_base: dev_ctx.aplic_base,
-		aplic_eoi: dev_ctx.aplic_eoi,
-		aplic_num: dev_ctx.aplic_num,
+		devices: dev_ctx.devices,
+		dev_num: dev_ctx.num,
 		addrs: dev_raw.addrs,
-		num: dev_raw.num,
-		uart: dev_ctx.uart,
-		clint: &cc_clint as *const IrqCtx,
+		addrs_num: dev_raw.num,
 	};
 
 	unsafe {

@@ -112,29 +112,31 @@ int main(
 		return 1;
 	}
 
-	uint64_t enclave_id = 0;
-	if (loader_ioctl(fd, TEE_IOC_CREATE, &enclave_id) < 0) {
+	/* 载荷在创建时交给 M 模式, 进入只带编号与令牌. */
+	struct tee_create_args create_args = {
+		.token		  = 0,
+		.payload_ptr  = (uint64_t)(uintptr_t)payload,
+		.payload_size = payload_size,
+	};
+	if (loader_ioctl(fd, TEE_IOC_CREATE, &create_args) < 0) {
 		fprintf(stderr, "CREATE failed (errno=%d)\n", errno);
 		free(payload);
 		close(fd);
 		return 1;
 	}
+	uint64_t enclave_id = create_args.enclave_id;
 	printf("[app-loader] enclave=%llu\n", (unsigned long long)enclave_id);
 
 	/*
-        CREATE 登记的管理令牌恒为 0,
-        故后续 RESUME 与模块应答均以令牌 0 调用.
-        TODO: 生产环境须由 CREATE_EX 登记不可猜测的令牌, 且令牌的持有以装载器
-        自身的完整性为前提; 纯 CREATE 路径登记的令牌为 0, 任何进程持有飞地编号
-        即可 RESUME.
+        CREATE 登记的令牌为 0, 故后续进入、恢复与模块应答均以令牌 0 调用.
+        TODO: 生产环境须由 attest 服务给出不可猜测的令牌, 本次创建与后续调用
+        使用同一值; 令牌的持有以装载器自身的完整性为前提.
     */
-	struct tee_enclave_args args;
-	memset(&args, 0, sizeof(args));
-	args.enclave_id			= enclave_id;
-	args.enter.payload_ptr	= (uint64_t)payload;
-	args.enter.payload_size = payload_size;
-	args.enter.argc			= 0;
-	args.enter.argv_ptr		= 0;
+	struct tee_enclave_run_args args = {
+		.enclave_id	 = enclave_id,
+		.token		 = 0,
+		.max_seconds = 0,
+	};
 
 	long rc		 = loader_ioctl(fd, TEE_IOC_ENTER, &args);
 	int serviced = 0;
@@ -143,9 +145,10 @@ int main(
 		if (served > 0) {
 			serviced++;
 		}
-		struct tee_enclave_token_args resume_args = {
-			.enclave_id = enclave_id,
-			.token		= 0,
+		struct tee_enclave_run_args resume_args = {
+			.enclave_id	 = enclave_id,
+			.token		 = 0,
+			.max_seconds = 0,
 		};
 		rc = loader_ioctl(fd, TEE_IOC_RESUME, &resume_args);
 	}

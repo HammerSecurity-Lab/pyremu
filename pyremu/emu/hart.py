@@ -8,9 +8,8 @@ exec_instr 解码字段并按 opcode 查表分发到各处理器. 压缩指令�
 ``pyremu.nexus``, 由它在动态链接库与纯 Python 实现之间选择.
 """
 
+from pyremu.basic_types.exceptions import CsrAccessError, MemoryAccessError
 from pyremu.core.hart import HartWithRegs
-from pyremu.core.mem_check_aux import MemoryAccessError
-from pyremu.core.registers import CsrAccessError
 from pyremu.core.trap_def import TrapType
 from pyremu.decoder.mem_instr import (
     amo_result,

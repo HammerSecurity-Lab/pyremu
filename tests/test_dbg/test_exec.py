@@ -376,10 +376,10 @@ class TestCmdRestart:
         h = emu.harts[0]
         assert len(h.pmp.flat_cfg) == entries
         assert ctypes.addressof(h.pmp.flat_cfg) == ctypes.addressof(
-            emu._pmp_cfg_buf
+            emu._native.pmp_cfg_buf
         )
         assert ctypes.addressof(h.pmp.flat_addr) == ctypes.addressof(
-            emu._pmp_addr_buf
+            emu._native.pmp_addr_buf
         )
 
     def test_restart_restores_uart_write_wrapper(self):

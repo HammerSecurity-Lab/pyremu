@@ -34,7 +34,6 @@
 static char g_paths[MAX_PAYLOADS][PATH_MAX_LEN];
 static int g_count = 0;
 
-
 /* 扫描目录, 收集普通文件作为候选载荷 */
 static int scan_payloads(const char *dir) {
 	DIR *d = opendir(dir);
@@ -76,18 +75,23 @@ static uint64_t run_enclave(
 		return 0;
 	}
 
-	uint64_t enclave_id = 0;
-	if (ioctl(fd, TEE_IOC_CREATE, &enclave_id) < 0) {
+	struct tee_create_args create_args = {
+		.token		  = 0,
+		.payload_ptr  = (uint64_t)(uintptr_t)payload,
+		.payload_size = size,
+	};
+	if (ioctl(fd, TEE_IOC_CREATE, &create_args) < 0) {
 		fprintf(stderr, "CREATE failed: %s (errno=%d)\n", strerror(errno), errno);
 		close(fd);
 		free(payload);
 		return 0;
 	}
+	uint64_t enclave_id = create_args.enclave_id;
 
-	struct tee_enclave_args args = {
-		.enclave_id			= enclave_id,
-		.enter.payload_ptr	= (uint64_t)payload,
-		.enter.payload_size = size,
+	struct tee_enclave_run_args args = {
+		.enclave_id	 = enclave_id,
+		.token		 = 0,
+		.max_seconds = 0,
 	};
 	int rc = ioctl(fd, TEE_IOC_ENTER, &args);
 

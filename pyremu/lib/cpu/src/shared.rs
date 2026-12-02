@@ -4,12 +4,12 @@
 
 use std::cell::Cell;
 use std::sync::{
-	atomic::{ AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering },
+	atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
 	Mutex,
 };
 
-use crate::ffi::{DevAddrInfo, FfiClintCtx, FfiPlicCtx, FfiUartCtx, FfiVirtIoCtx};
-use crate::state::{ exit_reason, HartState };
+use crate::ffi::{DevAddrInfo, FfiClintCtx, FfiDeviceEntry};
+use crate::state::{exit_reason, HartState};
 use std::sync::atomic::AtomicPtr;
 use std::sync::LazyLock;
 use std::thread::Thread;
@@ -49,13 +49,11 @@ static KICK_CLOCK: Mutex<Option<Thread>> = Mutex::new(None);
 /// 登记本轮的 WFI eventfd 表, 返回须在 join 之后交给
 /// ``unpublish_wake_table`` 的表指针.
 pub(crate) fn publish_wake_table(fds: *const i32, num: u32) -> *mut WakeTable {
-	let table = Box::into_raw(
-		Box::new(WakeTable {
-			threads: AtomicPtr::new(std::ptr::null_mut()),
-			fds,
-			num: AtomicU32::new(num),
-		})
-	);
+	let table = Box::into_raw(Box::new(WakeTable {
+		threads: AtomicPtr::new(std::ptr::null_mut()),
+		fds,
+		num: AtomicU32::new(num),
+	}));
 	WAKE_TABLE.store(table, Ordering::Release);
 	table
 }
@@ -73,7 +71,11 @@ pub(crate) fn set_wake_threads(table: *mut WakeTable, ptr: *const Thread) {
 	if table.is_null() {
 		return;
 	}
-	unsafe { (*table).threads.store(ptr as *mut Thread, Ordering::Release) }
+	unsafe {
+		(*table)
+			.threads
+			.store(ptr as *mut Thread, Ordering::Release)
+	}
 }
 
 /// 清除本轮登记并释放表; 须在 join 之后调用.
@@ -85,14 +87,12 @@ pub(crate) fn unpublish_wake_table(table: *mut WakeTable) {
 		table,
 		std::ptr::null_mut(),
 		Ordering::AcqRel,
-		Ordering::Acquire
+		Ordering::Acquire,
 	);
 	*KICK_WATCHDOG.lock().unwrap() = None;
 	*KICK_CLOCK.lock().unwrap() = None;
 	// 本轮全部线程已结束, 不再有读者.
-	unsafe {
-		drop(Box::from_raw(table))
-	}
+	unsafe { drop(Box::from_raw(table)) }
 }
 
 /// 返回当前登记的唤醒目标表.
@@ -248,21 +248,17 @@ pub(crate) struct SharedPmpCtx {
 unsafe impl Send for SharedPmpCtx {}
 unsafe impl Sync for SharedPmpCtx {}
 
-/// 包装设备 MMIO 指针的 Send 与 Sync 类型.
+/// 包装设备登记表与 MMIO 地址表指针的 Send 与 Sync 类型.
+///
+/// 设备之间只以 `kind` 与上下文指针区分, 本结构不随设备数量或种类改变.
 #[derive(Clone, Copy)]
 pub(crate) struct SharedDevCtx {
-	pub virtio_base: u64,
-	pub virtio_raw: *mut FfiVirtIoCtx,
-	pub plic: *mut FfiPlicCtx,
-	pub aplic_base: u64,
-	pub aplic_eoi: *const u64,
-	pub aplic_num: u32,
+	/// 设备登记表; `dev_num` 为其中的条目数.
+	pub devices: *const FfiDeviceEntry,
+	pub dev_num: u64,
+	/// MMIO 地址范围表; `addrs_num` 为其中的条目数.
 	pub addrs: *const DevAddrInfo,
-	pub num: u64,
-	/// UART 上下文; 空指针表示未注册 UART.
-	pub uart: *const FfiUartCtx,
-	/// 时间源与定时器比较状态; 空指针表示未注册 CLINT.
-	pub clint: *const IrqCtx,
+	pub addrs_num: u64,
 }
 unsafe impl Send for SharedDevCtx {}
 unsafe impl Sync for SharedDevCtx {}
@@ -475,7 +471,7 @@ impl ModuleState {
 		init_flush_cnt_per_hart: Box<[u64]>,
 		is_flush_cnt_persistent: bool,
 		time_base_val: u64,
-		instr_ref_num: Box<[u64]>
+		instr_ref_num: Box<[u64]>,
 	) -> Self {
 		let mut v = Vec::with_capacity(harts_num as usize);
 		let mut gv = Vec::with_capacity(harts_num as usize);

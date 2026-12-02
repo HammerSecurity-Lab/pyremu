@@ -12,10 +12,8 @@ from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.interrupt.clint import CLINT
 from pyremu.memory.bus import Bus
-from pyremu.memory.mmu import (
-    MemAccessMode,
+from pyremu.memory.consts import (
     PAGE_SHIFT,
-    PTE,
     PTE_A,
     PTE_D,
     PTE_R,
@@ -24,6 +22,10 @@ from pyremu.memory.mmu import (
     PTE_X,
     SATP_MODE_BARE,
     SATP_MODE_SV39,
+)
+from pyremu.memory.mmu import (
+    MemAccessMode,
+    PTE,
     sv39_decompose_va,
     sv39_vpn,
     sv39_walk,

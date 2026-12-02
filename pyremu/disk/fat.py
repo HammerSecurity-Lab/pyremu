@@ -16,7 +16,8 @@ from pathlib import Path
 import struct
 from typing import BinaryIO
 
-from pyremu.disk.base import DiskFormatError, DiskRegion, DiskSummary
+from pyremu.basic_types.exceptions import DiskFormatError
+from pyremu.disk.base import DiskRegion, DiskSummary
 
 FORMAT_NAME = "fat"
 

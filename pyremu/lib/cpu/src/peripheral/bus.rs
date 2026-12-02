@@ -4,8 +4,10 @@
 //! 实现该 trait 并在构造处登记, 不必在上下文结构中增加字段, 也不必修改指令
 //! 处理函数.
 
-use crate::ffi::{FfiPlicCtx, FfiUartCtx, FfiVirtIoCtx};
-use crate::interrupt::aplic::try_handle_aplic_concurrent;
+use crate::ffi::{
+	FfiPlicCtx, FfiUartCtx, FfiVirtIoCtx, FFI_DEV_KIND_PLIC, FFI_DEV_KIND_UART,
+	FFI_DEV_KIND_VIRTIO,
+};
 use crate::interrupt::clint::try_handle_clint_concurrent;
 use crate::interrupt::imsic::{
 	try_handle_imsic_concurrent, try_handle_imsic_read_concurrent,
@@ -192,32 +194,6 @@ impl MmioDevice for VirtioDevice {
 	}
 }
 
-/// APLIC 设备: 只处理 EOI 重投的写入.
-struct AplicDevice<'a> {
-	aplic_base: u64,
-	aplic_eoi: *const u64,
-	aplic_num: u32,
-	irq: &'a IrqCtx,
-}
-
-impl MmioDevice for AplicDevice<'_> {
-	fn read(&self, _state: &mut HartState, _pa: u64, _size: u8) -> Option<u64> {
-		None
-	}
-
-	fn write(&self, _state: &mut HartState, pa: u64, val: u64, size: u8) -> bool {
-		try_handle_aplic_concurrent(
-			pa,
-			val,
-			size,
-			self.aplic_base,
-			self.aplic_eoi,
-			self.aplic_num,
-			self.irq.harts.hart_states.get(),
-		)
-	}
-}
-
 /// 设备地址区间与设备表.
 ///
 /// ``range`` 记录设备的物理地址区间与后备字节; ``devices`` 按登记顺序给出
@@ -229,30 +205,37 @@ pub(crate) struct BusCtx<'a> {
 }
 
 impl<'a> BusCtx<'a> {
-	/// 按装配阶段给出的设备来源构造设备表.
+	/// 按装配阶段给出的设备登记表构造设备表.
+	///
+	/// CLINT 与 IMSIC 由中断上下文直接构造; 其余设备按登记项的类别与上下文
+	/// 构造, 未识别的类别不登记, 其 MMIO 访问交回 Python 处理.
 	pub(crate) fn new(range: DevCtx, irq: &'a IrqCtx, dev: &SharedDevCtx) -> Self {
-		let mut devices: Vec<Box<dyn MmioDevice + 'a>> = Vec::with_capacity(6);
+		let mut devices: Vec<Box<dyn MmioDevice + 'a>> =
+			Vec::with_capacity(4 + dev.dev_num as usize);
 		devices.push(Box::new(ClintDevice(irq)));
-		if !dev.uart.is_null() {
-			devices.push(Box::new(UartDevice(unsafe { &*dev.uart })));
-		}
-		if !dev.virtio_raw.is_null() {
-			devices.push(Box::new(VirtioDevice {
-				raw: dev.virtio_raw,
-			}));
+		let entries = if dev.devices.is_null() {
+			&[][..]
+		} else {
+			unsafe { std::slice::from_raw_parts(dev.devices, dev.dev_num as usize) }
+		};
+		for entry in entries {
+			if entry.ctx.is_null() {
+				continue;
+			}
+			match entry.kind {
+				FFI_DEV_KIND_UART => devices.push(Box::new(UartDevice(unsafe {
+					&*(entry.ctx as *const FfiUartCtx)
+				}))),
+				FFI_DEV_KIND_VIRTIO => devices.push(Box::new(VirtioDevice {
+					raw: entry.ctx as *mut FfiVirtIoCtx,
+				})),
+				FFI_DEV_KIND_PLIC => devices.push(Box::new(PlicDevice {
+					raw: entry.ctx as *mut FfiPlicCtx,
+				})),
+				_ => {}
+			}
 		}
 		devices.push(Box::new(ImsicDevice(irq)));
-		if !dev.plic.is_null() {
-			devices.push(Box::new(PlicDevice { raw: dev.plic }));
-		}
-		if dev.aplic_base != 0 {
-			devices.push(Box::new(AplicDevice {
-				aplic_base: dev.aplic_base,
-				aplic_eoi: dev.aplic_eoi,
-				aplic_num: dev.aplic_num,
-				irq,
-			}));
-		}
 		BusCtx {
 			range,
 			devices,
@@ -383,20 +366,14 @@ mod tests {
 	fn shared_dev(
 		addrs: *const DevAddrInfo,
 		num: u64,
-		uart: *const FfiUartCtx,
-		irq: &IrqCtx,
+		devices: *const crate::ffi::FfiDeviceEntry,
+		dev_num: u64,
 	) -> SharedDevCtx {
 		SharedDevCtx {
-			virtio_base: 0,
-			virtio_raw: std::ptr::null_mut(),
-			plic: std::ptr::null_mut(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
+			devices,
+			dev_num,
 			addrs,
-			num,
-			uart,
-			clint: irq as *const IrqCtx,
+			addrs_num: num,
 		}
 	}
 
@@ -421,7 +398,12 @@ mod tests {
 		let mut uart: FfiUartCtx = unsafe { std::mem::zeroed() };
 		uart.base = 0x1000_0000;
 		uart.txctrl = 1;
-		let dev = shared_dev(addrs.as_ptr(), 1, &uart, &irq);
+		let entries = [crate::ffi::FfiDeviceEntry {
+			ctx: &mut uart as *mut FfiUartCtx as *mut core::ffi::c_void,
+			base: uart.base,
+			kind: crate::ffi::FFI_DEV_KIND_UART,
+		}];
+		let dev = shared_dev(addrs.as_ptr(), 1, entries.as_ptr(), 1);
 		let bus = BusCtx::new(
 			DevCtx {
 				addrs: addrs.as_ptr(),
@@ -464,7 +446,7 @@ mod tests {
 			.into_boxed_slice(),
 		);
 		let irq = empty_irq();
-		let dev = shared_dev(addrs.as_ptr(), 1, std::ptr::null(), &irq);
+		let dev = shared_dev(addrs.as_ptr(), 1, std::ptr::null(), 0);
 		let bus = BusCtx::new(
 			DevCtx {
 				addrs: addrs.as_ptr(),

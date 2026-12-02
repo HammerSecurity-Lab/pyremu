@@ -22,7 +22,8 @@ import libfdt
 from pyremu.basic_types import Counter
 from pyremu.check_configs import check_reserved_ranges
 from pyremu.configs_gen import PYREMU_AIA, TIMER_FREQ
-from pyremu.peripheral.power_ctrl import PowerCtrl, PowerRequest, REG_CTRL
+from pyremu.peripheral.consts import POWER_REG_CTRL
+from pyremu.peripheral.power_ctrl import PowerCtrl, PowerRequest
 from pyremu.platform import InterruptMode, PlatformConfig
 from pyremu.utils.isa import isa_ext_list
 from pyremu.utils.mask import mask32
@@ -594,14 +595,14 @@ def _dtb_power_ctrl(
     sw.begin_node("poweroff")
     sw.property_string("compatible", "syscon-poweroff")
     sw.property_u32("regmap", phandle)
-    sw.property_u32("offset", REG_CTRL)
+    sw.property_u32("offset", POWER_REG_CTRL)
     sw.property_u32("value", PowerRequest.SHUTDOWN)
     sw.end_node()  # poweroff
 
     sw.begin_node("reboot")
     sw.property_string("compatible", "syscon-reboot")
     sw.property_u32("regmap", phandle)
-    sw.property_u32("offset", REG_CTRL)
+    sw.property_u32("offset", POWER_REG_CTRL)
     sw.property_u32("value", PowerRequest.REBOOT)
     sw.end_node()  # reboot
 

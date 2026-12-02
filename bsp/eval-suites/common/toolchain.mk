@@ -5,13 +5,9 @@
 EVAL_ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 EVAL_INCLUDE   := $(EVAL_ROOT)/common
 
-# ---- 宿主程序: Linux glibc ----
 CROSS_CC ?= $(shell command -v riscv64-linux-gnu-gcc 2>/dev/null || echo riscv64-unknown-linux-gnu-gcc)
 HOST_CFLAGS = -static -O2 -Wall
 
-# ---- 飞地载荷: musl 静态链接 ----
-# musl 源码树由 vendor/musl 子模块提供 (release 1.2.6, 以 rv64gc/lp64d 构建).
-# 必须硬浮点 lp64d: 软浮点 lp64 会与 crt1.o 的硬浮点 ABI 冲突.
 MUSL_DIR    = $(abspath $(EVAL_ROOT)/../../vendor/musl)
 MUSL_CC     = clang
 MUSL_TARGET = riscv64-linux-musl

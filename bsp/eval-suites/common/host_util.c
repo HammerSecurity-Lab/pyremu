@@ -95,9 +95,62 @@ int host_pin_and_settle(int hart) {
 	return sched_getcpu();
 }
 
+/* 检查结果行的颜色只在标准输出是终端且未设置 NO_COLOR 时启用, 与 regress.sh
+   的判定一致. */
+static const char *report_color(int ok) {
+	const char *no_color = getenv("NO_COLOR");
+
+	if (!isatty(STDOUT_FILENO) || (no_color != NULL && no_color[0] != '\0')) {
+		return "";
+	}
+	return ok ? "\033[32m" : "\033[31m";
+}
+
 void host_report(
 	const char *name,
 	int ok
 ) {
-	printf(">> regress-check %s: %s\n", name, ok ? "PASS" : "FAIL");
+	const char *color = report_color(ok);
+	const char *reset = color[0] != '\0' ? "\033[0m" : "";
+
+	printf(
+		"%s>> regress-check %s: %s%s\n", color, name, ok ? "PASS" : "FAIL", reset
+	);
+}
+
+_Noreturn void host_die(
+	const char *prog,
+	const char *msg
+) {
+	fprintf(stderr, "%s: %s (errno=%d)\n", prog, msg, errno);
+	exit(EXIT_FAILURE);
+}
+
+const char *host_errno_text(
+	int err,
+	char *buf,
+	size_t size
+) {
+	if (err < 0) {
+		snprintf(buf, size, "not run");
+	} else if (err == 0) {
+		snprintf(buf, size, "ok");
+	} else {
+		snprintf(buf, size, "%d (%s)", err, strerror(err));
+	}
+	return buf;
+}
+
+void host_split_tag(
+	char *spec,
+	char **tag
+) {
+	char *at = strrchr(spec, '@');
+
+	if (at) {
+		*at	 = '\0';
+		*tag = at + 1;
+	} else {
+		*tag = NULL;
+	}
 }

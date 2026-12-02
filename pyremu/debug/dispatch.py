@@ -12,8 +12,8 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.debug.exception import UsageError
 from pyremu.utils.str_aux import fmt_size
 from pyremu.utils.tick import fmt_now_ms
 

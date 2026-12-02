@@ -15,7 +15,7 @@ import pytest
 
 from pyremu.debug import base, Debugger
 from pyremu.debug.utils import trap_cause_name
-from pyremu.peripheral.uart import RX_FIFO_SIZE
+from pyremu.peripheral.consts import UART_RX_FIFO_SIZE
 from pyremu.utils.parse_bin import FirmwareSegment
 from tests.conftest import (
     make_test_dbg,
@@ -314,7 +314,7 @@ class TestStdinDaemonLoop:
         monkeypatch.setattr(os, "read", lambda _fd, _n: b"x\x11y")
         dbg._stdin_daemon_running = True
         dbg._stdin_daemon_loop()
-        assert emu._native_stop_flag.value == 1
+        assert emu._exec.stop_flag.value == 1
         assert dbg._stdin_daemon_running is False
         assert bytes(emu.uart._rx_fifo) == b"x"
 
@@ -449,9 +449,9 @@ class TestFeedUartStdin:
     def test_daemon_running_drains_pending(self, monkeypatch):
         dbg, emu, _ = make_test_dbg_buffered()
         dbg._stdin_daemon_running = True
-        dbg._stdin_pending = b"A" * (RX_FIFO_SIZE + 2)
+        dbg._stdin_pending = b"A" * (UART_RX_FIFO_SIZE + 2)
         assert dbg._feed_uart_stdin() is True
-        assert len(emu.uart._rx_fifo) == RX_FIFO_SIZE
+        assert len(emu.uart._rx_fifo) == UART_RX_FIFO_SIZE
         assert dbg._stdin_pending == b"AA"
         assert emu._native_ext_irq.pending == 1
 
@@ -487,9 +487,9 @@ class TestFeedUartStdin:
         dbg, emu, _ = make_test_dbg_buffered()
         select_calls = _Recorder()
         monkeypatch.setattr(select, "select", select_calls)
-        dbg._stdin_pending = b"B" * (RX_FIFO_SIZE + 4)
+        dbg._stdin_pending = b"B" * (UART_RX_FIFO_SIZE + 4)
         assert dbg._feed_uart_stdin() is True
-        assert len(emu.uart._rx_fifo) == RX_FIFO_SIZE
+        assert len(emu.uart._rx_fifo) == UART_RX_FIFO_SIZE
         assert dbg._stdin_pending == b"B" * 4
         assert emu._wake_event.is_set() is True
         assert select_calls.calls == 0
@@ -515,10 +515,10 @@ class TestFeedUartStdin:
         dbg, emu, _ = make_test_dbg_buffered()
         monkeypatch.setattr(select, "select", lambda *a: ([0], [], []))
         monkeypatch.setattr(
-            os, "read", lambda _fd, _n: b"B" * (RX_FIFO_SIZE + 4)
+            os, "read", lambda _fd, _n: b"B" * (UART_RX_FIFO_SIZE + 4)
         )
         assert dbg._feed_uart_stdin() is True
-        assert len(emu.uart._rx_fifo) == RX_FIFO_SIZE
+        assert len(emu.uart._rx_fifo) == UART_RX_FIFO_SIZE
         assert dbg._stdin_pending == b"B" * 4
 
     def test_idle_select_reports_none(self, monkeypatch):

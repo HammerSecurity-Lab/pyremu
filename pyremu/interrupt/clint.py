@@ -22,6 +22,13 @@ CLINT 提供:
 同时实现 InterruptController 和 Device 接口, 以便 Bus 和 Emulator 使用。
 """
 
+from pyremu.interrupt.consts import (
+    CLINT_BASE,
+    CLINT_INT_PRIORITY,
+    CLINT_MTIME_OFFSET,
+    CLINT_MTIMECMP_OFFSET,
+    CLINT_SIZE,
+)
 from pyremu.interrupt.controller import (
     INT_SOURCE_MIP_MASK,
     InterruptController,
@@ -53,27 +60,6 @@ def _write_u64_bytes(cur: int, byte_off: int, data: bytes) -> int | None:
     return int.from_bytes(raw, "little", signed=False)
 
 
-# CLINT 标准基址
-CLINT_BASE = 0x0200_0000
-CLINT_SIZE = 0xC000  # 48 KiB
-
-# 中断优先级到 mip 位掩码的映射, 按优先级从高到低排列.
-# 避免每条指令在 check_interrupt 中遍历 IntSource Enum 并做 dict 查找
-_INT_PRIORITY: list[tuple[int, IntSource]] = [
-    (1 << 11, IntSource.MEI),  # MEIP
-    (1 << 3, IntSource.MSI),  # MSIP
-    (1 << 7, IntSource.MTI),  # MTIP
-    (1 << 9, IntSource.SEI),  # SEIP
-    (1 << 1, IntSource.SSI),  # SSIP
-    (1 << 5, IntSource.STI),  # STIP
-]
-
-# 寄存器偏移
-MSIP_OFFSET = 0x0000
-MTIMECMP_OFFSET = 0x4000
-MTIME_OFFSET = 0xBFF8
-
-
 class CLINT(InterruptController, Device):
     """SiFive 兼容 CLINT 设备.
 
@@ -95,10 +81,6 @@ class CLINT(InterruptController, Device):
 
         # 全局 MTIME: 64-bit
         self._mtime = 0
-
-    # ----------------------------------------------------------
-    #  InterruptController 接口
-    # ----------------------------------------------------------
 
     def check_interrupt(
         self, hart_id: int
@@ -125,7 +107,7 @@ class CLINT(InterruptController, Device):
         #   - Enum.__hash__ 调用 (6M/s)
         #   - dict.__getitem__ 开销
         highest = None
-        for mask, src in _INT_PRIORITY:
+        for mask, src in CLINT_INT_PRIORITY:
             if mip & mask:
                 highest = src
                 break
@@ -162,10 +144,6 @@ class CLINT(InterruptController, Device):
         """推进全局时钟."""
         self._mtime = mask64(self._mtime + cycles)
 
-    # ----------------------------------------------------------
-    #  Device 接口 (内存映射寄存器访问)
-    # ----------------------------------------------------------
-
     def read(self, offset: int, size: int) -> bytes:
         """读取 CLINT 内存映射寄存器.
 
@@ -173,7 +151,7 @@ class CLINT(InterruptController, Device):
         读取宽度小于寄存器宽度时返回自该偏移起的低字节.
         """
         # MSIP 区域: offset 0x0000..0x3FFC
-        if offset < MTIMECMP_OFFSET:
+        if offset < CLINT_MTIMECMP_OFFSET:
             hart_id = offset // 4
             if 0 <= hart_id < self._harts_num:
                 return _read_u64_bytes(
@@ -182,8 +160,8 @@ class CLINT(InterruptController, Device):
             return b"\x00" * size
 
         # MTIMECMP 区域: offset 0x4000..0xBFF7
-        if offset < MTIME_OFFSET:
-            local_off = offset - MTIMECMP_OFFSET
+        if offset < CLINT_MTIME_OFFSET:
+            local_off = offset - CLINT_MTIMECMP_OFFSET
             hart_id = local_off // 8
             if 0 <= hart_id < self._harts_num:
                 return _read_u64_bytes(
@@ -192,8 +170,10 @@ class CLINT(InterruptController, Device):
             return b"\x00" * size
 
         # MTIME 寄存器: offset 0xBFF8
-        if MTIME_OFFSET <= offset < MTIME_OFFSET + 8:
-            return _read_u64_bytes(self._mtime, offset - MTIME_OFFSET, size)
+        if CLINT_MTIME_OFFSET <= offset < CLINT_MTIME_OFFSET + 8:
+            return _read_u64_bytes(
+                self._mtime, offset - CLINT_MTIME_OFFSET, size
+            )
 
         return b"\x00" * size
 
@@ -206,15 +186,15 @@ class CLINT(InterruptController, Device):
         val = int.from_bytes(data, "little", signed=False)
 
         # MSIP 区域
-        if offset < MTIMECMP_OFFSET:
+        if offset < CLINT_MTIMECMP_OFFSET:
             hart_id = offset // 4
             if 0 <= hart_id < self._harts_num:
                 self._msip[hart_id] = val & 1
                 return
 
         # MTIMECMP 区域
-        if offset < MTIME_OFFSET:
-            local_off = offset - MTIMECMP_OFFSET
+        if offset < CLINT_MTIME_OFFSET:
+            local_off = offset - CLINT_MTIMECMP_OFFSET
             hart_id = local_off // 8
             if 0 <= hart_id < self._harts_num:
                 merged = _write_u64_bytes(
@@ -225,14 +205,12 @@ class CLINT(InterruptController, Device):
                     return
 
         # MTIME 寄存器
-        if MTIME_OFFSET <= offset < MTIME_OFFSET + 8:
-            merged = _write_u64_bytes(self._mtime, offset - MTIME_OFFSET, data)
+        if CLINT_MTIME_OFFSET <= offset < CLINT_MTIME_OFFSET + 8:
+            merged = _write_u64_bytes(
+                self._mtime, offset - CLINT_MTIME_OFFSET, data
+            )
             if merged is not None:
                 self._mtime = merged
-
-    # ----------------------------------------------------------
-    #  属性
-    # ----------------------------------------------------------
 
     @property
     def harts_num(self) -> int:

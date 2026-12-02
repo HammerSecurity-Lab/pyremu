@@ -18,15 +18,29 @@ import pytest
 from pyremu import configs_gen
 from pyremu.emulator import Emulator
 from pyremu.memory.bus import Bus
+from pyremu.peripheral.consts import (
+    I2C_CTRL_EN,
+    I2C_CTRL_START,
+    I2C_CTRL_STOP,
+    I2C_REG_ADDR,
+    I2C_REG_CTRL,
+    I2C_REG_DATA,
+    I2C_REG_PRESCALE,
+    I2C_REG_STATUS,
+    I2C_STATUS_BUSY,
+    I2C_STATUS_NACK,
+    I2C_STATUS_RX_AVAIL,
+    I2C_STATUS_TX_DONE,
+)
 from pyremu.peripheral.i2c import I2C
 from pyremu.platform import PeripheralConfig
 from tests.conftest import make_test_config
 
-CTRL = I2C.REG_CTRL
-STATUS = I2C.REG_STATUS
-DATA = I2C.REG_DATA
-ADDR = I2C.REG_ADDR
-PRESCALE = I2C.REG_PRESCALE
+CTRL = I2C_REG_CTRL
+STATUS = I2C_REG_STATUS
+DATA = I2C_REG_DATA
+ADDR = I2C_REG_ADDR
+PRESCALE = I2C_REG_PRESCALE
 
 I2C_BASE = 0x1000_2000
 RW_BIT = 0x100  # ADDR 的 bit8: 1 表示读方向
@@ -91,37 +105,37 @@ class TestI2CStatus:
 
     def test_tx_done_always_set(self, i2c):
         """TX_DONE 恒置位: 发送始终就绪."""
-        assert _u32(i2c, STATUS) & I2C.STATUS_TX_DONE
+        assert _u32(i2c, STATUS) & I2C_STATUS_TX_DONE
 
     def test_idle_reports_rx_avail(self, i2c):
         """空闲时置 RX_AVAIL."""
-        assert _u32(i2c, STATUS) & I2C.STATUS_RX_AVAIL
+        assert _u32(i2c, STATUS) & I2C_STATUS_RX_AVAIL
 
     def test_start_sets_busy(self, i2c):
         """CTRL.START 由 0 置 1 时进入忙状态."""
-        i2c.write(CTRL, bytes([I2C.CTRL_EN | I2C.CTRL_START]))
+        i2c.write(CTRL, bytes([I2C_CTRL_EN | I2C_CTRL_START]))
         status = _u32(i2c, STATUS)
-        assert status & I2C.STATUS_BUSY
-        assert not status & I2C.STATUS_RX_AVAIL
+        assert status & I2C_STATUS_BUSY
+        assert not status & I2C_STATUS_RX_AVAIL
 
     def test_start_held_does_not_reassert_busy(self, i2c):
         """START 位保持为 1 期间再次写 CTRL 不重新进入忙状态."""
-        i2c.write(CTRL, bytes([I2C.CTRL_START]))
+        i2c.write(CTRL, bytes([I2C_CTRL_START]))
         i2c.read(DATA, 4)  # 读 DATA 结束本次传输
-        i2c.write(CTRL, bytes([I2C.CTRL_START]))
-        assert not _u32(i2c, STATUS) & I2C.STATUS_BUSY
+        i2c.write(CTRL, bytes([I2C_CTRL_START]))
+        assert not _u32(i2c, STATUS) & I2C_STATUS_BUSY
 
     def test_stop_clears_busy(self, i2c):
         """CTRL.STOP 置位结束传输."""
-        i2c.write(CTRL, bytes([I2C.CTRL_START]))
-        i2c.write(CTRL, bytes([I2C.CTRL_START | I2C.CTRL_STOP]))
-        assert not _u32(i2c, STATUS) & I2C.STATUS_BUSY
+        i2c.write(CTRL, bytes([I2C_CTRL_START]))
+        i2c.write(CTRL, bytes([I2C_CTRL_START | I2C_CTRL_STOP]))
+        assert not _u32(i2c, STATUS) & I2C_STATUS_BUSY
 
     def test_data_access_clears_busy(self, i2c):
         """读写 DATA 都结束本次传输."""
-        i2c.write(CTRL, bytes([I2C.CTRL_START]))
+        i2c.write(CTRL, bytes([I2C_CTRL_START]))
         i2c.write(DATA, b"\x11")
-        assert not _u32(i2c, STATUS) & I2C.STATUS_BUSY
+        assert not _u32(i2c, STATUS) & I2C_STATUS_BUSY
 
 
 class TestI2CSlaveResponse:
@@ -134,13 +148,13 @@ class TestI2CSlaveResponse:
     def test_nack_when_slave_absent(self, i2c):
         """地址无对应从设备数据时置 NACK."""
         i2c.write(ADDR, struct.pack("<I", 0x50))
-        assert _u32(i2c, STATUS) & I2C.STATUS_NACK
+        assert _u32(i2c, STATUS) & I2C_STATUS_NACK
 
     def test_ack_when_slave_present(self, i2c):
         """地址已登记从设备数据时不置 NACK."""
         i2c.set_slave_data(0x50, 0x7E)
         i2c.write(ADDR, struct.pack("<I", 0x50))
-        assert not _u32(i2c, STATUS) & I2C.STATUS_NACK
+        assert not _u32(i2c, STATUS) & I2C_STATUS_NACK
 
     def test_slave_data_masked_to_byte(self, i2c):
         """从设备数据截断到 8 位."""
@@ -170,9 +184,9 @@ class TestI2CSlaveResponse:
     def test_start_clears_nack(self, i2c):
         """CTRL.START 由 0 置 1 时清除上一次的 NACK."""
         i2c.write(ADDR, struct.pack("<I", 0x50))
-        assert _u32(i2c, STATUS) & I2C.STATUS_NACK
-        i2c.write(CTRL, bytes([I2C.CTRL_START]))
-        assert not _u32(i2c, STATUS) & I2C.STATUS_NACK
+        assert _u32(i2c, STATUS) & I2C_STATUS_NACK
+        i2c.write(CTRL, bytes([I2C_CTRL_START]))
+        assert not _u32(i2c, STATUS) & I2C_STATUS_NACK
 
 
 class TestI2CBus:

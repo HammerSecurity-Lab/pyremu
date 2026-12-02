@@ -16,14 +16,14 @@ import pytest
 from pyremu import configs_gen
 from pyremu.emulator import Emulator
 from pyremu.memory.bus import Bus
-from pyremu.peripheral.crng import (
-    CRNG,
-    DEVICE_ID,
-    REG_DATA,
-    REG_ID,
-    REG_STATUS,
-    STATUS_READY,
+from pyremu.peripheral.consts import (
+    CRNG_DEVICE_ID,
+    CRNG_REG_DATA,
+    CRNG_REG_ID,
+    CRNG_REG_STATUS,
+    CRNG_STATUS_READY,
 )
+from pyremu.peripheral.crng import CRNG
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from tests.conftest import make_test_config
 
@@ -37,32 +37,34 @@ class TestCRNGEntropy:
         """DATA 读取应精确返回 size 字节."""
         rng = CRNG(seed=42)
         for size in (1, 2, 4, 8):
-            data = rng.read(REG_DATA, size)
+            data = rng.read(CRNG_REG_DATA, size)
             assert len(data) == size
 
     def test_same_seed_is_deterministic(self):
         """相同 seed 的两个实例产生相同字节序列 (测试复现基础)."""
         a = CRNG(seed=42)
         b = CRNG(seed=42)
-        assert a.read(REG_DATA, 8) == b.read(REG_DATA, 8)
-        assert a.read(REG_DATA, 8) == b.read(REG_DATA, 8)
+        assert a.read(CRNG_REG_DATA, 8) == b.read(CRNG_REG_DATA, 8)
+        assert a.read(CRNG_REG_DATA, 8) == b.read(CRNG_REG_DATA, 8)
 
     def test_diff_seed_differs(self):
         """不同 seed 产生不同字节 (Mersenne Twister seed 0/1 首块必然不同)."""
-        assert CRNG(seed=0).read(REG_DATA, 8) != CRNG(seed=1).read(REG_DATA, 8)
+        assert CRNG(seed=0).read(CRNG_REG_DATA, 8) != CRNG(seed=1).read(
+            CRNG_REG_DATA, 8
+        )
 
     def test_sequence_advances_within_instance(self):
         """同一实例连续读取产生不同字节 (流推进)."""
         rng = CRNG(seed=7)
-        assert rng.read(REG_DATA, 8) != rng.read(REG_DATA, 8)
+        assert rng.read(CRNG_REG_DATA, 8) != rng.read(CRNG_REG_DATA, 8)
 
     def test_no_seed_uses_os_urandom(self):
         """seed=None 走 os.urandom 路径 — 仅验证长度与两次读通常不同."""
         rng = CRNG()
-        data = rng.read(REG_DATA, 8)
+        data = rng.read(CRNG_REG_DATA, 8)
         assert len(data) == 8
         # 真随机路径: 两次 8 字节读取碰撞概率 2^-64, 断言不同是安全的.
-        assert data != rng.read(REG_DATA, 8)
+        assert data != rng.read(CRNG_REG_DATA, 8)
 
 
 class TestCRNGRegisters:
@@ -74,12 +76,17 @@ class TestCRNGRegisters:
 
     def test_status_ready(self, rng):
         """STATUS 寄存器恒返回 ready (bit0=1)."""
-        assert int.from_bytes(rng.read(REG_STATUS, 4), "little") == STATUS_READY
+        assert (
+            int.from_bytes(rng.read(CRNG_REG_STATUS, 4), "little")
+            == CRNG_STATUS_READY
+        )
 
     def test_id_register(self, rng):
         """ID 寄存器返回 0x43524E47 ("CRNG")."""
-        assert int.from_bytes(rng.read(REG_ID, 4), "little") == DEVICE_ID
-        assert DEVICE_ID == 0x4352_4E47
+        assert (
+            int.from_bytes(rng.read(CRNG_REG_ID, 4), "little") == CRNG_DEVICE_ID
+        )
+        assert CRNG_DEVICE_ID == 0x4352_4E47
 
     def test_unmapped_offset_returns_zero(self, rng):
         """未定义偏移读返回全 0."""
@@ -88,13 +95,13 @@ class TestCRNGRegisters:
 
     def test_write_is_noop(self, rng):
         """写入无副作用 (纯被动设备) — 状态与后续读不变."""
-        before_status = rng.read(REG_STATUS, 4)
-        before_id = rng.read(REG_ID, 4)
-        rng.write(REG_DATA, b"\xff\xff\xff\xff")
-        rng.write(REG_STATUS, b"\x00\x00\x00\x00")
+        before_status = rng.read(CRNG_REG_STATUS, 4)
+        before_id = rng.read(CRNG_REG_ID, 4)
+        rng.write(CRNG_REG_DATA, b"\xff\xff\xff\xff")
+        rng.write(CRNG_REG_STATUS, b"\x00\x00\x00\x00")
         rng.write(0x100, b"\x00" * 8)
-        assert rng.read(REG_STATUS, 4) == before_status
-        assert rng.read(REG_ID, 4) == before_id
+        assert rng.read(CRNG_REG_STATUS, 4) == before_status
+        assert rng.read(CRNG_REG_ID, 4) == before_id
 
 
 class TestCRNGBus:
@@ -108,7 +115,7 @@ class TestCRNGBus:
         data = bus.read(0x1000_6000, 8)
         assert len(data) == 8
         # 确定性 seed=3: 与直接实例化相同 seed 的结果一致.
-        assert data == CRNG(seed=3).read(REG_DATA, 8)
+        assert data == CRNG(seed=3).read(CRNG_REG_DATA, 8)
 
 
 class TestCRNGConfig:

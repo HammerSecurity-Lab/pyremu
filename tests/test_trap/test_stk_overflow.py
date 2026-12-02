@@ -7,12 +7,10 @@
 
 import pytest
 
+from pyremu.basic_types.exceptions import MemoryAccessError
 from pyremu.configs_aux import examed_elf_dir, path_join
 from pyremu.core.hart import (
     RiscvMode,
-)
-from pyremu.core.mem_check_aux import (
-    MemoryAccessError,
 )
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator

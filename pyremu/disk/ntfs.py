@@ -18,7 +18,8 @@ from typing import BinaryIO
 
 import pyfsntfs
 
-from pyremu.disk.base import DiskFormatError, DiskRegion, DiskSummary
+from pyremu.basic_types.exceptions import DiskFormatError
+from pyremu.disk.base import DiskRegion, DiskSummary
 
 FORMAT_NAME = "ntfs"
 

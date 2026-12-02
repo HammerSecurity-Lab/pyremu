@@ -16,7 +16,7 @@ from pyremu.debug.cli.context import BootContext
 from pyremu.debug.cli.images import initrd_default_addr
 from pyremu.emulator import Emulator
 from pyremu.env_inject import Preloader
-from pyremu.peripheral.virtio_mmio import VIRTIO_MMIO_SIZE
+from pyremu.peripheral.consts import VIRTIO_MMIO_SIZE
 from pyremu.platform import PlatformConfig
 from pyremu.utils import dev_tree
 from pyremu.utils.parse_bin import FirmwareImage

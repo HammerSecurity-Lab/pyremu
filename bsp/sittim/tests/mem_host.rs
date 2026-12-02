@@ -28,7 +28,7 @@ mod prim;
 
 /// 主机侧的 `paging`, 只声明 `mem` 与 `context` 引用到的符号。
 ///
-/// 页表项安装自身由 `tests/paging_host.rs` 与 `src/paging.rs` 的用例覆盖, 本入口内的用例
+/// 页表项安装自身由 `tests/paging_host.rs` 与 `src/mm/paging.rs` 的用例覆盖, 本入口内的用例
 /// 不建立页表: 映射请求只被记录。
 mod paging {
 	use core::sync::atomic::{AtomicU64, Ordering};
@@ -55,7 +55,12 @@ mod paging {
 	pub static LAST_PA: AtomicU64 = AtomicU64::new(0);
 
 	/// 记录一次映射请求并报告成功。
-	pub fn map_page(vaddr: u64, paddr: u64, _flags: u64, _level: u8) -> Result<(), MapError> {
+	pub fn map_page(
+		vaddr: u64,
+		paddr: u64,
+		_flags: u64,
+		_level: u8,
+	) -> Result<(), MapError> {
 		if MAP_CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
 			FIRST_VA.store(vaddr, Ordering::SeqCst);
 			FIRST_PA.store(paddr, Ordering::SeqCst);
@@ -89,6 +94,11 @@ mod hang {
 		HALT_CALLS.fetch_add(1, Ordering::SeqCst);
 		panic!("fault_halt: {_msg}");
 	}
+}
+
+/// 源码以 `crate::trap::hang` 引用挂起入口; 本入口按根模块别名提供.
+mod trap {
+	pub(crate) use crate::hang;
 }
 
 /// 主机侧的 `ecall_aux`, 记录发往 M 模式的类别改判请求。
@@ -126,7 +136,11 @@ mod ecall_aux {
 	}
 
 	/// 记录一次类别改判请求并报告成功。
-	pub fn enclave_call_set_mem_attr(paddr: u64, partition_num: u64, attr: u64) -> u64 {
+	pub fn enclave_call_set_mem_attr(
+		paddr: u64,
+		partition_num: u64,
+		attr: u64,
+	) -> u64 {
 		SET_ATTR_CALLS.fetch_add(1, Ordering::SeqCst);
 		SET_ATTR_PA.store(paddr, Ordering::SeqCst);
 		SET_ATTR_PARTITIONS.store(partition_num, Ordering::SeqCst);
@@ -138,7 +152,7 @@ mod ecall_aux {
 #[path = "../src/context.rs"]
 mod context;
 
-#[path = "../src/mem.rs"]
+#[path = "../src/mm/mem.rs"]
 mod mem;
 
 use constants::*;
@@ -168,9 +182,15 @@ static WORLD: Once = Once::new();
 /// 建立本入口内的平台布局, 并清空类别改判与映射请求的记录。
 fn world() {
 	WORLD.call_once(|| {
-		context::init_context(MAN_PA_START, 0x1000);
+		context::init_context(
+			MAN_PA_START,
+			MAN_PA_START,
+			GRANTED_END,
+			ENCLAVE_MODULE_LOAD_VA_INIT,
+		);
 		mem::init_smode_pool(
-			MAN_IMAGE_PARTITIONS * CHUNK_2M_SIZE,
+			MAN_PA_START + MAN_IMAGE_PARTITIONS * CHUNK_2M_SIZE,
+			ENCLAVE_MAN_VA_START + MAN_IMAGE_PARTITIONS * CHUNK_2M_SIZE,
 			SMODE_POOL_PARTITIONS * CHUNK_2M_SIZE,
 		);
 	});
@@ -374,7 +394,7 @@ fn test_check_img_layout_rejects_read_only_sections_past_partition_0() {
 			MAN_PA_START + 2 * CHUNK_2M_SIZE,
 			2,
 		),
-		Err("sittim: RO sections overflow partition 0\n")
+		Err("sittim: RO sections overflow the code class\n")
 	);
 }
 
@@ -386,9 +406,24 @@ fn test_check_img_layout_accepts_read_only_sections_ending_at_partition_0() {
 			MAN_PA_START,
 			MAN_PA_START + CHUNK_2M_SIZE,
 			MAN_PA_START + 2 * CHUNK_2M_SIZE,
-			2,
+			3,
 		),
 		Ok(())
+	);
+}
+
+/// 授予的分区数只够覆盖镜像时不接受: 页池占用镜像末尾之后的第一个分区, 授予的区间
+/// 没有给它留下分区。
+#[test]
+fn test_check_img_layout_rejects_a_grant_without_a_pool_partition() {
+	assert_eq!(
+		mem::check_img_layout(
+			MAN_PA_START,
+			MAN_PA_START + CHUNK_2M_SIZE,
+			MAN_PA_START + 2 * CHUNK_2M_SIZE,
+			2,
+		),
+		Err("sittim: no partition left for the S-mode page pool\n")
 	);
 }
 
@@ -684,7 +719,11 @@ fn test_grow_umode_va_stops_at_the_user_window() {
 
 	let from = UMODE_VA_LIMIT - CHUNK_2M_SIZE;
 	assert_eq!(
-		mem::grow_umode_va(from, UMODE_VA_LIMIT + CHUNK_2M_SIZE, PTE_U | PTE_R | PTE_W),
+		mem::grow_umode_va(
+			from,
+			UMODE_VA_LIMIT + CHUNK_2M_SIZE,
+			PTE_U | PTE_R | PTE_W
+		),
 		UMODE_VA_LIMIT
 	);
 	assert_eq!(paging::MAP_CALLS.load(Ordering::SeqCst), 1);

@@ -19,9 +19,8 @@ phony =
 %: %.c
 
 OUT_DIR  = bin
-PROGRAMS = cross_enclave_cache tee_test tee_concurrent tee_malice \
-           random_victim_loader tee_ecall_regress \
-           prime_probe_host flush_reload_host
+PROGRAMS = cross_enclave_cache tee_malice \
+           random_victim_loader prime_probe_host flush_reload_host
 MUSL_PROGS = victim_musl probe_musl tlb_leak_musl \
              victim_cache victim_kalman attacker_cache \
              prime_probe flush_reload
@@ -55,15 +54,6 @@ $(OUT_DIR)/%: host/%.c $(HOST_COMMON)
 	@mkdir -p $(@D)
 	$(CROSS_CC) $(HOST_CFLAGS) -I$(EVAL_INCLUDE) \
 		$< $(EVAL_INCLUDE)/host_util.c -o $@
-
-# 模块请求服务由 ../common 提供, 与本套件的主机侧工具共用实现
-$(OUT_DIR)/tee_ecall_regress: host/tee_ecall_regress.c $(HOST_COMMON) \
-                              $(EVAL_INCLUDE)/mod_loader.c \
-                              $(EVAL_INCLUDE)/mod_loader.h \
-                              $(EVAL_INCLUDE)/ext_mod_table.inc
-	@mkdir -p $(@D)
-	$(CROSS_CC) $(HOST_CFLAGS) -I$(EVAL_INCLUDE) \
-		$< $(EVAL_INCLUDE)/host_util.c $(EVAL_INCLUDE)/mod_loader.c -o $@
 
 # ---- 飞地载荷 (musl) ----
 $(OUT_DIR)/%_musl: payload/%_payload.c

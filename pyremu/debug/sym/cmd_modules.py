@@ -11,7 +11,7 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
-from pyremu.debug.exception import UsageError
+from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.sym import cmd_files, model, registry
 from pyremu.utils.str_aux import fmt_display_name
 

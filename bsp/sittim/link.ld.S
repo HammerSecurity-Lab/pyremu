@@ -64,6 +64,13 @@ SECTIONS {
 
 	. = ALIGN(0x200000);
 	_data_class_start = .;
+	/*
+		The first 128 bytes will be padded with
+			`struct sittim_boot_args`
+		by M mode firmware, which will not carry image.
+	*/
+	. = . + 128;
+	. = ALIGN(8);
 	.dynamic : {
 		*(.dynamic)
 		. = ALIGN(8);

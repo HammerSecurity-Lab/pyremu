@@ -11,18 +11,18 @@
 
 import pytest
 
-from pyremu.core.hart import HartWithRegs, RatifiedHartAttrs, RiscvMode
-from pyremu.core.mem_check_aux import (
+from pyremu.basic_types.exceptions import (
     AccessFaultError,
+    CsrAccessError,
     PageFaultError,
 )
+from pyremu.core.hart import HartWithRegs, RatifiedHartAttrs, RiscvMode
 from pyremu.core.priv_defs import (
     MSTATUS_MXR,
     MSTATUS_SUM,
 )
-from pyremu.core.registers import CsrAccessError
 from pyremu.memory.bus import Bus
-from pyremu.memory.mmu import (
+from pyremu.memory.consts import (
     PTE_A,
     PTE_D,
     PTE_R,

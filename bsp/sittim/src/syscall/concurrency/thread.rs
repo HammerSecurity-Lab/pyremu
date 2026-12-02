@@ -11,7 +11,7 @@
 //!   musl 以 __thread_list_lock 是否等于自身 tid 判定可重入锁持有者, 而该锁
 //!   初值为 0, 故对外线程标识绝不能是 0。
 //! - 每个线程有独立的 S-mode 内核栈, 栈顶下方 264 字节即汇编 SAVE_CONTEXT
-//!   保存的陷态栈帧 (crate::trap_frame::TrapGprs)。线程切出后寄存器与用户 sp 留在
+//!   保存的陷态栈帧 (crate::trap::frame::TrapGprs)。线程切出后寄存器与用户 sp 留在
 //!   自身帧; sepc/sstatus 记入控制块, 切入时经 activate 写回 CSR 后 sret。
 //! - 切换统一经 trap_dispatch 的返回值驱动: 返回 0 不切换; 非 0 为目标线程
 //!   帧基址, entry.s 据此 `mv sp, a0` 换栈后走统一恢复路径。
@@ -37,7 +37,7 @@ use crate::mem;
 use crate::syscall::concurrency::{futex, proc, timer};
 use crate::syscall::types::Timespec;
 use crate::syscall::{EAGAIN, EFAULT, EINVAL, ENOMEM};
-use crate::trap_frame::{A0, TP, TrapGprs};
+use crate::trap::frame::{A0, TP, TrapGprs};
 
 /// 汇编 SAVE_CONTEXT 的陷态栈帧大小, 264 字节。
 pub const TRAP_FRAME_SIZE: u64 = 264;
@@ -61,7 +61,7 @@ const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
 const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
 
 /// 线程状态机。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThreadState {
 	/// 槽位空闲, 可被 clone 复用。
 	Free,
@@ -498,13 +498,20 @@ pub fn exit_handler(code: u64) -> u64 {
 		wake_blocked(ctid, 1);
 	}
 	release_slot(cur);
-	// 有就绪线程则让出切换; 组内已无活线程则整飞地退出。
+	// 有就绪线程则让出切换; 其余线程可能因等待定时器而阻塞, 等到其截止时刻再切换;
+	// 两者都不成立时整飞地退出。
 	match next_runnable(cur) {
 		Some(next) => {
 			SCHED.set_pending_target(next);
 			0
 		}
-		None => ecall_aux::enclave_call_exit(code),
+		None => {
+			if wait_for_runnable() {
+				0
+			} else {
+				ecall_aux::enclave_call_exit(code)
+			}
+		}
 	}
 }
 
@@ -624,6 +631,52 @@ pub fn spawn_process_thread(
 	Some(child)
 }
 
+/// 为进程 *slot* 建立首个线程, 从 *entry* 以用户栈 *usp* 开始执行; 无空闲槽位
+/// 返回 None。
+///
+/// 供启动期逐项装载可信应用使用: 线程的用户现场不是父线程帧的拷贝, 而是全零的
+/// 新帧, 只有陷入前的用户 sp 取 *usp*。`user_sstatus` 是该线程首次 sret 的
+/// sstatus, 由调用方按启动进程的现场给出。
+pub fn spawn_exec_thread(
+	slot: usize,
+	entry: u64,
+	usp: u64,
+	user_sstatus: u64,
+) -> Option<usize> {
+	let child = next_free_slot()?;
+	// 首次占用的槽位新分配内核栈; 复用的槽位保留旧栈避免页池反复消耗。
+	if THREADS.get(child).kstack_top == 0 {
+		let top = mem::try_alloc_thread_kstack(THREAD_KSTACK_SIZE);
+		if top == 0 {
+			return None;
+		}
+		THREADS.with(child, |ctl| {
+			ctl.kstack_top = top;
+		});
+	}
+
+	// 新帧的全部通用寄存器取零, 只有陷入前的用户 sp 由参数给出: 首次切入时
+	// 陷态入口按该帧恢复现场并 sret 到 *entry*。
+	let dst = frame_base(child) as *mut TrapGprs;
+	unsafe {
+		ptr::write_bytes(dst as *mut u8, 0, TRAP_FRAME_SIZE as usize);
+		(*dst).sp_before_trap = usp;
+	}
+
+	THREADS.with(child, |ctl| {
+		ctl.state = ThreadState::Runnable;
+		ctl.proc = slot;
+		ctl.sepc = entry;
+		ctl.sstatus = user_sstatus;
+		ctl.fp_ctx = FpContext::zero();
+		ctl.trap_resume = TrapResume::None;
+		ctl.wait_addr = 0;
+		ctl.thread_meta_info_addr = 0;
+		ctl.clear_child_thread_id = 0;
+	});
+	Some(child)
+}
+
 /// 登记待切换目标线程。
 pub fn set_pending_target(thread_id: usize) {
 	SCHED.set_pending_target(thread_id);
@@ -640,6 +693,24 @@ pub fn switch_away() -> bool {
 			true
 		}
 		None => false,
+	}
+}
+
+/// 当前线程的槽位已释放时等待一个可运行的线程, 返回是否找到。
+///
+/// 供进程与线程的退出路径调用。存在尚未到期的等待截止时刻时留在本 hart 上自旋到
+/// 该时刻: 交还宿主期间 stimecmp 随上下文保存, 到期不再触发定时器中断, 等待因此
+/// 失去唤醒来源。既无可运行线程、也无尚未到期的截止时刻时返回 false, 此时飞地内
+/// 不再有能运行的线程。
+pub fn wait_for_runnable() -> bool {
+	loop {
+		if let Some(next) = pick_switch_target(SCHED.current()) {
+			SCHED.set_pending_target(next);
+			return true;
+		}
+		if timer::next_deadline().is_none() {
+			return false;
+		}
 	}
 }
 
@@ -963,6 +1034,34 @@ pub mod tests {
 	/// 判断线程 *thread_id* 当前是否处于阻塞状态。
 	pub fn is_blocked(thread_id: usize) -> bool {
 		super::is_blocked(thread_id)
+	}
+
+	/// 取线程 *thread_id* 的控制块。
+	pub fn ctl(thread_id: usize) -> ThreadCtl {
+		THREADS.get(thread_id)
+	}
+
+	/// 取线程 *thread_id* 的陷态栈帧。
+	pub fn trap_frame(thread_id: usize) -> &'static TrapGprs {
+		unsafe { &*(frame_base(thread_id) as *const TrapGprs) }
+	}
+
+	/// 取线程 *thread_id* 的陷态栈帧的可写引用。
+	pub fn trap_frame_mut(thread_id: usize) -> &'static mut TrapGprs {
+		unsafe { &mut *(frame_base(thread_id) as *mut TrapGprs) }
+	}
+
+	/// 释放线程槽位, 供用例复现槽位复用。
+	pub fn release(thread_id: usize) {
+		release_slot(thread_id);
+	}
+
+	/// 把线程 *thread_id* 置为阻塞于 *wait_addr*, 供用例构造等待中的线程。
+	pub fn block_on(thread_id: usize, wait_addr: u64) {
+		THREADS.with(thread_id, |ctl| {
+			ctl.state = ThreadState::Blocked;
+			ctl.wait_addr = wait_addr;
+		});
 	}
 
 	/// 选取 *after* 之后的下一个可切换线程, 与 [block_current] 的循环体使用同一判定。

@@ -18,8 +18,9 @@ from enum import IntEnum
 import threading
 
 from pyremu.memory.bus import Device
-
-REG_CTRL = 0x00  # 控制寄存器
+from pyremu.peripheral.consts import (
+    POWER_REG_CTRL,
+)
 
 
 class PowerRequest(IntEnum):
@@ -75,7 +76,7 @@ class PowerCtrl(Device):
         offset: int,
         data: bytes,
     ) -> None:
-        if offset != REG_CTRL or self._request is not None:
+        if offset != POWER_REG_CTRL or self._request is not None:
             return
         val = int.from_bytes(data[:4].ljust(4, b"\x00"), "little")
         try:

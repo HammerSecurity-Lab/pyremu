@@ -16,8 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from pyremu.interrupt.plic import (
-    PLIC,
+from pyremu.interrupt.consts import (
     PLIC_CONTEXT_BASE,
     PLIC_CONTEXT_STRIDE,
     PLIC_ENABLE_BASE,
@@ -26,6 +25,7 @@ from pyremu.interrupt.plic import (
     PLIC_PRIORITY_BASE,
     PLIC_PRIORITY_STRIDE,
 )
+from pyremu.interrupt.plic import PLIC
 
 # ============================================================
 #  辅助: MMIO 快捷方法

@@ -24,21 +24,17 @@ from typing import Callable
 
 from pyremu.configs_gen import TIMER_FREQ
 from pyremu.memory.bus import Device
+from pyremu.peripheral.consts import (
+    WATCHDOG_COUNT,
+    WATCHDOG_CTRL,
+    WATCHDOG_CTRL_AUTORELOAD,
+    WATCHDOG_CTRL_ENABLE,
+    WATCHDOG_KICK,
+    WATCHDOG_STRIDE,
+    WATCHDOG_TIMEOUT,
+)
 from pyremu.utils.mask import mask32
 from pyremu.utils.tick import ns_to_ticks, ticks_to_ns
-
-# 中断源编号: 1、2、3 与 10 已由块设备、两块网卡与串口占用
-WATCHDOG_IRQ = 4
-
-# 寄存器偏移
-_WDOG_CTRL = 0x00
-_WDOG_TIMEOUT = 0x04
-_WDOG_COUNT = 0x08
-_WDOG_KICK = 0x0C
-_WDOG_STRIDE = 0x10  # 每个 hart 寄存器块间隔
-
-_CTRL_ENABLE = 1 << 0
-_CTRL_AUTORELOAD = 1 << 1
 
 
 class HartWatchdog(Device):
@@ -86,7 +82,7 @@ class HartWatchdog(Device):
 
     @property
     def size(self) -> int:
-        return self._harts_num * _WDOG_STRIDE
+        return self._harts_num * WATCHDOG_STRIDE
 
     @property
     def harts_num(self) -> int:
@@ -105,7 +101,7 @@ class HartWatchdog(Device):
 
     def _read_at(self, offset: int) -> int:
         """读取 *offset* 所在的 32 位寄存器; 超出设备范围时返回 0."""
-        hart, reg = divmod(offset, _WDOG_STRIDE)
+        hart, reg = divmod(offset, WATCHDOG_STRIDE)
         return 0 if hart >= self._harts_num else self._read_word(hart, reg)
 
     def write(self, offset: int, data: bytes) -> None:
@@ -115,7 +111,7 @@ class HartWatchdog(Device):
         val = int.from_bytes(data, "little", signed=False)
         with self._lock:
             for i in range(0, len(data), 4):
-                hart, reg = divmod(offset + i, _WDOG_STRIDE)
+                hart, reg = divmod(offset + i, WATCHDOG_STRIDE)
                 if hart < self._harts_num:
                     self._write_word(hart, reg, mask32(val >> (8 * i)))
             level = self._sync_level()
@@ -124,23 +120,23 @@ class HartWatchdog(Device):
 
     def _read_word(self, hart: int, reg: int) -> int:
         """读取一个 32 位寄存器; 调用方持有 _lock."""
-        if reg == _WDOG_CTRL:
+        if reg == WATCHDOG_CTRL:
             return self._ctrl[hart]
-        if reg == _WDOG_TIMEOUT:
+        if reg == WATCHDOG_TIMEOUT:
             return self._timeout_val[hart]
-        if reg == _WDOG_COUNT:
+        if reg == WATCHDOG_COUNT:
             return self._count[hart]
         return 0  # KICK 读出为 0, 其余偏移无字段
 
     def _write_word(self, hart: int, reg: int, val: int) -> None:
         """写入一个 32 位寄存器; 调用方持有 _lock."""
-        if reg == _WDOG_CTRL:
+        if reg == WATCHDOG_CTRL:
             self._write_ctrl(hart, val)
-        elif reg == _WDOG_TIMEOUT:
+        elif reg == WATCHDOG_TIMEOUT:
             # 只改周期, 不回装当前计数.
             self._timeout_val[hart] = mask32(val)
-        elif reg == _WDOG_KICK:
-            if self._ctrl[hart] & _CTRL_ENABLE:
+        elif reg == WATCHDOG_KICK:
+            if self._ctrl[hart] & WATCHDOG_CTRL_ENABLE:
                 self._count[hart] = self._timeout_val[hart]
             self._is_expired[hart] = False
         # COUNT 只读, 其余偏移无字段
@@ -148,9 +144,9 @@ class HartWatchdog(Device):
     def _write_ctrl(self, hart: int, val: int) -> None:
         """使能位由 0 变为 1 时装载计数, 由 1 变为 0 时清零;
         两种变化都撤销到期标志."""
-        was_enabled = bool(self._ctrl[hart] & _CTRL_ENABLE)
+        was_enabled = bool(self._ctrl[hart] & WATCHDOG_CTRL_ENABLE)
         self._ctrl[hart] = val
-        is_enabled = bool(val & _CTRL_ENABLE)
+        is_enabled = bool(val & WATCHDOG_CTRL_ENABLE)
         if was_enabled == is_enabled:
             return
         self._count[hart] = self._timeout_val[hart] if is_enabled else 0
@@ -177,14 +173,14 @@ class HartWatchdog(Device):
     def _tick_hart(self, hart: int, ticks: int) -> None:
         """递减一个 hart 的计数, 归零时置到期标志并按需自动重装;
         调用方持有 _lock."""
-        if not self._ctrl[hart] & _CTRL_ENABLE:
+        if not self._ctrl[hart] & WATCHDOG_CTRL_ENABLE:
             return
         self._count[hart] -= ticks
         if self._count[hart] > 0:
             return
         self._is_expired[hart] = True
         timeout = self._timeout_val[hart]
-        if not self._ctrl[hart] & _CTRL_AUTORELOAD or timeout <= 0:
+        if not self._ctrl[hart] & WATCHDOG_CTRL_AUTORELOAD or timeout <= 0:
             self._count[hart] = 0
             return
         # 自动重装把超出量带到下一周期; TIMEOUT 取 0 时每个 tick 都到期, 不回装.
@@ -214,7 +210,7 @@ class HartWatchdog(Device):
         deadlines = [
             self._last_ns + ticks_to_ns(self._count[i], TIMER_FREQ)
             for i in range(self._harts_num)
-            if self._ctrl[i] & _CTRL_ENABLE and self._count[i] > 0
+            if self._ctrl[i] & WATCHDOG_CTRL_ENABLE and self._count[i] > 0
         ]
         if not deadlines:
             return None

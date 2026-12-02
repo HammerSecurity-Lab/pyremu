@@ -11,13 +11,9 @@
 
 from pathlib import Path
 
+from pyremu.basic_types.exceptions import DiskFormatError
 from pyremu.disk import apfs, btrfs, exfat, ext4, fat, hfsplus, ntfs, xfs
-from pyremu.disk.base import (
-    DiskFormatError,
-    DiskLayout,
-    DiskRegion,
-    DiskSummary,
-)
+from pyremu.disk.base import DiskLayout, DiskRegion, DiskSummary
 
 FORMAT_MODULES = (exfat, fat, ntfs, hfsplus, apfs, btrfs, xfs, ext4)
 

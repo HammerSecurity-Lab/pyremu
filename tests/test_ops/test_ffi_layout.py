@@ -313,13 +313,13 @@ class TestClockDecoupling:
         now_holder = {"t": 100.0}
         monkeypatch.setattr(time, "monotonic", lambda: now_holder["t"])
         emu = nop_emu
-        emu._last_clock_sync = 100.0
-        cyc_before = emu._cycle
+        emu._exec.last_clock_sync = 100.0
+        cyc_before = emu._exec.cycles
         mtime_before = emu.clint.get_mtime()
 
         now_holder["t"] = 101.0
         emu._advance_mcycle()
-        assert emu._cycle - cyc_before == CPU_FREQ_HZ
+        assert emu._exec.cycles - cyc_before == CPU_FREQ_HZ
         assert emu.clint.get_mtime() == mtime_before
 
     def test_marshall_clint_no_mtime_advance(self, nop_emu, monkeypatch):
@@ -327,7 +327,7 @@ class TestClockDecoupling:
         now_holder = {"t": 300.0}
         monkeypatch.setattr(time, "monotonic", lambda: now_holder["t"])
         emu = nop_emu
-        emu._last_clock_sync = 300.0
+        emu._exec.last_clock_sync = 300.0
         mtime_before = emu.clint.get_mtime()
 
         now_holder["t"] = 300.5
@@ -348,12 +348,12 @@ class TestClockDecoupling:
 
     def test_native_clint_passes_instr_fraction(self, nop_emu):
         emu = nop_emu
-        emu._mtime_instr_frac = 123_456_789
+        emu._exec.mtime_instr_frac = 123_456_789
         info = emu._native_marshall_clint()
         assert info.frac == 123_456_789
         info.frac = 42
         emu._native_unmarshall_clint(info)
-        assert emu._mtime_instr_frac == 42
+        assert emu._exec.mtime_instr_frac == 42
 
     def test_native_batch_mtime_follows_clock_src(self, nop_emu):
         """加速执行引擎下 mtime 按宿主流逝时间推进.
@@ -362,7 +362,7 @@ class TestClockDecoupling:
         执行量, 不再决定 mtime.
         """
         emu = nop_emu
-        assert emu._speedup_hart_states is not None, (
+        assert emu._native.hart_states is not None, (
             "回归测试必须走 native batch"
         )
         # 断点设在第 2000 条 NOP 之后, run() 经 native batch 返回
@@ -370,11 +370,11 @@ class TestClockDecoupling:
         t0 = time.monotonic()
         emu.run(timeout=15)
         elapsed = time.monotonic() - t0
-        assert emu._run_stop_reason == RunStopReason.BREAKPOINT, (
-            f"应命中断点, 实际 reason={emu._run_stop_reason}"
+        assert emu._exec.stop_reason == RunStopReason.BREAKPOINT, (
+            f"应命中断点, 实际 reason={emu._exec.stop_reason}"
         )
-        assert emu._total_instrs == 2000, (
-            f"应恰好执行 2000 条 NOP, 实际 {emu._total_instrs}"
+        assert emu._exec.total_instrs == 2000, (
+            f"应恰好执行 2000 条 NOP, 实际 {emu._exec.total_instrs}"
         )
         mtime = emu.clint.get_mtime()
         expected = int(elapsed * 10_000_000)
@@ -394,7 +394,7 @@ class TestClockDecoupling:
         emu = nop_emu
         emu._bp_addrs = [0x8000_0000 + 2000 * 4]
         emu.run(timeout=15)
-        assert emu._run_stop_reason == RunStopReason.BREAKPOINT
+        assert emu._exec.stop_reason == RunStopReason.BREAKPOINT
         mtime_before = emu.clint.get_mtime()
         time.sleep(0.3)  # 无指令执行, 流逝 300ms
         assert emu.clint.get_mtime() == mtime_before, (
@@ -594,22 +594,28 @@ class TestMarshalUnmarshallRoundtrip:
     # ---------- TEE CSRs ----------
     def test_mdid_pmpsplit_roundtrip(self) -> None:
         hart = self._fresh_hart()
-        hart._mdid_val = 5
-        hart._pmpsplit_val = 2
+        hart.mdid_val = 5
+        hart.pmpsplit_val = 2
         out = self._roundtrip(hart)
         assert out.mdid_val == 5
         assert out.pmpsplit_val == 2
+        # 解组须经 setter 同时更新 CSR 镜像: 调试器的 `csr mdid` 从 csrs 读取,
+        # 只写缓存值会使加速执行后读到 0.
+        assert out.csrs["mdid"].val == 5
+        assert out.csrs["pmpsplit"].val == 2
 
     def test_mdid_above_255_roundtrip(self) -> None:
         hart = self._fresh_hart()
         hart._mdid_val = 300
         out = self._roundtrip(hart)
         assert out.mdid_val == 300
+        assert out.csrs["mdid"].val == 300
 
         hart2 = self._fresh_hart()
         hart2._mdid_val = 256
         out2 = self._roundtrip(hart2)
         assert out2.mdid_val == 256
+        assert out2.csrs["mdid"].val == 256
 
     # ---------- Extra CSRs ----------
     def test_extra_csrs_roundtrip(self) -> None:

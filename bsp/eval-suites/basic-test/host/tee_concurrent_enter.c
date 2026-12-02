@@ -68,15 +68,14 @@
 
 #include "enclave_abi.h"
 #include "host_util.h"
+#include "tee_host.h"
 
 /* 主进程默认放行的并发请求方个数 */
 #define DEFAULT_REQUESTS 2
 
 /* 可绑定的 hart 数量上限 */
-#define MAX_HARTS 64
-
 /* 请求方个数上限: 每个请求方各占一个 hart, 主进程不单独占用 hart */
-#define MAX_REQUESTERS MAX_HARTS
+#define MAX_REQUESTERS HOST_MAX_HARTS
 
 /* 先到者发起请求之后到放行其余请求方之间的等待.
  * 该窗口须小于载荷的运行时长, 使后到达者落在飞地运行期间. */
@@ -103,11 +102,6 @@ struct shared_ctl {
 
 /* ---- helpers ---- */
 
-
-
-
-
-
 /* 当前时刻, 单位纳秒. CLOCK_MONOTONIC 在全部进程之间取值一致, 故各请求方的发起时刻与
  * 返回时刻可以直接比较. */
 static long long now_ns(void) {
@@ -117,40 +111,7 @@ static long long now_ns(void) {
 	return (long long)ts.tv_sec * 1000000000LL + (long long)ts.tv_nsec;
 }
 
-
-/* 把某一步的错误码写成可读文本: 0 表示成功, 其余为 errno.
- * 文本写入调用方提供的缓冲区, 故同一行若打印多个错误码需各备一个缓冲区. */
-static const char *errno_text(
-	int err,
-	char *buf,
-	size_t size
-) {
-	if (err == 0) {
-		snprintf(buf, size, "ok");
-	} else {
-		snprintf(buf, size, "%d (%s)", err, strerror(err));
-	}
-	return buf;
-}
-
 /* 飞地交还 Host 时的状态, 取自 enum tee_run_state. */
-static const char *run_state_name(int state) {
-	switch (state) {
-	case TEE_RUN_SUSPENDED:
-		return "suspended (resumable)";
-	case TEE_RUN_EXITED:
-		return "self-exited, code 0";
-	case TEE_RUN_EXITED_ERR:
-		return "self-exited, code non-zero";
-	case TEE_RUN_ABORTED:
-		return "aborted";
-	case TEE_RUN_HOST_KILL:
-		return "killed by host";
-	default:
-		return "unknown state";
-	}
-}
-
 /* 各请求方是否确实运行在不同 hart 上. 绑定到的目标 hart 互不相同即为保证 (内核只让任务在
  * 其掩码内的 hart 上运行); 实测值可读时再核对一次 -- 两个实测相同说明绑定未生效, 那样的
  * "按到达顺序服务"不能证明占用判定有效. 实测值不可读 (-1) 时不作要求.
@@ -257,10 +218,11 @@ static void print_phase(
 			ctl->obs_hart[i], ctl->pin_hart[i], wait_ms
 		);
 		if (ctl->rc[i] >= 0) {
-			printf("returned %s\n", run_state_name(TEE_RUN_STATE(ctl->rc[i])));
+			printf("returned %s\n", host_run_state_name(TEE_RUN_STATE(ctl->rc[i])));
 		} else {
 			printf(
-				"failed with errno %s\n", errno_text(ctl->err[i], buf, sizeof(buf))
+				"failed with errno %s\n",
+				host_errno_text(ctl->err[i], buf, sizeof(buf))
 			);
 		}
 	}
@@ -368,8 +330,8 @@ int main(
 	/* 判定前提: 每个请求方各占一个 hart, 请求方至少两个才构成并发, 故至少需要两个
 	 * hart. 主进程不单独占用 hart, 它与最后一个请求方共用该请求方的 hart, 见下方对主
 	 * 进程的绑定. */
-	int harts[MAX_HARTS];
-	int hart_count = host_online_harts(harts, MAX_HARTS);
+	int harts[HOST_MAX_HARTS];
+	int hart_count = host_online_harts(harts, HOST_MAX_HARTS);
 	if (hart_count < 0) {
 		fprintf(stderr, "sched_getaffinity: %s\n", strerror(errno));
 		return 2;
@@ -442,13 +404,14 @@ int main(
 	}
 	memset(ctl, 0, sizeof(*ctl));
 
-	uint64_t enclave_id						  = 0;
-	struct tee_enclave_token_args create_args = {
-		.enclave_id = 0,
-		.token		= MGMT_TOKEN,
+	uint64_t enclave_id				   = 0;
+	struct tee_create_args create_args = {
+		.token		  = MGMT_TOKEN,
+		.payload_ptr  = (uint64_t)(uintptr_t)payload,
+		.payload_size = payload_sz,
 	};
-	if (host_ioctl(fd, TEE_IOC_CREATE_EX, &create_args) < 0) {
-		fprintf(stderr, "CREATE_EX: %s\n", strerror(errno));
+	if (host_ioctl(fd, TEE_IOC_CREATE, &create_args) < 0) {
+		fprintf(stderr, "CREATE: %s\n", strerror(errno));
 		free(payload);
 		close(fd);
 		return 1;
@@ -457,17 +420,15 @@ int main(
 	printf("[info] enclave %lu created\n\n", (unsigned long)enclave_id);
 
 	/* 各请求方都携带正确令牌, 故失败只可能出自占用判定的处置, 而非令牌校验. */
-	struct tee_enclave_args args = {
-		.enclave_id			= enclave_id,
-		.enter.payload_ptr	= (uint64_t)(uintptr_t)payload,
-		.enter.payload_size = payload_sz,
-		.enter.argc			= 0,
-		.enter.argv_ptr		= 0,
-		.token				= MGMT_TOKEN,
+	struct tee_enclave_run_args args = {
+		.enclave_id	 = enclave_id,
+		.token		 = MGMT_TOKEN,
+		.max_seconds = 0,
 	};
-	struct tee_enclave_token_args resume_args = {
-		.enclave_id = enclave_id,
-		.token		= MGMT_TOKEN,
+	struct tee_enclave_run_args resume_args = {
+		.enclave_id	 = enclave_id,
+		.token		 = MGMT_TOKEN,
+		.max_seconds = 0,
 	};
 
 	int req_harts[MAX_REQUESTERS];
@@ -508,7 +469,7 @@ int main(
 		printf(
 			"[info] the enclave returned %s after the ENTER phase, the RESUME case "
 			"needs a payload that suspends\n",
-			run_state_name(TEE_RUN_STATE(ctl->rc[0]))
+			host_run_state_name(TEE_RUN_STATE(ctl->rc[0]))
 		);
 	} else {
 		printf(
@@ -519,7 +480,7 @@ int main(
 
 	/* 清理: 终止飞地. TEE_IOC_SHUTDOWN 为 _IOW, 驱动 copy_from_user 读取
 	 * struct tee_enclave_token_args (目标飞地编号 + 管理令牌); 本飞地由
-	 * TEE_IOC_CREATE_EX 创建, 令牌即 MGMT_TOKEN. 载荷已自行退出时槽位随之释放, 此处
+	 * TEE_IOC_CREATE 创建, 令牌即 MGMT_TOKEN. 载荷已自行退出时槽位随之释放, 此处
 	 * 只能因查不到编号而返回 EIO, 属正常情况. */
 	struct tee_enclave_token_args sd_args = {
 		.enclave_id = enclave_id,
@@ -535,7 +496,7 @@ int main(
 				  mem_before.free_total == mem_after.free_total &&
 				  mem_before.max_contiguous == mem_after.max_contiguous;
 	printf(
-		"[info] memory pool free partitions: before %lu (max contiguous %lu), after "
+		"[info] memory pool avail partitions: before %lu (max contiguous %lu), after "
 		"%lu (max contiguous %lu)\n",
 		(unsigned long)mem_before.free_total,
 		(unsigned long)mem_before.max_contiguous,

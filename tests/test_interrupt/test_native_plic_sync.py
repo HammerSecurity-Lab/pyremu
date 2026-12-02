@@ -18,7 +18,7 @@ from __future__ import annotations
 import pytest
 
 from pyremu import configs_gen
-from pyremu.interrupt.plic import (
+from pyremu.interrupt.consts import (
     PLIC_CONTEXT_BASE,
     PLIC_CONTEXT_STRIDE,
     PLIC_ENABLE_BASE,

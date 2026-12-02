@@ -25,8 +25,13 @@ mod abi;
 mod man;
 
 /// 与 sittim 共用的自旋锁。
-#[path = "../../../src/sync_aux.rs"]
-mod sync_aux;
+#[path = "../../../src/prim/sync.rs"]
+mod sync;
+
+/// 自旋锁在 sittim 中的模块路径为 `prim::sync`, 本模块按同一路径提供。
+mod prim {
+	pub(crate) use crate::sync;
+}
 
 /// 与 sittim 共用的操作表定义, 本模块负责填写它。
 #[allow(dead_code)]
@@ -41,7 +46,8 @@ mod table;
 use core::mem::MaybeUninit;
 
 use abi::{
-	GetterFn, InitFn, MODULE_NAME_LEN, ModuleDesc, ModuleInterface, SYSCALL_TABLE_LEN, SyscallTable,
+	GetterFn, InitFn, MODULE_NAME_LEN, ModuleDesc, ModuleInterface,
+	SYSCALL_TABLE_LEN, SyscallTable,
 };
 use man::Manager;
 use vfs_ops::VfsOps;

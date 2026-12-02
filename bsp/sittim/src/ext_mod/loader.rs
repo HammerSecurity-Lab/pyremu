@@ -13,14 +13,15 @@ use super::transport::Transport;
 use crate::attest;
 use crate::constants::{
 	ATTEST_ENABLE, CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_DATA, ENCLAVE_MEM_ATTR_INSTR,
-	ENCLAVE_MODULE_LOAD_VA_INIT, EXT_MODS_VAS_SIZE, PAGE_SIZE, PTE_R, PTE_W, PTE_X, SIG_LEN,
+	ENCLAVE_MODULE_LOAD_VA_INIT, EXT_MODS_VAS_SIZE, PAGE_SIZE, PTE_R, PTE_W, PTE_X,
+	SIG_LEN,
 };
 use crate::context;
 use crate::mem;
 use crate::paging;
 use crate::prim::arith::align_up;
 use crate::prim::string::memset;
-use crate::sync_aux::SpinLock;
+use crate::prim::sync::SpinLock;
 
 /// 模块取入失败的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,8 +181,10 @@ fn load_image(
 	// 描述块核对早于验签与改判: 映像声明的布局与本侧的约定不符时不予接受, 映像因而不会
 	// 取得可执行权限, 它的入口一次也不会被调用。映像在核对之前已全部写入本飞地自己的
 	// 缓冲区, 故按字节读出不含未定义的读取。
-	let image = unsafe { core::slice::from_raw_parts(va as *const u8, size as usize) };
-	let desc = parse_image_desc(image, MODULE_SLOT_SIZE).map_err(LoadError::BadImageDesc)?;
+	let image =
+		unsafe { core::slice::from_raw_parts(va as *const u8, size as usize) };
+	let desc = parse_image_desc(image, MODULE_SLOT_SIZE)
+		.map_err(LoadError::BadImageDesc)?;
 
 	// 描述块声明的可写数据起始偏移即本飞地建映射时所用的可执行部分长度: 映像本体的
 	// 字节数与 `data_class_off` 两项核对合起来给出该等式
@@ -201,7 +204,8 @@ fn load_image(
 		return Err(LoadError::MapFailed);
 	}
 
-	let init: InitFn = unsafe { core::mem::transmute((va + (desc.entry as u64)) as *const ()) };
+	let init: InitFn =
+		unsafe { core::mem::transmute((va + (desc.entry as u64)) as *const ()) };
 
 	let getter = unsafe { init(manager) };
 
@@ -271,13 +275,16 @@ fn open_img_recv_buf(size: u64) -> Result<(u64, u64), LoadError> {
 	}
 
 	let exec_pa = mem::alloc_adjacent_pages(exec_pages, ENCLAVE_MEM_ATTR_DATA);
-	if exec_pa == !0u64 || !mem::map_pages_at(va, exec_pa, exec_pages, PTE_R | PTE_W) {
+	if exec_pa == !0u64 || !mem::map_pages_at(va, exec_pa, exec_pages, PTE_R | PTE_W)
+	{
 		return Err(LoadError::MapFailed);
 	}
 
 	if rw_pages != 0 {
 		let rw_pa = mem::alloc_adjacent_pages(rw_pages, ENCLAVE_MEM_ATTR_DATA);
-		if rw_pa == !0u64 || !mem::map_pages_at(va + exec_len, rw_pa, rw_pages, PTE_R | PTE_W) {
+		if rw_pa == !0u64
+			|| !mem::map_pages_at(va + exec_len, rw_pa, rw_pages, PTE_R | PTE_W)
+		{
 			return Err(LoadError::MapFailed);
 		}
 	}

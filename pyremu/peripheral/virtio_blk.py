@@ -22,7 +22,22 @@ from collections.abc import Callable
 import os
 
 from pyremu.memory.bus import Device
-from pyremu.peripheral.virtio_mmio import (
+from pyremu.peripheral.consts import (
+    VIRTIO_BLK_CFG_CAPACITY,
+    VIRTIO_BLK_CHAIN_MAX_DESC,
+    VIRTIO_BLK_DEVICE_FEATURES,
+    VIRTIO_BLK_IRQ,
+    VIRTIO_BLK_OUTHDR_SIZE,
+    VIRTIO_BLK_QUEUE_NUM_MAX,
+    VIRTIO_BLK_S_IOERR,
+    VIRTIO_BLK_S_OK,
+    VIRTIO_BLK_S_UNSUPP,
+    VIRTIO_BLK_SECTOR_SIZE,
+    VIRTIO_BLK_T_DISCARD,
+    VIRTIO_BLK_T_FLUSH,
+    VIRTIO_BLK_T_IN,
+    VIRTIO_BLK_T_OUT,
+    VIRTIO_BLK_T_WRITE_ZEROES,
     VIRTIO_F_RING_EVENT_IDX,
     VIRTIO_F_RING_INDIRECT_DESC,
     VIRTIO_F_VERSION_1,
@@ -56,18 +71,20 @@ from pyremu.peripheral.virtio_mmio import (
     VIRTIO_STATUS_DRIVER_OK,
     VIRTIO_STATUS_FAILED,
     VIRTIO_STATUS_FEATURES_OK,
-    VirtioMMIO,
-    VirtioMMIOConfig,
-    VirtqDesc,
-    VirtQueue,
     VRING_DESC_F_INDIRECT,
     VRING_DESC_F_NEXT,
     VRING_DESC_F_WRITE,
 )
+from pyremu.peripheral.virtio_mmio import (
+    VirtioMMIO,
+    VirtioMMIOConfig,
+    VirtqDesc,
+    VirtQueue,
+)
 from pyremu.utils.mask import mask32
 
 __all__ = [
-    "SECTOR_SIZE",
+    "VIRTIO_BLK_SECTOR_SIZE",
     "VIRTIO_BLK_CFG_CAPACITY",
     "VIRTIO_BLK_IRQ",
     "VIRTIO_BLK_S_IOERR",
@@ -116,54 +133,6 @@ __all__ = [
     "VRING_DESC_F_NEXT",
     "VRING_DESC_F_WRITE",
 ]
-
-# virtio-blk 配置空间 (offset 0x100+)
-VIRTIO_BLK_CFG_CAPACITY = 0x000
-
-
-#  virtio-blk 请求类型
-VIRTIO_BLK_T_IN = 0
-VIRTIO_BLK_T_OUT = 1
-VIRTIO_BLK_T_FLUSH = 4
-VIRTIO_BLK_T_DISCARD = 11
-VIRTIO_BLK_T_WRITE_ZEROES = 13
-
-
-#  virtio-blk 响应状态
-VIRTIO_BLK_S_OK = 0
-VIRTIO_BLK_S_IOERR = 1
-VIRTIO_BLK_S_UNSUPP = 2
-
-
-SECTOR_SIZE = 512
-
-
-#  PLIC 中断源号
-VIRTIO_BLK_IRQ = 1
-
-# 请求头 (virtio_blk_outhdr) 的固定长度
-_BLK_OUTHDR_SIZE = 16
-
-# 一条请求的描述符链长度: 请求头、数据缓冲区、状态字节
-_BLK_CHAIN_MAX_DESC = 128
-
-# 单个 virtqueue 支持的描述符数上限, 经 QUEUE_NUM_MAX 报告给驱动
-_BLK_QUEUE_NUM_MAX = 256
-
-# 本设备支持的 feature (64-bit)
-#
-# VIRTIO_F_RING_EVENT_IDX (bit 29) 刻意不声明: 若声明, 受调试程序的内核驱动会走
-# event-index 通知抑制路径 needs_kick = vring_need_event(avail_event, new, old),
-# 而设备侧从不更新 used ring 的 avail_event 字段 (始终为 0), 使第二个及之后的
-# 缓冲区不再写 QueueNotify, 内核永远等不到 I/O 完成。不声明时驱动退回 flags 模式
-# (检查 VRING_USED_F_NO_NOTIFY), 该 flag 设备侧同样从不置位,
-# 故每次添加缓冲区仍会写 QueueNotify。
-#
-# VIRTIO_F_RING_INDIRECT_DESC (bit 28) 同样不声明: 若声明, 驱动可使用间接描述符,
-# 但描述符链遍历不实现间接表, 遇到带 INDIRECT 标志的描述符会因缺失
-# NEXT 标志而失败,
-# 内核取不到 ext4 superblock 后 VFS panic。
-_DEVICE_FEATURES = VIRTIO_F_VERSION_1
 
 
 class VirtIOBlock(Device):
@@ -224,15 +193,15 @@ class VirtIOBlock(Device):
         self.mmio = VirtioMMIO(
             VirtioMMIOConfig(
                 dev_id=0x2,  # block device
-                dev_feats=_DEVICE_FEATURES,
+                dev_feats=VIRTIO_BLK_DEVICE_FEATURES,
                 queue_num=1,
-                max_queue_num=_BLK_QUEUE_NUM_MAX,
+                max_queue_num=VIRTIO_BLK_QUEUE_NUM_MAX,
                 read_fn=mem_read,
                 write_fn=mem_write,
                 irq=irq,
                 irq_resp_fn=on_irq,
                 cfg_space_data=self._build_config_space(),
-                chain_max_desc=_BLK_CHAIN_MAX_DESC,
+                chain_max_desc=VIRTIO_BLK_CHAIN_MAX_DESC,
             )
         )
 
@@ -298,7 +267,7 @@ class VirtIOBlock(Device):
     @property
     def capacity_sectors(self) -> int:
         """磁盘容量, 以扇区计. 即 virtio-blk 配置空间的首个字段."""
-        return self._disk_size // SECTOR_SIZE
+        return self._disk_size // VIRTIO_BLK_SECTOR_SIZE
 
     def _build_config_space(self) -> bytes:
         """按当前容量构造配置空间的字节映像: 容量以扇区计, 小端 64 位."""
@@ -322,14 +291,14 @@ class VirtIOBlock(Device):
             used ring 的写入字节数, 故此处恒返回 0, 与抽取前的行为一致.
         """
         hdr_desc = chain[0]
-        if hdr_desc.length < _BLK_OUTHDR_SIZE or len(chain) < 2:
+        if hdr_desc.length < VIRTIO_BLK_OUTHDR_SIZE or len(chain) < 2:
             return False, 0
 
         # 数据段可以跨多个描述符, 最末一个描述符承载状态字节.
         data_descs = chain[1:-1]
         status_addr = chain[-1].addr
 
-        hdr_data = self._mem_read_chunk(hdr_desc.addr, _BLK_OUTHDR_SIZE)
+        hdr_data = self._mem_read_chunk(hdr_desc.addr, VIRTIO_BLK_OUTHDR_SIZE)
         req_type = int.from_bytes(hdr_data[0:4], "little")
         sector = int.from_bytes(hdr_data[8:16], "little")
 
@@ -355,7 +324,7 @@ class VirtIOBlock(Device):
         total = sum(desc.length for desc in descs)
         if total <= 0:
             return True
-        offset = sector * SECTOR_SIZE
+        offset = sector * VIRTIO_BLK_SECTOR_SIZE
         if offset >= self._disk_size:
             data = b"\x00" * total
         else:
@@ -379,7 +348,7 @@ class VirtIOBlock(Device):
         )
         if not data:
             return True
-        offset = sector * SECTOR_SIZE
+        offset = sector * VIRTIO_BLK_SECTOR_SIZE
         os.pwrite(self._fd, data, offset)
         end = offset + len(data)
         if end > self._disk_size:

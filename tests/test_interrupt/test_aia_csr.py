@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import pytest
 
+from pyremu.basic_types.exceptions import CsrAccessError
 from pyremu.configs_gen import PYREMU_AIA
 from pyremu.core.hart import RiscvMode
-from pyremu.core.registers import check_csr_access, csr_bank, CsrAccessError
+from pyremu.core.registers import check_csr_access, csr_bank
 from pyremu.emu.hart import Hart
 from pyremu.memory.bus import Bus
 from pyremu.utils.mask import mask32

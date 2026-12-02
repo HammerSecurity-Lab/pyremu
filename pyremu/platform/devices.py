@@ -6,9 +6,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from pyremu.memory.bus import Bus, Device
 from pyremu.peripheral import (
@@ -22,13 +22,86 @@ from pyremu.peripheral import (
     VirtIOBlock,
     VirtIONet,
 )
-from pyremu.peripheral.power_ctrl import PowerRequest
-from pyremu.peripheral.virtio_net import (
+from pyremu.peripheral.consts import (
     DEFAULT_VIRTIO_NET_M_MAC,
     DEFAULT_VIRTIO_NET_S_MAC,
 )
+from pyremu.peripheral.power_ctrl import PowerRequest
 from pyremu.peripheral.watchdog import HartWatchdog
 from pyremu.platform.config import PlatformConfig
+
+
+@runtime_checkable
+class ConsoleDevice(Protocol):
+    """控制台设备: 可包装物理写路径, 供终端输入输出桥接使用."""
+
+    def wrap_phy_write(self, hart_id: int, write: Callable) -> Callable: ...
+
+
+@runtime_checkable
+class StoppableDevice(Protocol):
+    """需要显式停止的后台设备."""
+
+    def stop(self) -> None: ...
+
+
+@runtime_checkable
+class ResettableDevice(Protocol):
+    """可清除运行期状态的设备."""
+
+    def reset(self) -> None: ...
+
+
+class DeviceSet(Mapping[str, Device]):
+    """设备名到实例的映射, 并提供按能力给出的视图.
+
+    其余模块经 ``console``、``stoppable`` 与 ``resettable`` 取用设备, 新增一种
+    外设时不必在调用方增加字段或分支. 映射本身保持只读; ``set_device`` 供需要
+    替换或移除设备的调试路径使用.
+    """
+
+    def __init__(self, devices: Mapping[str, Device]) -> None:
+        self._devices: dict[str, Device] = dict(devices)
+
+    def __getitem__(self, key: str) -> Device:
+        return self._devices[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._devices)
+
+    def __len__(self) -> int:
+        return len(self._devices)
+
+    def set_device(self, name: str, device: Device | None) -> None:
+        """替换或移除一个设备; ``device`` 为 None 时移除."""
+        if device is None:
+            self._devices.pop(name, None)
+        else:
+            self._devices[name] = device
+
+    @property
+    def console(self) -> ConsoleDevice | None:
+        """控制台设备; 未注册时返回 None."""
+        dev = self._devices.get("uart")
+        return dev if isinstance(dev, ConsoleDevice) else None
+
+    @property
+    def stoppable(self) -> tuple[StoppableDevice, ...]:
+        """需要在关闭时停止的设备."""
+        return tuple(
+            dev
+            for dev in self._devices.values()
+            if isinstance(dev, StoppableDevice)
+        )
+
+    @property
+    def resettable(self) -> tuple[ResettableDevice, ...]:
+        """需要清除运行期状态的设备."""
+        return tuple(
+            dev
+            for dev in self._devices.values()
+            if isinstance(dev, ResettableDevice)
+        )
 
 
 @dataclass(slots=True)
@@ -82,8 +155,8 @@ def _create_virtio_net(
     return net
 
 
-def build_peripherals(ctx: DeviceBuildContext) -> dict[str, Device]:
-    """按平台配置创建并注册全部外设, 返回设备名到实例的映射.
+def build_peripherals(ctx: DeviceBuildContext) -> DeviceSet:
+    """按平台配置创建并注册全部外设, 返回设备集合.
 
     基址取 0 的设备跳过; 消费的键与 SetupOps 的公开字段一一对应.
     """
@@ -161,4 +234,4 @@ def build_peripherals(ctx: DeviceBuildContext) -> dict[str, Device]:
         )
         ctx.bus.add_device(p.boot_addr_base, boot_addr)
         devices["boot_addr"] = boot_addr
-    return devices
+    return DeviceSet(devices)

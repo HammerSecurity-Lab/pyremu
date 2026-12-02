@@ -279,10 +279,10 @@ class ExecutionOps(SharedAttrs):
             True 表示继续运行 — 引擎按地址断点停下而条件不成立时, 越过
             该指令后继续; False 表示把控制交还给 REPL.
         """
-        reason = self._emu._run_stop_reason
-        if self._emu._native_stop_flag.value != 0:
+        reason = self._emu._exec.stop_reason
+        if self._emu._exec.stop_flag.value != 0:
             # Ctrl+Q 事件 — 全部 hart 已暂停, 消费标志后回到 REPL.
-            self._emu._native_stop_flag.value = 0
+            self._emu._exec.stop_flag.value = 0
         if reason == RunStopReason.SHUTDOWN:
             self._console.print(
                 "[dim]受调试程序请求关机 — 执行停止; 用 restart 重新运行[/]"

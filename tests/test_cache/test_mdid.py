@@ -4,12 +4,9 @@
 
 import pytest
 
+from pyremu.basic_types.exceptions import AccessFaultError, MemoryAccessError
 from pyremu.configs_aux import cfg_bool
 from pyremu.core.hart import RatifiedHartAttrs, RiscvMode
-from pyremu.core.mem_check_aux import (
-    AccessFaultError,
-    MemoryAccessError,
-)
 from pyremu.core.trap_def import trap_cause_code, TrapType
 from pyremu.emu.hart import Hart
 from pyremu.memory.bus import Bus

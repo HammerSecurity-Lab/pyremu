@@ -36,40 +36,29 @@ import threading
 from typing import Callable, IO
 
 from pyremu.memory.bus import Device
-
-# PLIC 中断源编号
-UART_IRQ = 10
-# 标准输出连续不可写时的重试上限. 达到上限仍有待发字节时丢弃并计数,
-TX_RETRY_LIMIT = 4
-# 调试用发送字节缓冲的上限; 超出后丢弃最旧的字节.
-TX_LOG_LIMIT = 1 << 16
-# 寄存器偏移
-REG_TXDATA = 0x00
-REG_RXDATA = 0x04
-REG_TXCTRL = 0x08
-REG_RXCTRL = 0x0C
-REG_IE = 0x10
-REG_IP = 0x14
-REG_DIV = 0x18
-
-# IP 位
-IP_TXWM = 1 << 0  # TX FIFO 占用 < txcnt
-IP_RXWM = 1 << 1  # RX FIFO 占用 > rxcnt
-
-# RX FIFO 固定大小
-RX_FIFO_SIZE = 32
-
-# RXDATA 状态位 (SiFive 硬件兼容)
-UART_RXFIFO_EMPTY = 1 << 31  # RX FIFO 空标志 (bit31=1 表示无数据)
-
+from pyremu.peripheral.consts import (
+    UART_IP_RXWM,
+    UART_IP_TXWM,
+    UART_REG_DIV,
+    UART_REG_IE,
+    UART_REG_IP,
+    UART_REG_RXCTRL,
+    UART_REG_RXDATA,
+    UART_REG_TXCTRL,
+    UART_REG_TXDATA,
+    UART_RX_FIFO_SIZE,
+    UART_RXFIFO_EMPTY,
+    UART_TX_LOG_LIMIT,
+    UART_TX_RETRY_LIMIT,
+)
 
 # 只读寄存器偏移到取值函数的映射; IP 在读取时计算, 不在写入时置位.
 _READ_REG_FIELDS = {
-    REG_TXCTRL: lambda uart: uart._txctrl,
-    REG_RXCTRL: lambda uart: uart._rxctrl,
-    REG_IE: lambda uart: uart._ie,
-    REG_IP: lambda uart: uart._ip_value(),
-    REG_DIV: lambda uart: uart._div,
+    UART_REG_TXCTRL: lambda uart: uart._txctrl,
+    UART_REG_RXCTRL: lambda uart: uart._rxctrl,
+    UART_REG_IE: lambda uart: uart._ie,
+    UART_REG_IP: lambda uart: uart._ip_value(),
+    UART_REG_DIV: lambda uart: uart._div,
 }
 
 
@@ -100,9 +89,11 @@ class UART(Device):
         self._div: int = 0
 
         # 数据 buffer
-        self._tx_buf: deque[int] = deque(maxlen=TX_LOG_LIMIT)  # 最近的发送字节
+        self._tx_buf: deque[int] = deque(
+            maxlen=UART_TX_LOG_LIMIT
+        )  # 最近的发送字节
         # RX FIFO — 固定 8 字节
-        self._rx_fifo: list[int] = []  # 待接收字节 (len <= RX_FIFO_SIZE)
+        self._rx_fifo: list[int] = []  # 待接收字节 (len <= UART_RX_FIFO_SIZE)
         # daemon reader 线程与主线程共享 _rx_fifo
         self._rx_lock = threading.Lock()
 
@@ -176,7 +167,7 @@ class UART(Device):
         """把待发送字节非阻塞提交到标准输出.
 
         标准输出不可写时保留剩余字节, 由调用方在可写后再次调用; 连续
-        TX_RETRY_LIMIT 次没有进展时丢弃剩余字节并计数, 不阻塞执行线程.
+        UART_TX_RETRY_LIMIT 次没有进展时丢弃剩余字节并计数, 不阻塞执行线程.
         """
         with self._tx_lock:
             while self._tx_pending:
@@ -195,7 +186,7 @@ class UART(Device):
                 self._tx_retry = 0
                 return
             self._tx_retry += 1
-            if self._tx_retry < TX_RETRY_LIMIT:
+            if self._tx_retry < UART_TX_RETRY_LIMIT:
                 return
             self._tx_dropped_bytes += len(self._tx_pending)
             self._tx_pending.clear()
@@ -276,7 +267,7 @@ class UART(Device):
         stdin, 数据留在内核 tty 缓冲的流量控制.
         """
         with self._rx_lock:
-            return len(self._rx_fifo) < RX_FIFO_SIZE
+            return len(self._rx_fifo) < UART_RX_FIFO_SIZE
 
     def set_rx_room_notifier(self, notifier: Callable[[], None] | None) -> None:
         """绑定 FIFO 空出槽位时的回调, None 解绑.
@@ -306,11 +297,11 @@ class UART(Device):
         """
         ip = 0
         if ((self._txctrl >> 16) & 0x7) > 0:
-            ip |= IP_TXWM
+            ip |= UART_IP_TXWM
         rxcnt = (self._rxctrl >> 16) & 0x7
         with self._rx_lock:
             if len(self._rx_fifo) > rxcnt:
-                ip |= IP_RXWM
+                ip |= UART_IP_RXWM
         return ip
 
     def irq_asserted(self) -> bool:
@@ -357,7 +348,7 @@ class UART(Device):
         accepted = 0
         with self._rx_lock:
             for b in data:
-                if len(self._rx_fifo) >= RX_FIFO_SIZE:
+                if len(self._rx_fifo) >= UART_RX_FIFO_SIZE:
                     # TODO: 问题在于有可能是队列事先已经满了，而不是从空变到满
                     break
                 self._rx_fifo.append(b)
@@ -377,7 +368,7 @@ class UART(Device):
         self._publish_state()
 
     def tx_data(self) -> bytes:
-        """返回最近的发送字节 (调试用, 最多 TX_LOG_LIMIT 个)."""
+        """返回最近的发送字节 (调试用, 最多 UART_TX_LOG_LIMIT 个)."""
         return bytes(self._tx_buf)
 
     def tx_clear(self) -> None:
@@ -404,9 +395,9 @@ class UART(Device):
         self._write_reg(offset, val)
 
     def _read_reg(self, offset: int) -> int:
-        if offset == REG_RXDATA:
+        if offset == UART_REG_RXDATA:
             return self._read_rxdata()
-        if offset == REG_TXDATA:
+        if offset == UART_REG_TXDATA:
             # TXDATA 只写; full 位即 bit31, 恒 0 — 写入即输出, TX FIFO 恒为空
             return 0
         reader = _READ_REG_FIELDS.get(offset)
@@ -423,30 +414,30 @@ class UART(Device):
         return b
 
     def _write_reg(self, offset: int, val: int) -> None:
-        if offset == REG_TXDATA:
+        if offset == UART_REG_TXDATA:
             self._accept_tx_byte(self._current_writer, val & 0xFF)
             return
-        if offset == REG_TXCTRL:
+        if offset == UART_REG_TXCTRL:
             self._txctrl = val
             # txcnt (bits[18:16]) 是 txwm 的比较阈值, 其变化可直接改变中断触发
             # 条件 — 若 IE.txwm 已使能, 此处需立即拉高或拉低 PLIC 中断线,
             # 因为驱动 probe 先写 txcnt 后开中断的顺序不可假设.
             self._publish_state()
             return
-        if offset == REG_RXCTRL:
+        if offset == UART_REG_RXCTRL:
             self._rxctrl = val
             # rxcnt (bits[18:16]) 是 IP.rxwm 的比较阈值, 其变化可直接改变
             # 中断触发条件 — 与 TXCTRL 路径同理, 写后必须同步 PLIC 中断线.
             self._publish_state()
             return
-        if offset == REG_IE:
+        if offset == UART_REG_IE:
             self._ie = val & 3
             self._publish_state()
             return
-        if offset == REG_IP:
+        if offset == UART_REG_IP:
             # SiFive spec: IP 为只读的电平状态寄存器, 写入忽略.
             return
-        if offset == REG_DIV:
+        if offset == UART_REG_DIV:
             self._div = val & 0xFFFF
             return
         # 忽略未定义偏移的写入

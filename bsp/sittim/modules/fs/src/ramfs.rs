@@ -12,10 +12,10 @@
 
 use core::cmp;
 
-use crate::sync_aux::SpinLock;
+use crate::prim::sync::SpinLock;
 use crate::vfs_ops::{
-	AT_REMOVEDIR, O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC, VFS_KIND_DIR, VFS_KIND_FILE, VfsStat,
-	VfsStatus, mode_writable,
+	AT_REMOVEDIR, O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC, VFS_KIND_DIR,
+	VFS_KIND_FILE, VfsStat, VfsStatus, mode_writable,
 };
 
 //  容量与哨兵
@@ -130,7 +130,11 @@ fn dtype_of(kind: u8) -> u8 {
 /// [`NotDir`](VfsStatus::NotDir)。*is_create* 为真时把缺失的名字建立为空目录, 为假时遇到
 /// 缺失的名字返回 [`NoEntry`](VfsStatus::NoEntry); 名字达到 [`NAME_MAX`] 时返回
 /// [`NameTooLong`](VfsStatus::NameTooLong), 节点用尽时返回 [`NoMemory`](VfsStatus::NoMemory)。
-fn resolve(fs: &mut VfsState, path: &[u8], is_create: bool) -> Result<i16, VfsStatus> {
+fn resolve(
+	fs: &mut VfsState,
+	path: &[u8],
+	is_create: bool,
+) -> Result<i16, VfsStatus> {
 	let mut cur: i16 = 0;
 	let mut i = 0usize;
 	while i < path.len() {
@@ -250,7 +254,10 @@ fn as_dir(fs: &VfsState, node: i16) -> Result<i16, VfsStatus> {
 ///
 /// 路径中间的名字没有命中返回 [`NoEntry`](VfsStatus::NoEntry), 命中的节点不是目录返回
 /// [`NotDir`](VfsStatus::NotDir)。
-fn split_target<'a>(fs: &mut VfsState, path: &'a [u8]) -> Result<PathTarget<'a>, VfsStatus> {
+fn split_target<'a>(
+	fs: &mut VfsState,
+	path: &'a [u8],
+) -> Result<PathTarget<'a>, VfsStatus> {
 	let (dir_path, name) = split_path(path)?;
 	let dir = resolve(fs, dir_path, false)?;
 	let dir = as_dir(fs, dir)?;
@@ -295,7 +302,13 @@ fn alloc_node(fs: &mut VfsState, kind: u8, mode: u32) -> i16 {
 }
 
 /// 在 *parent* 目录下创建名为 *name* 的孩子, 返回其下标; 失败返回 NIL。
-fn create_child(fs: &mut VfsState, parent: i16, name: &[u8], kind: u8, mode: u32) -> i16 {
+fn create_child(
+	fs: &mut VfsState,
+	parent: i16,
+	name: &[u8],
+	kind: u8,
+	mode: u32,
+) -> i16 {
 	let child = alloc_node(fs, kind, mode);
 	if child == NIL {
 		return NIL;
@@ -321,7 +334,8 @@ fn find_child(fs: &VfsState, dir: i16, name: &[u8]) -> i16 {
 	let mut child = fs.nodes[dir as usize].first_child;
 	while child != NIL {
 		let node = &fs.nodes[child as usize];
-		if (node.name_len as usize) == name.len() && &node.name[..name.len()] == name {
+		if (node.name_len as usize) == name.len() && &node.name[..name.len()] == name
+		{
 			return child;
 		}
 		child = node.next_sibling;
@@ -341,9 +355,11 @@ fn remove_child(fs: &mut VfsState, parent: i16, target: i16) {
 			continue;
 		}
 		if prev == NIL {
-			fs.nodes[parent as usize].first_child = fs.nodes[child as usize].next_sibling;
+			fs.nodes[parent as usize].first_child =
+				fs.nodes[child as usize].next_sibling;
 		} else {
-			fs.nodes[prev as usize].next_sibling = fs.nodes[child as usize].next_sibling;
+			fs.nodes[prev as usize].next_sibling =
+				fs.nodes[child as usize].next_sibling;
 		}
 		return;
 	}
@@ -361,7 +377,13 @@ fn truncate_node(fs: &mut VfsState, idx: i16, len: u64) {
 
 /// 从文件 *idx* 的 *offset* 处读取至多 *len* 字节到载荷缓冲区 *buf*,
 /// 返回实际读取的字节数。
-unsafe fn read_file(fs: &VfsState, idx: i16, offset: u64, buf: *mut u8, len: u64) -> u64 {
+unsafe fn read_file(
+	fs: &VfsState,
+	idx: i16,
+	offset: u64,
+	buf: *mut u8,
+	len: u64,
+) -> u64 {
 	let node = &fs.nodes[idx as usize];
 	if offset >= (node.size as u64) {
 		return 0;
@@ -494,7 +516,8 @@ pub fn inject_file(path: &[u8], data: &[u8]) -> bool {
 		return false;
 	}
 	truncate_node(&mut fs, node, 0);
-	(unsafe { write_file(&mut fs, node, 0, data.as_ptr(), data.len() as u64) }).is_ok()
+	(unsafe { write_file(&mut fs, node, 0, data.as_ptr(), data.len() as u64) })
+		.is_ok()
 }
 
 /// 取 *path* 的最后一个名字所指的节点; 未命中且 *flags* 含 [`O_CREAT`] 时按 *mode* 创建。
@@ -505,7 +528,12 @@ pub fn inject_file(path: &[u8], data: &[u8]) -> bool {
 /// 节点用尽时返回 [`NoMemory`](VfsStatus::NoMemory)。
 ///
 /// 本函数只取节点, 不按节点类别校验访问方向, 也不截断: 这两项由 [`open`] 完成。
-fn open_node(fs: &mut VfsState, path: &[u8], flags: u32, mode: u32) -> Result<i16, VfsStatus> {
+fn open_node(
+	fs: &mut VfsState,
+	path: &[u8],
+	flags: u32,
+	mode: u32,
+) -> Result<i16, VfsStatus> {
 	match split_target(fs, path)? {
 		// 最后一个名字只指代目录: O_CREAT 与 O_EXCL 判为已存在
 		PathTarget::Dir(dir, _) => {
@@ -581,7 +609,12 @@ pub fn resolve_path(path: &[u8]) -> Result<i16, VfsStatus> {
 
 /// 从文件 *node* 的 *offset* 处读取至多 *len* 字节到 *buf*, 返回实际读取的字节数。
 /// 节点不是文件时返回 [`IsDir`](VfsStatus::IsDir)。
-pub fn read(node: i16, offset: u64, buf: *mut u8, len: u64) -> Result<u64, VfsStatus> {
+pub fn read(
+	node: i16,
+	offset: u64,
+	buf: *mut u8,
+	len: u64,
+) -> Result<u64, VfsStatus> {
 	if !is_node_valid(node) {
 		return Err(VfsStatus::Invalid);
 	}
@@ -594,7 +627,12 @@ pub fn read(node: i16, offset: u64, buf: *mut u8, len: u64) -> Result<u64, VfsSt
 
 /// 向文件 *node* 的 *offset* 处写入 *buf*, 返回写入的字节数。节点不是文件时返回
 /// [`IsDir`](VfsStatus::IsDir)。
-pub fn write(node: i16, offset: u64, buf: *const u8, len: u64) -> Result<u64, VfsStatus> {
+pub fn write(
+	node: i16,
+	offset: u64,
+	buf: *const u8,
+	len: u64,
+) -> Result<u64, VfsStatus> {
 	if !is_node_valid(node) {
 		return Err(VfsStatus::Invalid);
 	}
@@ -653,7 +691,12 @@ pub fn truncate(node: i16, len: u64) -> VfsStatus {
 /// 节点不是目录时返回 [`NotDir`](VfsStatus::NotDir)。下标无效时返回
 /// [`Invalid`](VfsStatus::Invalid); 缓冲区容纳不下一个条目时同样返回 [`Invalid`], 使调用方
 /// 能够区分目录已读完与缓冲区过小。
-pub fn getdents(node: i16, pos: &mut u64, buf: *mut u8, count: u64) -> Result<u64, VfsStatus> {
+pub fn getdents(
+	node: i16,
+	pos: &mut u64,
+	buf: *mut u8,
+	count: u64,
+) -> Result<u64, VfsStatus> {
 	if !is_node_valid(node) {
 		return Err(VfsStatus::Invalid);
 	}
@@ -806,12 +849,13 @@ pub(crate) mod tests {
 	use std::sync::{Mutex, MutexGuard};
 
 	use super::{
-		DATA_ARENA, DT_DIR, DT_REG, MAX_NODES, NAME_MAX, VFS, VfsState, access, getdents, init,
-		inject_file, mkdir, open, read, resolve_path, stat, truncate, unlink, write,
+		DATA_ARENA, DT_DIR, DT_REG, MAX_NODES, NAME_MAX, VFS, VfsState, access,
+		getdents, init, inject_file, mkdir, open, read, resolve_path, stat,
+		truncate, unlink, write,
 	};
 	use crate::vfs_ops::{
-		AT_REMOVEDIR, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
-		VFS_KIND_DIR, VFS_KIND_FILE, VfsStat, VfsStatus,
+		AT_REMOVEDIR, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC,
+		O_WRONLY, VFS_KIND_DIR, VFS_KIND_FILE, VfsStat, VfsStatus,
 	};
 
 	/// 目录树与文件数据区是全局量, 用例依次取用。
@@ -902,9 +946,13 @@ pub(crate) mod tests {
 		let mut at = 0usize;
 		while at < buf.len() {
 			let base = buf.as_ptr();
-			let ino = unsafe { core::ptr::read_unaligned(base.add(at) as *const u64) };
-			let off = unsafe { core::ptr::read_unaligned(base.add(at + 8) as *const i64) };
-			let reclen = unsafe { core::ptr::read_unaligned(base.add(at + 16) as *const u16) };
+			let ino =
+				unsafe { core::ptr::read_unaligned(base.add(at) as *const u64) };
+			let off =
+				unsafe { core::ptr::read_unaligned(base.add(at + 8) as *const i64) };
+			let reclen = unsafe {
+				core::ptr::read_unaligned(base.add(at + 16) as *const u16)
+			};
 			let dtype = buf[at + 18];
 			assert!((reclen as usize) >= 20, "目录项长度放不下名称");
 			assert!((reclen as usize) % 8 == 0, "目录项长度未按 8 字节对齐");
@@ -1306,7 +1354,8 @@ pub(crate) mod tests {
 		assert_eq!(entries[1].dtype, DT_DIR);
 		assert_eq!(entries[1].off, 2);
 
-		let mut children: Vec<u64> = entries[2..].iter().map(|entry| entry.ino).collect();
+		let mut children: Vec<u64> =
+			entries[2..].iter().map(|entry| entry.ino).collect();
 		children.sort();
 		let mut expected = vec![(f1 as u64) + 1, (f2 as u64) + 1];
 		expected.sort();

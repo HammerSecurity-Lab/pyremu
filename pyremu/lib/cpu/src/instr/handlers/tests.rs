@@ -357,16 +357,10 @@ fn with_exec<R>(
 		Box::new([]),
 	);
 	let shared = SharedDevCtx {
-		virtio_base: 0,
-		virtio_raw: std::ptr::null_mut(),
-		plic: std::ptr::null_mut(),
-		aplic_base: 0,
-		aplic_eoi: std::ptr::null(),
-		aplic_num: 0,
+		devices: std::ptr::null(),
+		dev_num: 0,
 		addrs: dev.addrs,
-		num: dev.num,
-		uart: std::ptr::null(),
-		clint: irq as *const IrqCtx,
+		addrs_num: dev.num,
 	};
 	let bus = BusCtx::new(dev, irq, &shared);
 	let exec = ExecCtx {

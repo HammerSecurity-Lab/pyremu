@@ -40,10 +40,8 @@ static atomic_bool g_stop;
 /* ---- helpers ---- */
 
 static void die(const char *msg) {
-	fprintf(stderr, "tee_stress: %s (errno=%d)\n", msg, errno);
-	exit(EXIT_FAILURE);
+	host_die("tee_stress", msg);
 }
-
 
 /* ---- 单线程 enclave 生命周期 ---- */
 
@@ -60,9 +58,13 @@ static void *worker(void *arg) {
 		return NULL;
 	}
 
-	// 请求创建可信应用
-	uint64_t enclave_id = 0;
-	int rc				= ioctl(fd, TEE_IOC_CREATE, &enclave_id);
+	// 请求创建可信应用, 载荷在创建时交给 M 模式
+	struct tee_create_args cargs = {
+		.token		  = 0,
+		.payload_ptr  = (uint64_t)g_payload,
+		.payload_size = g_payload_size,
+	};
+	int rc = ioctl(fd, TEE_IOC_CREATE, &cargs);
 	if (rc < 0) {
 		if (errno == ENOMEM) {
 			atomic_fetch_add(&g_mem_exhausted, 1);
@@ -74,12 +76,11 @@ static void *worker(void *arg) {
 		return NULL;
 	}
 
-	struct tee_enclave_args args = {
-		.enclave_id			= enclave_id,
-		.enter.payload_ptr	= (uint64_t)g_payload,
-		.enter.payload_size = g_payload_size,
-		.enter.argc			= 0,
-		.enter.argv_ptr		= 0,
+	uint64_t enclave_id				 = cargs.enclave_id;
+	struct tee_enclave_run_args args = {
+		.enclave_id	 = enclave_id,
+		.token		 = 0,
+		.max_seconds = 0,
 	};
 
 	// 请求进入可信应用
@@ -175,7 +176,7 @@ int main(
 	if (ioctl(info_fd, TEE_IOC_GET_MEM, &mem) == 0) {
 		puts("=== TEE Enclave Concurrent Stress Test ===\n");
 		printf(
-			"[info] initial memory: free=%lu max_contiguous=%lu (2MiB units)\n\n",
+			"[info] initial memory: avail=%lu max_contiguous=%lu (2MiB units)\n\n",
 			mem.free_total, mem.max_contiguous
 		);
 	}

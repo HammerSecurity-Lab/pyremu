@@ -1,4 +1,3 @@
-pub(crate) mod aplic;
 pub(crate) mod clint;
 pub(crate) mod ext_line;
 pub(crate) mod imsic;
@@ -21,9 +20,8 @@ const MIE_MSIE: u64 = 1 << 3; // M 模式软件中断
 const MIE_SSIE: u64 = 1 << 1; // S 模式软件中断
 
 pub(crate) use imsic::{
-	imsic_consume_dirty, imsic_eip_set, imsic_reg_read, imsic_reg_write,
-	imsic_topei_claim_iid, imsic_topei_peek, sync_imsic_one,
-	IID_M_IPI, IID_S_IPI,
+	imsic_eip_set, imsic_reg_read, imsic_reg_write, imsic_topei_claim_iid,
+	imsic_topei_peek, sync_imsic_one, IID_M_IPI, IID_S_IPI,
 };
 
 pub(crate) fn check_pending_interrupts(state: &HartState) -> Option<(u64, bool)> {
@@ -81,7 +79,6 @@ pub(crate) fn compute_mtopi(state: &mut HartState, _mtime: u64) -> (u64, u8) {
 
 	// 1. IMSIC M 文件有挂起的中断时返回 IID=11, 即 MEI; 此处不区分 IPI 与外部中断,
 	//    具体原因码在读取 MTOPEI 时给出.
-	imsic_consume_dirty(&state.imsic_m);
 	let (raw, _) = imsic_topei_peek(&state.imsic_m);
 	if raw != 0 {
 		// IPI 与外部中断在此都返回 IID=11, 即 MEI.
@@ -113,7 +110,6 @@ pub(crate) fn compute_stopi(state: &mut HartState, mtime: u64) -> (u64, u8) {
 
 	// 1. IMSIC S 文件有挂起的中断时返回 IID=9, 即 SEI; 此处不区分 IPI 与外部中断,
 	//    具体原因码在读取 STOPEI 时给出.
-	imsic_consume_dirty(&state.imsic_s);
 	let (raw, _) = imsic_topei_peek(&state.imsic_s);
 	if raw != 0 {
 		// IPI 与外部中断在此都返回 IID=9, 即 SEI.

@@ -55,6 +55,7 @@ pyremu/
     run.py                  # RunOps — 单步与连续执行、停止原因
     wfi.py                  # WfiOps — 全部 hart 等待时的宿主侧空闲等待
     native.py               # NativeOps — 加速执行引擎的状态编组与调用
+    state.py                # ExecutionState 与 NativeState — 执行与引擎状态
     hart.py                 # Hart(HartWithRegs), exec_instr() 与 32 位指令的处理函数分发
 
   generic_ops/              # 后端无关的 Ops — 调用方唯一入口
@@ -78,7 +79,8 @@ pyremu/
     tlb.py, cache_base.py, l2cache.py, pmp.py
 
   interrupt/
-    controller.py, clint.py, plic.py, imsic.py, aplic.py, aia.py, irq_sink.py
+    controller.py, fabric.py, clint.py, plic.py, imsic.py, aplic.py, aia.py,
+    irq_sink.py
 
   peripheral/
     uart.py, spi.py, i2c.py, gpio.py, watchdog.py, crng.py,
@@ -126,7 +128,7 @@ pyremu/
 ### Data flow
 
 1. `utils/parse_bin.py` 的 `parse_firmware()` 用 LIEF 解析 ELF、PE 与纯二进制, 得到 `FirmwareImage` (entry_point + segments + symbols).
-2. `Emulator.__init__` 按 `PlatformConfig` 装配 Bus、引导 ROM、CLINT、中断控制器、外设与 hart, 随后初始化终端桥接与加速执行引擎的上下文.
+2. `Emulator.__init__` 按 `PlatformConfig` 装配 Bus、引导 ROM、中断控制器、外设与 hart: 中断控制器经 `InterruptFabric` 创建与接线, 外设经 `build_peripherals` 注册为 `DeviceSet`; 随后初始化终端桥接与加速执行引擎的上下文.
 3. `load_firmware(image, load_offset=0)` 将各段写入 RAM, 把各 hart 的 PC 设为入口地址, 并经 `set_boot_addrs()` 写入启动地址寄存器; 装载完成后刷新各 hart 的 itlb 与 dtlb.
 4. 可选: `build_default_dtb()` 生成设备树, `load_default_dtb()` / `load_dtb_file()` / `load_dtb_blob()` 写入 RAM 并把地址放入 `a1` (x11); `load_initrd()` 装载初始内存盘.
 5. 执行循环由 `emu/run.py` 的 `step()` 与 `run()` 承担: 每个未 halted 的 hart 取指并调用 `Hart.exec_instr(instr)`, 在指令边界检查中断并推进 CLINT 时钟. WFI 等待中的 hart 被跳过, 仅轮询中断.

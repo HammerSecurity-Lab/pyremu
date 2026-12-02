@@ -19,15 +19,13 @@ from pyremu.debug.disasm_view import (
     ctrl_flow_kind,
     ctrl_flow_kind_compressed,
 )
-from pyremu.debug.utils import (
-    check_rv64_addr,
-    read_pa_bytes,
-    read_va_bytes,
-)
+from pyremu.debug.utils import read_pa_bytes, read_va_bytes
 from pyremu.disasm import disasm
-from pyremu.memory.mmu import PTE_R, PTE_U, PTE_W, PTE_X, sv39_walk
+from pyremu.memory.consts import PTE_R, PTE_U, PTE_W, PTE_X
+from pyremu.memory.mmu import sv39_walk
 from pyremu.nexus import decode_fields
 from pyremu.utils.mask import mask64
+from pyremu.utils.math import check_rv64_addr
 from pyremu.utils.str_aux import dye_hexdump, hex_addr
 from pyremu.utils.wrapper import seize_val_err
 
@@ -214,10 +212,6 @@ class MemoryOps(SharedAttrs):
         data = read_pa_bytes(self._emu.bus, pa, size)
         return (pa, data) if data is not None else None
 
-    # ----------------------------------------------------------
-    #  反汇编辅助
-    # ----------------------------------------------------------
-
     def _fetch_and_disasm(self, pc: int) -> tuple[str, str] | None:
         """从 pc 取指并反汇编一条指令, 返回 (hex_str, asm_str).
 
@@ -237,10 +231,6 @@ class MemoryOps(SharedAttrs):
             self._warn(f"PC={hex_addr(v)} 地址未对齐, 可能导致取指失败")
         if not check_rv64_addr(v):
             self._warn(f"PC={hex_addr(v)} 超出 RV64 地址范围")
-
-    # ----------------------------------------------------------
-    #  PC 读/设
-    # ----------------------------------------------------------
 
     def cmd_pc(self, addr: str | None = None) -> None:
         """读/设 PC: pc (读取并反汇编), pc <addr> (设置)."""
@@ -340,10 +330,6 @@ class MemoryOps(SharedAttrs):
         elif _sstatus != 0:
             s_anno = f"SIE={(_sstatus >> 1) & 1} SPP={(_sstatus >> 8) & 1}"
         self._console.print(f"  {m_anno}    {s_anno}")
-
-    # ----------------------------------------------------------
-    #  反汇编命令
-    # ----------------------------------------------------------
 
     def _count_instrs_between(self, start: int, end: int) -> int | None:
         """计算 [start, end) 内的指令条数.
@@ -593,6 +579,7 @@ class MemoryOps(SharedAttrs):
             )
         return va
 
+    @seize_val_err("无法转为int类型")
     def _prepare_vdisasm(
         self,
         addr_str: str,
@@ -698,10 +685,6 @@ class MemoryOps(SharedAttrs):
             if ctrl in _TERMINATOR_KINDS:
                 lines.append(f"  {'─' * 80}")
         return lines
-
-    # ----------------------------------------------------------
-    #  内存显示命令
-    # ----------------------------------------------------------
 
     def _show_va_mapping_header(self, va: int, size: int) -> None:
         """显示 VA 到 PA 的翻译及各页的 PTE 权限位."""

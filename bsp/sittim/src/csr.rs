@@ -17,8 +17,6 @@ pub const SEPC: u16 = 0x141;
 pub const SCAUSE: u16 = 0x142;
 pub const STVAL: u16 = 0x143;
 
-//  位掩码字段
-
 // sstatus 字段
 pub const SSTATUS_UIE: u64 = 0x01;
 pub const SSTATUS_SIE: u64 = 0x02;

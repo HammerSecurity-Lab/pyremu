@@ -8,8 +8,6 @@ Usage:
     no_l2 = cfg_bool("PYREMU_NO_L2")          # bool: ""/"0" -> False
 """
 
-from __future__ import annotations
-
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial

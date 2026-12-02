@@ -12,12 +12,12 @@ from pyremu.core.priv_defs import (
     MSTATUS_MIE,
 )
 from pyremu.emu.hart import Hart
-from pyremu.interrupt.clint import (
-    CLINT,
+from pyremu.interrupt.clint import CLINT
+from pyremu.interrupt.consts import (
     CLINT_BASE,
-    MSIP_OFFSET,
-    MTIME_OFFSET,
-    MTIMECMP_OFFSET,
+    CLINT_MSIP_OFFSET,
+    CLINT_MTIME_OFFSET,
+    CLINT_MTIMECMP_OFFSET,
 )
 from pyremu.interrupt.controller import INT_SOURCE_MIP_MASK, IntSource
 from pyremu.memory.bus import Bus
@@ -34,13 +34,13 @@ class TestCLINTRegisters:
 
     def test_read_msip_initial_zero(self):
         """初始 MSIP 应为 0."""
-        data = self.clint.read(MSIP_OFFSET, 4)  # hart 0
+        data = self.clint.read(CLINT_MSIP_OFFSET, 4)  # hart 0
         assert data == b"\x00\x00\x00\x00"
 
     def test_write_msip_triggers_ipi(self):
         """写 MSIP 应设置软件中断挂起."""
         self.clint.write(
-            MSIP_OFFSET + 4, b"\x01\x00\x00\x00"
+            CLINT_MSIP_OFFSET + 4, b"\x01\x00\x00\x00"
         )  # hart 1 msip = 1
         has_pending, mip, src = self.clint.check_interrupt(1)
         assert has_pending
@@ -49,10 +49,14 @@ class TestCLINTRegisters:
 
     def test_write_msip_zero_clears_ipi(self):
         """写 0 到 MSIP 应清除中断."""
-        self.clint.write(MSIP_OFFSET, b"\x01\x00\x00\x00")  # hart 0 msip = 1
+        self.clint.write(
+            CLINT_MSIP_OFFSET, b"\x01\x00\x00\x00"
+        )  # hart 0 msip = 1
         has_pending, _, _ = self.clint.check_interrupt(0)
         assert has_pending
-        self.clint.write(MSIP_OFFSET, b"\x00\x00\x00\x00")  # hart 0 msip = 0
+        self.clint.write(
+            CLINT_MSIP_OFFSET, b"\x00\x00\x00\x00"
+        )  # hart 0 msip = 0
         has_pending, _, _ = self.clint.check_interrupt(0)
         assert not has_pending
 
@@ -73,7 +77,7 @@ class TestCLINTRegisters:
         """mtime >= mtimecmp 时应触发定时器中断."""
         self.clint.tick(100)  # mtime = 100
         # 设置 hart 0 的 mtimecmp = 50 (已过期)
-        self.clint.write(MTIMECMP_OFFSET, (50).to_bytes(8, "little"))
+        self.clint.write(CLINT_MTIMECMP_OFFSET, (50).to_bytes(8, "little"))
         has_pending, mip, src = self.clint.check_interrupt(0)
         assert has_pending
         assert mip & INT_SOURCE_MIP_MASK[IntSource.MTI]
@@ -81,27 +85,29 @@ class TestCLINTRegisters:
     def test_mtimecmp_not_reached(self):
         """mtime < mtimecmp 时不应触发定时器中断."""
         self.clint.tick(10)  # mtime = 10
-        self.clint.write(MTIMECMP_OFFSET, (100).to_bytes(8, "little"))
+        self.clint.write(CLINT_MTIMECMP_OFFSET, (100).to_bytes(8, "little"))
         has_pending, _, _ = self.clint.check_interrupt(0)
         assert not has_pending
 
     def test_mtime_read(self):
         """MTIME 寄存器读."""
         self.clint.tick(42)
-        data = self.clint.read(MTIME_OFFSET, 8)
+        data = self.clint.read(CLINT_MTIME_OFFSET, 8)
         val = int.from_bytes(data, "little")
         assert val == 42
 
     def test_mtime_write(self):
         """MTIME 寄存器写."""
-        self.clint.write(MTIME_OFFSET, (0xDEAD).to_bytes(8, "little"))
+        self.clint.write(CLINT_MTIME_OFFSET, (0xDEAD).to_bytes(8, "little"))
         assert self.clint.get_mtime() == 0xDEAD
 
     def test_interrupt_priority(self):
         """中断优先级: MSI > MTI."""
         self.clint.send_ipi(0)  # MSI
         self.clint.tick(100)
-        self.clint.write(MTIMECMP_OFFSET, (50).to_bytes(8, "little"))  # MTI
+        self.clint.write(
+            CLINT_MTIMECMP_OFFSET, (50).to_bytes(8, "little")
+        )  # MTI
         _, _, src = self.clint.check_interrupt(0)
         assert src == IntSource.MSI, "MSI 优先级应高于 MTI"
 
@@ -121,52 +127,60 @@ class TestCLINTPartialWidthAccess:
 
     def test_read_disarmed_mtimecmp_each_width(self):
         """全 1 的 mtimecmp 在 1、2、4 字节宽度下读出低字节."""
-        self.clint.write(MTIMECMP_OFFSET, b"\xff" * 8)
-        assert self.clint.read(MTIMECMP_OFFSET, 1) == b"\xff"
-        assert self.clint.read(MTIMECMP_OFFSET, 2) == b"\xff\xff"
-        assert self.clint.read(MTIMECMP_OFFSET, 4) == b"\xff\xff\xff\xff"
-        assert self.clint.read(MTIMECMP_OFFSET, 8) == b"\xff" * 8
+        self.clint.write(CLINT_MTIMECMP_OFFSET, b"\xff" * 8)
+        assert self.clint.read(CLINT_MTIMECMP_OFFSET, 1) == b"\xff"
+        assert self.clint.read(CLINT_MTIMECMP_OFFSET, 2) == b"\xff\xff"
+        assert self.clint.read(CLINT_MTIMECMP_OFFSET, 4) == b"\xff\xff\xff\xff"
+        assert self.clint.read(CLINT_MTIMECMP_OFFSET, 8) == b"\xff" * 8
 
     def test_read_mtimecmp_halves(self):
         """偏移 0 与偏移 4 起的读取分别给出 mtimecmp 的低 32 位与高 32 位."""
         self.clint.set_mtimecmp(0, 0x1234_5678_9ABC_DEF0)
-        assert self.clint.read(MTIMECMP_OFFSET, 4) == b"\xf0\xde\xbc\x9a"
-        assert self.clint.read(MTIMECMP_OFFSET + 4, 4) == b"\x78\x56\x34\x12"
+        assert self.clint.read(CLINT_MTIMECMP_OFFSET, 4) == b"\xf0\xde\xbc\x9a"
+        assert (
+            self.clint.read(CLINT_MTIMECMP_OFFSET + 4, 4) == b"\x78\x56\x34\x12"
+        )
 
     def test_read_mtimecmp_byte_offset(self):
         """非 4 字节对齐的偏移从该字节起取值."""
         self.clint.set_mtimecmp(0, 0x0123_4567_89AB_CDEF)
-        assert self.clint.read(MTIMECMP_OFFSET + 3, 2) == b"\x89\x67"
+        assert self.clint.read(CLINT_MTIMECMP_OFFSET + 3, 2) == b"\x89\x67"
 
     def test_read_mtimecmp_value_beyond_64_bits(self):
         """存储中的值超出 64 位时按 64 位截断读出."""
         self.clint._mtimecmp[0] = 1 << 64
-        assert self.clint.read(MTIMECMP_OFFSET, 8) == b"\x00" * 8
+        assert self.clint.read(CLINT_MTIMECMP_OFFSET, 8) == b"\x00" * 8
 
     def test_read_mtime_partial_width(self):
         """MTIME 在全 1 取值下按 1、2、4 字节宽度读出低字节."""
-        self.clint.write(MTIME_OFFSET, b"\xff" * 8)
-        assert self.clint.read(MTIME_OFFSET, 1) == b"\xff"
-        assert self.clint.read(MTIME_OFFSET + 4, 4) == b"\xff\xff\xff\xff"
+        self.clint.write(CLINT_MTIME_OFFSET, b"\xff" * 8)
+        assert self.clint.read(CLINT_MTIME_OFFSET, 1) == b"\xff"
+        assert self.clint.read(CLINT_MTIME_OFFSET + 4, 4) == b"\xff\xff\xff\xff"
 
     def test_write_mtimecmp_low_half_preserves_high_half(self):
         """4 字节写入 mtimecmp 的低半部时保留高半部."""
         self.clint.set_mtimecmp(0, 0x1234_5678_0000_0000)
-        self.clint.write(MTIMECMP_OFFSET, (0x9ABC_DEF0).to_bytes(4, "little"))
+        self.clint.write(
+            CLINT_MTIMECMP_OFFSET, (0x9ABC_DEF0).to_bytes(4, "little")
+        )
         assert self.clint.get_mtimecmp(0) == 0x1234_5678_9ABC_DEF0
 
     def test_write_mtimecmp_across_register_end_is_dropped(self):
         """越过单个 mtimecmp 末尾的写入被丢弃, 相邻 hart 的比较值不变."""
         self.clint.set_mtimecmp(0, 0x1111)
         self.clint.set_mtimecmp(1, 0x2222)
-        self.clint.write(MTIMECMP_OFFSET + 6, b"\xff\xff\xff\xff")
+        self.clint.write(CLINT_MTIMECMP_OFFSET + 6, b"\xff\xff\xff\xff")
         assert self.clint.get_mtimecmp(0) == 0x1111
         assert self.clint.get_mtimecmp(1) == 0x2222
 
     def test_write_mtime_high_half_preserves_low_half(self):
         """4 字节写入 MTIME 的高半部时保留低半部."""
-        self.clint.write(MTIME_OFFSET, (0x9ABC_DEF0).to_bytes(8, "little"))
-        self.clint.write(MTIME_OFFSET + 4, (0x1234_5678).to_bytes(4, "little"))
+        self.clint.write(
+            CLINT_MTIME_OFFSET, (0x9ABC_DEF0).to_bytes(8, "little")
+        )
+        self.clint.write(
+            CLINT_MTIME_OFFSET + 4, (0x1234_5678).to_bytes(4, "little")
+        )
         assert self.clint.get_mtime() == 0x1234_5678_9ABC_DEF0
 
 
@@ -180,7 +194,7 @@ class TestCLINTBusIntegration:
         bus.add_device(CLINT_BASE, clint)
 
         # hart 0 写 hart 1 的 msip
-        bus.write(CLINT_BASE + MSIP_OFFSET + 4, b"\x01\x00\x00\x00")
+        bus.write(CLINT_BASE + CLINT_MSIP_OFFSET + 4, b"\x01\x00\x00\x00")
         has_pending, _, _ = clint.check_interrupt(1)
         assert has_pending
 
@@ -190,8 +204,8 @@ class TestCLINTBusIntegration:
         bus = Bus(ram_size=1024 * 1024)
         bus.add_device(CLINT_BASE, clint)
         assert bus.is_device_addr(CLINT_BASE)
-        assert bus.is_device_addr(CLINT_BASE + MSIP_OFFSET)
-        assert bus.is_device_addr(CLINT_BASE + MTIME_OFFSET)
+        assert bus.is_device_addr(CLINT_BASE + CLINT_MSIP_OFFSET)
+        assert bus.is_device_addr(CLINT_BASE + CLINT_MTIME_OFFSET)
 
 
 class TestCLINTMmioPath:
@@ -239,7 +253,7 @@ class TestCLINTMmioPath:
         h, clint, bus = self._make_hart_with_clint()
 
         # 设置 store 目标地址 = CLINT MSIP[hart0]
-        msip_addr = CLINT_BASE + MSIP_OFFSET
+        msip_addr = CLINT_BASE + CLINT_MSIP_OFFSET
         h.write_gpr(self.BASE_REG, msip_addr)  # rs1 (base addr reg)
         h.write_gpr(5, 1)  # rs2 (value = 1)
 
@@ -268,7 +282,7 @@ class TestCLINTMmioPath:
         assert clint._msip[0] == 1, "send_ipi 应置位 _msip"
 
         # 现在通过 store 指令清除 MSIP
-        msip_addr = CLINT_BASE + MSIP_OFFSET
+        msip_addr = CLINT_BASE + CLINT_MSIP_OFFSET
         h.write_gpr(self.BASE_REG, msip_addr)  # rs1
         h.write_gpr(5, 0)  # rs2 (value = 0)
 
@@ -285,8 +299,8 @@ class TestCLINTMmioPath:
         """Hart 0 store 到 CLINT MSIP[hart1] 使 _msip[1] 置位, _msip[0] 不变."""
         h, clint, bus = self._make_hart_with_clint(hart_id=0, harts_num=4)
 
-        # 目标: CLINT MSIP[hart3] (offset = MSIP_OFFSET + 3 * 4)
-        msip_addr = CLINT_BASE + MSIP_OFFSET + 3 * 4
+        # 目标: CLINT MSIP[hart3] (offset = CLINT_MSIP_OFFSET + 3 * 4)
+        msip_addr = CLINT_BASE + CLINT_MSIP_OFFSET + 3 * 4
         h.write_gpr(self.BASE_REG, msip_addr)  # rs1
         h.write_gpr(5, 1)  # rs2 (value = 1)
 
@@ -311,7 +325,7 @@ class TestCLINTMmioPath:
         h, clint, bus = self._make_hart_with_clint(hart_id=0, harts_num=2)
 
         # Step 1: 通过 MMIO store 置位 MSIP[0]
-        msip_addr = CLINT_BASE + MSIP_OFFSET
+        msip_addr = CLINT_BASE + CLINT_MSIP_OFFSET
         h.write_gpr(self.BASE_REG, msip_addr)
         h.write_gpr(5, 1)
         bus.write(0x80000000, self.SW_INSTR.to_bytes(4, "little"))

@@ -34,44 +34,27 @@ from __future__ import annotations
 
 import threading
 
+from pyremu.interrupt.consts import (
+    IID_M_IPI,
+    IID_S_IPI,
+    IMSIC_EIP_WORDS,
+    IMSIC_EIPNUM_CLR_OFF,
+    IMSIC_EIPNUM_SET_OFF,
+    IMSIC_MAX_INTERRUPT_IDS,
+    IMSIC_PAGE_STRIDE,
+    IMSIC_SEL_CLREIENUM,
+    IMSIC_SEL_CLREIPNUM,
+    IMSIC_SEL_EIDELIVERY,
+    IMSIC_SEL_EIE_BASE,
+    IMSIC_SEL_EIE_END,
+    IMSIC_SEL_EIP_BASE,
+    IMSIC_SEL_EIP_END,
+    IMSIC_SEL_EITHRESHOLD,
+    IMSIC_SEL_SETEIENUM,
+    IMSIC_SEL_SETEIPNUM,
+)
 from pyremu.memory.bus import Device
 from pyremu.utils.mask import mask32
-
-# 每 hart MSI doorbell 页大小
-_PAGE_STRIDE = 0x1000
-
-# MMIO 寄存器
-_EIPNUM_SET_OFF = 0x0000  # seteipnum — 写入 eip_num 即置 pending
-_EIPNUM_CLR_OFF = 0x0008  # clreipnum — 写入 eip_num 即清 pending
-
-# CSR select 索引
-_SEL_EIDELIVERY = 0x70
-_SEL_EITHRESHOLD = 0x72
-_SEL_EIP_BASE = 0x80  # eip0 .. eip63
-_SEL_EIP_END = 0xBF
-# Per-bit eip/eie CSR indirect access
-# 写入 minor IID 到 sireg 时 set/clear 对应 eip/eie 位.
-_SEL_SETEIPNUM = 0x58
-_SEL_CLREIPNUM = 0x59
-_SEL_SETEIENUM = 0x5A
-_SEL_CLREIENUM = 0x5B
-
-_SEL_EIE_BASE = 0xC0  # eie0 .. eie63
-_SEL_EIE_END = 0xFF
-
-# 中断文件总数 (per hart: M + S)
-_FILES_PER_HART = 2
-
-# 中断号即优先级
-# 返回的 topei 值 = (IID << 16) | priority
-_MAX_INTERRUPT_IDS = 2048
-_EIP_WORDS = 64  # 2048 bits / 32 bits per word
-IID_S_IPI = 1  # OpenSBI IPI minor identity (M-file)
-IID_M_IPI = 3  # legacy M-file IPI minor identity
-# 外部中断起始 identity. 1 与 3 是软件中断 identity, 设备 MSI 的 eiid 取本值
-# 及以上: 取 1 或 3 会被 _bit_is_set / peek_topei 的软件中断快路径当作 IPI,
-# 与 M 文件上真实的 IPI 混为一路.
-IID_EXT_MIN = 6
 
 
 class _ImsicFile:
@@ -90,8 +73,8 @@ class _ImsicFile:
     )
 
     def __init__(self) -> None:
-        self.eip: list[int] = [0] * _EIP_WORDS
-        self.eie: list[int] = [0] * _EIP_WORDS
+        self.eip: list[int] = [0] * IMSIC_EIP_WORDS
+        self.eie: list[int] = [0] * IMSIC_EIP_WORDS
         self.eidelivery: int = 0
         self.eithreshold: int = 0
         self._any_ext: bool = False  # cached: any external (>=6) eip bit set
@@ -99,10 +82,14 @@ class _ImsicFile:
         self._pending_words: int = 0
 
     def _refresh_word(self, word: int) -> None:
-        """重算第 word 个字的摘要位."""
+        """重算第 word 个字的摘要位.
+
+        编号 0 不是有效的中断标识, 不进入摘要: 摘要非 0 用于判定线路电平,
+        计入编号 0 会使线路置位而 topei 读不出任何标识.
+        """
         bits = self.eip[word] & self.eie[word]
         if word == 0:
-            bits &= ~((1 << IID_M_IPI) | (1 << IID_S_IPI))
+            bits &= ~((1 << IID_M_IPI) | (1 << IID_S_IPI) | 1)
         mask = 1 << word
         if bits:
             self._pending_words |= mask
@@ -116,7 +103,7 @@ class _ImsicFile:
         contribute to _any_ext.  IPIs route through MEIP/SEIP per AIA spec.
         """
         any_ext = False
-        for i in range(_EIP_WORDS):
+        for i in range(IMSIC_EIP_WORDS):
             if self.eip[i]:
                 any_ext = True
             self._refresh_word(i)
@@ -124,7 +111,7 @@ class _ImsicFile:
 
     def set_pending(self, eip_num: int) -> None:
         """置挂起位; 全部中断号 (含软件中断) 都使 _any_ext 置位."""
-        if 0 < eip_num < _MAX_INTERRUPT_IDS:
+        if 0 < eip_num < IMSIC_MAX_INTERRUPT_IDS:
             word = eip_num >> 5
             bit = eip_num & 31
             self.eip[word] |= 1 << bit
@@ -133,7 +120,7 @@ class _ImsicFile:
 
     def clear_pending(self, eip_num: int) -> None:
         """清 pending 位."""
-        if 0 < eip_num < _MAX_INTERRUPT_IDS:
+        if 0 < eip_num < IMSIC_MAX_INTERRUPT_IDS:
             word = eip_num >> 5
             bit = eip_num & 31
             self.eip[word] &= ~(1 << bit)
@@ -158,39 +145,24 @@ class _ImsicFile:
     def has_ext_pending(self) -> bool:
         """任意外部中断 (identity >= 6) pending & enabled.
 
-        Fast-path: ``_any_ext`` flag avoids O(64) scan when no external
-        eip bits are set — the common case during boot.
+        摘要按字记录这一交集, 故只读 ``_pending_words``, 不扫描 eip 与 eie.
         """
-        if not self.eidelivery or not self._any_ext:
+        if not self.eidelivery:
             return False
-        for i in range(_EIP_WORDS):
-            pending = self.eip[i] & self.eie[i]
-            if i == 0:
-                pending &= ~((1 << IID_M_IPI) | (1 << IID_S_IPI))
-            if pending:
-                return True
-        return False
+        return self._pending_words != 0
 
     def has_pending(self) -> bool:
         """任一 pending 且 eidelivery=1.
 
         Software interrupts (IID=1,3) only need eip — no eie requirement.
-        External interrupts (IID>=6) need both eip & eie.
+        External interrupts (IID>=6) need both eip & eie; 后者由摘要给出.
         """
         if not self.eidelivery:
             return False
         sw_mask = (1 << IID_M_IPI) | (1 << IID_S_IPI)
-        ext_mask = ~sw_mask & 0xFFFFFFFF
-        for i in range(_EIP_WORDS):
-            if i == 0:
-                pending = (self.eip[i] & sw_mask) | (
-                    self.eip[i] & self.eie[i] & ext_mask
-                )
-            else:
-                pending = self.eip[i] & self.eie[i]
-            if pending:
-                return True
-        return False
+        if self.eip[0] & sw_mask:
+            return True
+        return self._pending_words != 0
 
     def peek_topei(self) -> int:
         """返回 top interrupt identity + priority, 不修改 pending 位.
@@ -215,10 +187,13 @@ class _ImsicFile:
             return (iid << 16) | prio
         if not self.eidelivery:
             return 0
-        ext_mask = mask32(~sw_mask)
-        if not self._any_ext:
+        ext_mask = mask32(~sw_mask & ~1)
+        # 摘要给出仍有同时满足 eip 与 eie 的字的集合; 只遍历其中非 0 的字.
+        if not self._pending_words:
             return 0
-        for i in range(_EIP_WORDS - 1, -1, -1):
+        for i in range(IMSIC_EIP_WORDS - 1, -1, -1):
+            if not ((self._pending_words >> i) & 1):
+                continue
             pending_enabled = self.eip[i] & self.eie[i]
             if i == 0:
                 pending_enabled = (self.eip[i] & sw_mask) | (
@@ -257,11 +232,13 @@ class _ImsicFile:
             return (iid << 16) | prio
         if not self.eidelivery:
             return 0
-        ext_mask = mask32(~sw_mask)
-        if not self._any_ext:
+        ext_mask = mask32(~sw_mask & ~1)
+        if not self._pending_words:
             return 0
-        # 从高优先级向低扫描
-        for i in range(_EIP_WORDS - 1, -1, -1):
+        # 从高优先级向低扫描; 摘要中的字才读取 eip 与 eie.
+        for i in range(IMSIC_EIP_WORDS - 1, -1, -1):
+            if not ((self._pending_words >> i) & 1):
+                continue
             pending_enabled = self.eip[i] & self.eie[i]
             if i == 0:
                 pending_enabled = (self.eip[i] & sw_mask) | (
@@ -282,39 +259,39 @@ class _ImsicFile:
 
     def csr_read(self, select: int) -> int:
         """根据 miselect/siselect 索引读取寄存器."""
-        if select == _SEL_EIDELIVERY:
+        if select == IMSIC_SEL_EIDELIVERY:
             return self.eidelivery
-        if select == _SEL_EITHRESHOLD:
+        if select == IMSIC_SEL_EITHRESHOLD:
             return self.eithreshold
-        if _SEL_EIP_BASE <= select <= _SEL_EIP_END:
-            idx = select - _SEL_EIP_BASE
+        if IMSIC_SEL_EIP_BASE <= select <= IMSIC_SEL_EIP_END:
+            idx = select - IMSIC_SEL_EIP_BASE
             lo = self.eip[idx]
-            hi = self.eip[idx + 1] if idx + 1 < _EIP_WORDS else 0
+            hi = self.eip[idx + 1] if idx + 1 < IMSIC_EIP_WORDS else 0
             return lo | (hi << 32)
-        if _SEL_EIE_BASE <= select <= _SEL_EIE_END:
-            idx = select - _SEL_EIE_BASE
+        if IMSIC_SEL_EIE_BASE <= select <= IMSIC_SEL_EIE_END:
+            idx = select - IMSIC_SEL_EIE_BASE
             lo = self.eie[idx]
-            hi = self.eie[idx + 1] if idx + 1 < _EIP_WORDS else 0
+            hi = self.eie[idx + 1] if idx + 1 < IMSIC_EIP_WORDS else 0
             return lo | (hi << 32)
         return 0
 
     def csr_write(self, select: int, val: int) -> None:
         """根据 miselect/siselect 索引写入寄存器."""
-        if select == _SEL_EIDELIVERY:
+        if select == IMSIC_SEL_EIDELIVERY:
             self.eidelivery = val & 1
-        elif select == _SEL_EITHRESHOLD:
+        elif select == IMSIC_SEL_EITHRESHOLD:
             self.eithreshold = val & 0x3FF
-        elif _SEL_EIP_BASE <= select <= _SEL_EIP_END:
-            self._write_eip_word(select - _SEL_EIP_BASE, val)
-        elif _SEL_EIE_BASE <= select <= _SEL_EIE_END:
-            self._write_eie_word(select - _SEL_EIE_BASE, val)
+        elif IMSIC_SEL_EIP_BASE <= select <= IMSIC_SEL_EIP_END:
+            self._write_eip_word(select - IMSIC_SEL_EIP_BASE, val)
+        elif IMSIC_SEL_EIE_BASE <= select <= IMSIC_SEL_EIE_END:
+            self._write_eie_word(select - IMSIC_SEL_EIE_BASE, val)
         else:
             self._write_numbered_bit(select, val)
 
     def _write_eip_word(self, idx: int, val: int) -> None:
         """写入 eip 的两个 32 位字, 并更新外部中断挂起状态."""
         self.eip[idx] = mask32(val)
-        if idx + 1 < _EIP_WORDS:
+        if idx + 1 < IMSIC_EIP_WORDS:
             self.eip[idx + 1] = mask32(val >> 32)
         self._update_any_ext()
 
@@ -322,28 +299,28 @@ class _ImsicFile:
         """写入 eie 的两个 32 位字, 并更新摘要."""
         self.eie[idx] = mask32(val)
         self._refresh_word(idx)
-        if idx + 1 < _EIP_WORDS:
+        if idx + 1 < IMSIC_EIP_WORDS:
             self.eie[idx + 1] = mask32(val >> 32)
             self._refresh_word(idx + 1)
 
     def _write_numbered_bit(self, select: int, val: int) -> None:
         """按中断号置位或清除 eip/eie 的单个比特."""
         eip_num = val & 0x7FF
-        if eip_num >= _MAX_INTERRUPT_IDS:
+        if eip_num >= IMSIC_MAX_INTERRUPT_IDS:
             return
         word = eip_num >> 5
         bit = 1 << (eip_num & 31)
-        if select == _SEL_SETEIPNUM:
+        if select == IMSIC_SEL_SETEIPNUM:
             self.eip[word] |= bit
             self._any_ext = True
             self._refresh_word(word)
-        elif select == _SEL_CLREIPNUM:
+        elif select == IMSIC_SEL_CLREIPNUM:
             self.eip[word] &= ~bit
             self._update_any_ext()
-        elif select == _SEL_SETEIENUM:
+        elif select == IMSIC_SEL_SETEIENUM:
             self.eie[word] |= bit
             self._refresh_word(word)
-        elif select == _SEL_CLREIENUM:
+        elif select == IMSIC_SEL_CLREIENUM:
             self.eie[word] &= ~bit
             self._refresh_word(word)
 
@@ -388,7 +365,7 @@ class IMSIC(Device):
         else:
             _hib = 0
         self._padded_file_count = 1 << _hib  # >= harts_num 的 2 的幂
-        self._padded_region = self._padded_file_count * _PAGE_STRIDE
+        self._padded_region = self._padded_file_count * IMSIC_PAGE_STRIDE
         self.size = 2 * self._padded_region  # M 区 + S 区
         self.base_addr = m_base_addr  # 保留旧接口兼容
 
@@ -418,18 +395,18 @@ class IMSIC(Device):
 
         if 0 <= offset < region:
             # M-file 范围
-            hart_id = offset // _PAGE_STRIDE
+            hart_id = offset // IMSIC_PAGE_STRIDE
             if hart_id >= self.harts_num:
                 return None  # padding slot
-            off = offset % _PAGE_STRIDE
+            off = offset % IMSIC_PAGE_STRIDE
             return (hart_id, self._files[hart_id][0], off)
         if region <= offset < 2 * region:
             # S-file 范围
             rel = offset - region
-            hart_id = rel // _PAGE_STRIDE
+            hart_id = rel // IMSIC_PAGE_STRIDE
             if hart_id >= self.harts_num:
                 return None  # padding slot
-            off = rel % _PAGE_STRIDE
+            off = rel % IMSIC_PAGE_STRIDE
             return (hart_id, self._files[hart_id][1], off)
         return None
 
@@ -474,11 +451,11 @@ class IMSIC(Device):
             val = int.from_bytes(data, "little", signed=False)
             val32 = mask32(val)
 
-            if file_off == _EIPNUM_SET_OFF:
+            if file_off == IMSIC_EIPNUM_SET_OFF:
                 file.set_pending(val32)
                 priv = "M" if file is self._files[_hart_id][0] else "S"
                 self._publish_mip(_hart_id, priv)
-            elif file_off == _EIPNUM_CLR_OFF:
+            elif file_off == IMSIC_EIPNUM_CLR_OFF:
                 file.clear_pending(val32)
 
     def get_pending_mip(self, hart_id: int) -> int:
@@ -540,8 +517,16 @@ class IMSIC(Device):
             return
         state = states[hart_id]
         mirror = state.imsic_m if priv == "M" else state.imsic_s
-        for i in range(_EIP_WORDS):
-            mirror.eip[i] = file.eip[i]
+        # 只写发生变化的字, 并置位待重算位图. 摘要须由 Rust 侧用自己的 eie 重算:
+        # 加速执行期间的 eie 以 Rust 侧为准, Python 侧的这一份可能落后一个批次.
+        dirty = 0
+        for i in range(IMSIC_EIP_WORDS):
+            word = file.eip[i]
+            if mirror.eip[i] != word:
+                mirror.eip[i] = word
+                dirty |= 1 << i
+        if dirty:
+            mirror.eip_dirty_words = mirror.eip_dirty_words | dirty
         # 仅外部中断门控位; 软件中断 (IID 1/3) 由 Rust 侧 IPI 快路径覆盖,
         # 不看该标志. 取"任一位非零"这一保守上界即可, 宁多扫不得漏判.
         mirror.eip_ext_any = int(file._any_ext)

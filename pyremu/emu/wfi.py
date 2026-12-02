@@ -50,8 +50,9 @@ class WfiOps:
         ticks = self._wfi_ticks_until_wake(active)
         if ticks is not None and tb:
             bounds.append(ticks / tb)
-        if self._timeout_deadline > 0.0:
-            bounds.append(max(0.0, self._timeout_deadline - time.monotonic()))
+        if self._exec.timeout_deadline > 0.0:
+            remaining = self._exec.timeout_deadline - time.monotonic()
+            bounds.append(max(0.0, remaining))
         return min(bounds) if bounds else None
 
     def _wfi_sleep_if_idle(
@@ -79,7 +80,7 @@ class WfiOps:
         if (
             waiting_count < len(active)
             or waiting_count == 0
-            or self._native_stop_flag.value
+            or self._exec.stop_flag.value
         ):
             # 停止请求可能早于本次等待到达. 唤醒事件已由同一轮在搬运接收字节
             # 之前清除, 此时只剩停止标志. 不进入等待, 下一轮检查到该标志后结束

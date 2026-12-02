@@ -12,10 +12,6 @@
 from dataclasses import dataclass
 
 
-class DiskFormatError(Exception):
-    """映像不符合所声明的格式, 或布局数据超出映像范围."""
-
-
 @dataclass(frozen=True)
 class DiskRegion:
     """映像中的一段连续区域, 按字节偏移给出."""

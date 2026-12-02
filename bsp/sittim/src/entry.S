@@ -79,13 +79,21 @@ _start:
 		设置本级 stvec 前，屏蔽全部 S 级中断源, 使入口不依赖启动方的初始 sie
 	*/
     csrw sie, zero
-    // 保存 M-mode 传入的参数, 即 callee-saved 寄存器
-    // M-mode 在 CREATE ecall 返回前设置:
-    mv   s0, a0 // s0 = enclave_id
-    mv   s1, a1 // s1 = base_pa
-    mv   s2, a2 // s2 = payload_size
-    mv   s3, a3 // s3 = 授予的分区总数
-    mv   s4, a4 // s4 = 64类平台特性使能记录
+    /*
+       M-mode 在 CREATE ecall 返回前把启动参数写在数据类的起点 (映像基址加 2 MiB),
+       a0 指向该结构. 逐字段读入 callee-saved 寄存器.
+
+       struct sittim_boot_args: enclave_id, image_base_pa, payload_size,
+       partition_num, features, code_pa, code_len; 每个字段 8 字节.
+    */
+    mv   s7, a0 // s7 = 启动参数指针
+    ld   s0, 0(s7)  // s0 = enclave_id
+    ld   s1, 8(s7)  // s1 = 映像基址 (启动期代码与数据连续)
+    ld   s2, 16(s7) // s2 = payload_size
+    ld   s3, 24(s7) // s3 = 授予的数据分区数
+    ld   s4, 32(s7) // s4 = 64类平台特性使能记录
+    ld   s5, 40(s7) // s5 = 共享代码段基址
+    ld   s6, 48(s7) // s6 = 共享代码段长度
 
 _setup_tmp_stk:
     // 设置临时栈
@@ -95,7 +103,7 @@ _setup_tmp_stk:
     addi sp, sp, -32
 
     // 应用 R_RISCV_RELATIVE 重定位
-    // s1 = base_pa (运行时加载地址), link base = 0.
+    // s1 = 映像基址 (运行时加载地址), link base = 0.
     // 条目表的两端 _rela_dyn_start / _rela_dyn_end 由链接脚本给出,
     // 循环逐个处理该区间内的全部 R_RISCV_RELATIVE  条目.
 .L0_reloc_s:
@@ -136,18 +144,11 @@ _bss_reset_done:
     /*
 		设置 main_before_mmu 参数
 			out: *mut BootInfo,
-			enclave_id: u64,
-			base_pa: u64,
-			payload_size: u64,
-			partition_num: u64,
-			features: u64
+			boot_args: *const sittim_boot_args
     */
     mv   a0, sp                 // a0 = &BootInfo
-    mv   a1, s0                 // a1 = enclave_id
-    mv   a2, s1                 // a2 = base_pa
-    mv   a3, s2                 // a3 = payload_size
-    mv   a4, s3                 // a4 = partition_num
-    mv   a5, s4                 // a5 = 平台特性字
+    mv   a1, s7                 // a1 = 启动参数指针
+    mv   s6, s7                 // s6 = 启动参数物理地址, MMU 打开后换算为虚拟地址
 setup_early_stvec:
 	// 注册相对于pc的早期陷态处理
     auipc t0, %pcrel_hi(early_trap)
@@ -165,21 +166,26 @@ setup_early_stvec:
     auipc s7, %pcrel_hi(temp_stvec)
     addi  s7, s7, %pcrel_lo(.L0_temp_stvec)
     add  s7, a2, s7             // s7 = VA(temp_stvec)
+    add  s6, a2, s6             // s6 = VA(app 启动参数)
     csrw stvec, s7
     mv   sp, a1                 // 切换到虚拟 S-mode 栈
     sfence.vma
     csrw satp, a0               // 启用 Sv39
+    // 启用分页后转入共享代码段的虚拟地址继续执行; 启动副本的恒等映射只供
+    // 本条跳转指令取指, 之后不再执行其代码.
+    jr   s7
 
 .align 2
 temp_stvec:
     sfence.vma
     // MMU 开启后调用阶段二重新设置 trap 处理 (PC 相对)
 .L1_trap_vec:
+    // 此处已在共享代码段的虚拟地址上执行, PC 相对寻址直接得到 VA.
     auipc s7, %pcrel_hi(trap_vector)
     addi  s7, s7, %pcrel_lo(.L1_trap_vec)
-    add  s7, s7, a2             // PA -> VA (a2 = va_offset 仍有效)
     csrw stvec, s7
     // 以及其余初始化操作
+    mv   a0, s6                 // a0 = 启动参数
     call main_after_mmu
     // sret 切换到 U-mode
     csrrw sp, sscratch, sp

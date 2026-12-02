@@ -20,27 +20,24 @@ CTRL.STOP 结束传输. 简化为即时完成模型 (总线不实际仿真时序
 """
 
 from pyremu.memory.bus import Device
+from pyremu.peripheral.consts import (
+    I2C_CTRL_START,
+    I2C_CTRL_STOP,
+    I2C_REG_ADDR,
+    I2C_REG_CTRL,
+    I2C_REG_DATA,
+    I2C_REG_PRESCALE,
+    I2C_REG_STATUS,
+    I2C_STATUS_BUSY,
+    I2C_STATUS_NACK,
+    I2C_STATUS_RX_AVAIL,
+    I2C_STATUS_TX_DONE,
+)
 from pyremu.utils.mask import mask08, mask16
 
 
 class I2C(Device):
     """I2C 主模式控制器."""
-
-    REG_CTRL = 0x00
-    REG_STATUS = 0x04
-    REG_DATA = 0x08
-    REG_ADDR = 0x0C
-    REG_PRESCALE = 0x10
-
-    CTRL_EN = 1 << 0
-    CTRL_START = 1 << 1
-    CTRL_STOP = 1 << 2
-    CTRL_ACK = 1 << 3
-
-    STATUS_BUSY = 1 << 0
-    STATUS_RX_AVAIL = 1 << 1
-    STATUS_TX_DONE = 1 << 2
-    STATUS_NACK = 1 << 3
 
     def __init__(
         self,
@@ -86,26 +83,26 @@ class I2C(Device):
         self._write_reg(offset, val)
 
     def _read_reg(self, offset: int) -> int:
-        if offset == self.REG_STATUS:
+        if offset == I2C_REG_STATUS:
             return self._read_status()
-        if offset == self.REG_DATA:
+        if offset == I2C_REG_DATA:
             return self._read_data()
         simple = {
-            self.REG_CTRL: self._ctrl,
-            self.REG_ADDR: self._addr,
-            self.REG_PRESCALE: self._prescale,
+            I2C_REG_CTRL: self._ctrl,
+            I2C_REG_ADDR: self._addr,
+            I2C_REG_PRESCALE: self._prescale,
         }
         return simple.get(offset, 0)
 
     def _read_status(self) -> int:
         """按当前忙标志与应答标志给出 STATUS."""
-        st = self.STATUS_TX_DONE  # TX 始终就绪
+        st = I2C_STATUS_TX_DONE  # TX 始终就绪
         if not self._busy:
-            st |= self.STATUS_RX_AVAIL
+            st |= I2C_STATUS_RX_AVAIL
         else:
-            st |= self.STATUS_BUSY
+            st |= I2C_STATUS_BUSY
         if self._nack:
-            st |= self.STATUS_NACK
+            st |= I2C_STATUS_NACK
         return st
 
     def _read_data(self) -> int:
@@ -117,26 +114,26 @@ class I2C(Device):
         return self._data
 
     def _write_reg(self, offset: int, val: int) -> None:
-        if offset == self.REG_CTRL:
+        if offset == I2C_REG_CTRL:
             prev = self._ctrl
             self._ctrl = val
             # START 置位
-            if (val & self.CTRL_START) and not (prev & self.CTRL_START):
+            if (val & I2C_CTRL_START) and not (prev & I2C_CTRL_START):
                 self._busy = True
                 self._nack = False
             # STOP 置位
-            if val & self.CTRL_STOP:
+            if val & I2C_CTRL_STOP:
                 self._busy = False
             return
-        if offset == self.REG_DATA:
+        if offset == I2C_REG_DATA:
             self._data = mask08(val)
             self._busy = False  # 瞬时完成
             return
-        if offset == self.REG_ADDR:
+        if offset == I2C_REG_ADDR:
             self._addr = val
             # 检查地址是否有对应的从设备数据
             self._nack = mask08(val) not in self._slave_data
             return
-        if offset == self.REG_PRESCALE:
+        if offset == I2C_REG_PRESCALE:
             self._prescale = mask16(val)
             return

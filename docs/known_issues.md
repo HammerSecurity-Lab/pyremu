@@ -6,9 +6,8 @@
 
 | 月份 | 条目数 | 文件 |
 |------|--------|------|
-| 2026-11 | 1 | [known_issues/2026-11.md](known_issues/2026-11.md) |
-| 2026-10 | 1 | [known_issues/2026-10.md](known_issues/2026-10.md) |
-| 2026-09 | 2 | [known_issues/2026-09.md](known_issues/2026-09.md) |
+| 2026-11 | 4 | [known_issues/2026-11.md](known_issues/2026-11.md) |
+| 2026-09 | 1 | [known_issues/2026-09.md](known_issues/2026-09.md) |
 | 2026-08 | 1 | [known_issues/2026-08.md](known_issues/2026-08.md) |
 | 2026-07 | 1 | [known_issues/2026-07.md](known_issues/2026-07.md) |
 
@@ -16,9 +15,10 @@
 
 | 发现日期 | 状态 | 条目 |
 |----------|------|------|
+| 2026-11-29 | 未修复 | [rvdbg 切换输入法后命令补全列表阻塞输入](known_issues/2026-11.md) |
+| 2026-11-25 | 未修复 | [AIA 控制台中断落在非 console hart 引起的回显停顿](known_issues/2026-11.md) |
+| 2026-11-24 | 未修复 | [AIA 模式下键盘回显间歇性停顿](known_issues/2026-11.md) |
 | 2026-11-16 | 未修复 | [客机终端输入长行时整行被清空](known_issues/2026-11.md) |
-| 2026-10-31 | 已修复 | [`restart` 之后 Ctrl+Q 不能暂停执行, 客机不再有输出](known_issues/2026-10.md) |
 | 2026-09-14 | 待验证 | [AIA 模式: 空闲后首次输入的响应慢于连续输入](known_issues/2026-09.md) |
-| 2026-09-03 | 已修复 | [宿主 Linux 未开 CONFIG_FPU → 硬浮点用户程序 SIGILL](known_issues/2026-09.md) |
 | 2026-08-03 | 部分实现, 待验证 | [终端输入延迟 + Ctrl+C 不生效](known_issues/2026-08.md) |
 | 2026-07-31 | 已修复, 待验证 | [多 hart WFI / TLB-shootdown IPI 死锁](known_issues/2026-07.md) |

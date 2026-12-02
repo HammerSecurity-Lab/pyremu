@@ -5,8 +5,14 @@
 use core::sync::atomic::Ordering;
 use std::sync::MutexGuard;
 
-#[path = "../src/sync_aux.rs"]
-mod sync_aux;
+/// 与 sittim 共用的自旋锁。
+#[path = "../src/prim/sync.rs"]
+mod sync;
+
+/// 自旋锁在 sittim 中的模块路径为 `prim::sync`, 本入口按同一路径提供。
+mod prim {
+	pub(crate) use crate::sync;
+}
 
 /// 与 sittim 共用的操作表定义, [`ext_mod`] 以它作为模块接口的形态。
 #[path = "../src/ext_mod/vfs_ops.rs"]
@@ -39,7 +45,9 @@ mod constants;
 pub mod timer;
 
 pub use errno::*;
-pub use vfs_ops::{AT_REMOVEDIR, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
+pub use vfs_ops::{
+	AT_REMOVEDIR, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
+};
 
 /// 时钟源与线程原语的替身。本层只用到「读时钟源」与「阻塞当前线程」两处, 其余由本入口
 /// 按用例设置的标志回答。定时器设施与线程原语在飞地内分别位于
@@ -76,6 +84,9 @@ mod csr {
 	pub fn set_time(v: u64) {
 		TIME.store(v, Ordering::SeqCst);
 	}
+
+	/// 本入口不按每次读取推进时钟源, 该值恒为 0。
+	pub fn set_time_step(_v: u64) {}
 }
 
 /// 线程原语的替身: 阻塞只作记录, 切换登记与重启请求由用例设定的标志回答。
@@ -222,7 +233,12 @@ mod net {
 		CLOSED.lock().unwrap().push(index);
 	}
 
-	pub fn read_socket(index: u64, _open_flags: u32, _buf: *mut u8, _len: u64) -> u64 {
+	pub fn read_socket(
+		index: u64,
+		_open_flags: u32,
+		_buf: *mut u8,
+		_len: u64,
+	) -> u64 {
 		READ.lock().unwrap().push(index);
 		0
 	}
@@ -232,7 +248,12 @@ mod net {
 		len
 	}
 
-	pub fn readv_socket(index: u64, _open_flags: u32, _io_vec_arr: u64, _io_vec_size: u64) -> u64 {
+	pub fn readv_socket(
+		index: u64,
+		_open_flags: u32,
+		_io_vec_arr: u64,
+		_io_vec_size: u64,
+	) -> u64 {
 		READ.lock().unwrap().push(index);
 		0
 	}
@@ -404,7 +425,12 @@ mod tests {
 
 	/// 按路径打开并返回描述符。
 	fn open(path: &str, flags: u32) -> u64 {
-		let fd = fs::openat_handler(AT_FDCWD, cstr(path).as_ptr() as u64, flags as u64, 0o644);
+		let fd = fs::openat_handler(
+			AT_FDCWD,
+			cstr(path).as_ptr() as u64,
+			flags as u64,
+			0o644,
+		);
 		assert!(fd < 64, "打开 {path} 得到 {fd}, 不是描述符");
 		fd
 	}
@@ -429,7 +455,8 @@ mod tests {
 				.iter()
 				.position(|byte| *byte == 0)
 				.expect("目录项的名字没有结尾空字节");
-			entries.push((buf[at + 18], buf[at + HEAD..at + HEAD + name_end].to_vec()));
+			entries
+				.push((buf[at + 18], buf[at + HEAD..at + HEAD + name_end].to_vec()));
 			at += reclen;
 		}
 		assert_eq!(at, end, "各目录项的长度之和不等于写入的字节数");
@@ -480,7 +507,10 @@ mod tests {
 		let fd = open("relpath/f", O_CREAT | O_RDONLY);
 		assert_eq!(fs::close_handler(fd), 0);
 		let absolute = cstr(&under(&root, "f"));
-		assert!(fs::openat_handler(0, absolute.as_ptr() as u64, O_CREAT as u64, 0o644) < 64);
+		assert!(
+			fs::openat_handler(0, absolute.as_ptr() as u64, O_CREAT as u64, 0o644)
+				< 64
+		);
 	}
 
 	/// 打开标志的访问模式位限定读与写: 只写的描述符不可读, 只读的描述符不可写。
@@ -543,7 +573,12 @@ mod tests {
 		let _guard = world();
 		let root = make_root("isdir");
 		assert_eq!(
-			fs::openat_handler(AT_FDCWD, cstr(&root).as_ptr() as u64, O_RDWR as u64, 0),
+			fs::openat_handler(
+				AT_FDCWD,
+				cstr(&root).as_ptr() as u64,
+				O_RDWR as u64,
+				0
+			),
 			EISDIR
 		);
 		let fd = open(&root, O_RDONLY);
@@ -599,7 +634,8 @@ mod tests {
 		let mut buf = [0u8; 256];
 		let written = fs::getdents_handler(fd, buf.as_mut_ptr(), buf.len() as u64);
 		let entries = dirents(&buf, written);
-		let names: Vec<&[u8]> = entries.iter().map(|(_, name)| name.as_slice()).collect();
+		let names: Vec<&[u8]> =
+			entries.iter().map(|(_, name)| name.as_slice()).collect();
 		assert_eq!(
 			names,
 			[b".".as_slice(), b"..".as_slice(), b"cpu0".as_slice()]
@@ -607,7 +643,11 @@ mod tests {
 		assert!(entries.iter().all(|(kind, _)| *kind == DT_DIR));
 		let processors = names
 			.iter()
-			.filter(|name| name.len() >= 4 && name.starts_with(b"cpu") && name[3].is_ascii_digit())
+			.filter(|name| {
+				name.len() >= 4
+					&& name.starts_with(b"cpu")
+					&& name[3].is_ascii_digit()
+			})
 			.count();
 		assert_eq!(processors, 1, "按 stress-ng 的筛选条件未命中处理器项");
 	}
@@ -666,7 +706,10 @@ mod tests {
 			AT_STATX_FORCE_SYNC,
 			AT_STATX_DONT_SYNC,
 			AT_STATX_FORCE_SYNC | AT_STATX_DONT_SYNC,
-			AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | AT_STATX_FORCE_SYNC,
+			AT_SYMLINK_NOFOLLOW
+				| AT_NO_AUTOMOUNT
+				| AT_EMPTY_PATH
+				| AT_STATX_FORCE_SYNC,
 		];
 		for flags in accepted {
 			assert_eq!(fs::fstatat_handler(AT_FDCWD, path_ptr, stat_ptr, flags), 0);
@@ -699,7 +742,12 @@ mod tests {
 
 		let mut st = StatBuf([0u8; 128]);
 		assert_eq!(
-			fs::fstatat_handler(fd, empty_ptr, st.0.as_mut_ptr() as u64, AT_EMPTY_PATH),
+			fs::fstatat_handler(
+				fd,
+				empty_ptr,
+				st.0.as_mut_ptr() as u64,
+				AT_EMPTY_PATH
+			),
 			0
 		);
 		let st_mode = u32::from_le_bytes(st.0[16..20].try_into().unwrap());
@@ -717,7 +765,12 @@ mod tests {
 		// 控制台描述符绑定的不是文件系统节点
 		assert_eq!(fs::faccessat_handler(1, empty_ptr, 0, AT_EMPTY_PATH), EBADF);
 		assert_eq!(
-			fs::fstatat_handler(1, empty_ptr, st.0.as_mut_ptr() as u64, AT_EMPTY_PATH),
+			fs::fstatat_handler(
+				1,
+				empty_ptr,
+				st.0.as_mut_ptr() as u64,
+				AT_EMPTY_PATH
+			),
 			EBADF
 		);
 	}
@@ -736,7 +789,11 @@ mod tests {
 		);
 		mkdir(&under(&dir, "child"));
 		assert_eq!(
-			fs::unlinkat_handler(AT_FDCWD, cstr(&dir).as_ptr() as u64, AT_REMOVEDIR as u64),
+			fs::unlinkat_handler(
+				AT_FDCWD,
+				cstr(&dir).as_ptr() as u64,
+				AT_REMOVEDIR as u64
+			),
 			ENOTEMPTY
 		);
 		assert_eq!(
@@ -748,7 +805,11 @@ mod tests {
 			0
 		);
 		assert_eq!(
-			fs::unlinkat_handler(AT_FDCWD, cstr(&dir).as_ptr() as u64, AT_REMOVEDIR as u64),
+			fs::unlinkat_handler(
+				AT_FDCWD,
+				cstr(&dir).as_ptr() as u64,
+				AT_REMOVEDIR as u64
+			),
 			0
 		);
 		assert_eq!(
@@ -799,7 +860,11 @@ mod tests {
 	fn test_unlinkat_on_the_root_reports_busy() {
 		let _guard = world();
 		assert_eq!(
-			fs::unlinkat_handler(AT_FDCWD, cstr("/").as_ptr() as u64, AT_REMOVEDIR as u64),
+			fs::unlinkat_handler(
+				AT_FDCWD,
+				cstr("/").as_ptr() as u64,
+				AT_REMOVEDIR as u64
+			),
 			EBUSY
 		);
 		assert_eq!(
@@ -1113,7 +1178,8 @@ mod tests {
 	/// 两个编号已指向同一描述时, dup3 的复制与释放落在同一描述上, 引用计数净增零: 关闭
 	/// 其中一个编号不释放该描述, 关闭最后一个才释放它绑定的套接字槽位。
 	#[test]
-	fn test_dup3_onto_a_descriptor_of_the_same_description_keeps_the_reference_count() {
+	fn test_dup3_onto_a_descriptor_of_the_same_description_keeps_the_reference_count()
+	 {
 		let _guard = world();
 		let first = fdtable::alloc_socket_fd(3, O_RDWR, 0);
 		let second = fs::dup_handler(first);

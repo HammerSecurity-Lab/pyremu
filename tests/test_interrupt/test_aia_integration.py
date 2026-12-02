@@ -9,8 +9,8 @@ import pytest
 from pyremu import configs_gen
 from pyremu.emulator import Emulator
 from pyremu.interrupt.aplic import APLIC
-from pyremu.interrupt.imsic import IID_EXT_MIN
-from pyremu.peripheral.virtio_net import VIRTIO_NET_M_IRQ, VIRTIO_NET_S_IRQ
+from pyremu.interrupt.consts import IID_EXT_MIN
+from pyremu.peripheral.consts import VIRTIO_NET_M_IRQ, VIRTIO_NET_S_IRQ
 from pyremu.platform import InterruptMode, PlatformConfig
 
 

@@ -18,15 +18,27 @@ import pytest
 from pyremu import configs_gen
 from pyremu.emulator import Emulator
 from pyremu.memory.bus import Bus
+from pyremu.peripheral.consts import (
+    SPI_CTRL_CPHA,
+    SPI_CTRL_CPOL,
+    SPI_CTRL_EN,
+    SPI_REG_CTRL,
+    SPI_REG_DIV,
+    SPI_REG_RXDATA,
+    SPI_REG_STATUS,
+    SPI_REG_TXDATA,
+    SPI_STATUS_BUSY,
+    SPI_STATUS_RX_AVAIL,
+)
 from pyremu.peripheral.spi import SPI
 from pyremu.platform import PeripheralConfig
 from tests.conftest import make_test_config
 
-CTRL = SPI.REG_CTRL
-STATUS = SPI.REG_STATUS
-TXDATA = SPI.REG_TXDATA
-RXDATA = SPI.REG_RXDATA
-DIV = SPI.REG_DIV
+CTRL = SPI_REG_CTRL
+STATUS = SPI_REG_STATUS
+TXDATA = SPI_REG_TXDATA
+RXDATA = SPI_REG_RXDATA
+DIV = SPI_REG_DIV
 
 SPI_BASE = 0x1000_1000
 
@@ -45,7 +57,7 @@ class TestSPIRegisters:
 
     def test_ctrl_roundtrip(self, spi):
         """CTRL 写入的三位置位后原样读出."""
-        spi.write(CTRL, bytes([SPI.CTRL_EN | SPI.CTRL_CPOL | SPI.CTRL_CPHA]))
+        spi.write(CTRL, bytes([SPI_CTRL_EN | SPI_CTRL_CPOL | SPI_CTRL_CPHA]))
         assert _u32(spi, CTRL) == 0b111
 
     def test_ctrl_is_not_masked(self, spi):
@@ -106,23 +118,23 @@ class TestSPIStatus:
 
     def test_rx_avail_when_enabled_and_idle(self, spi):
         """使能且空闲时置 RX_AVAIL."""
-        spi.write(CTRL, bytes([SPI.CTRL_EN]))
-        assert _u32(spi, STATUS) == SPI.STATUS_RX_AVAIL
+        spi.write(CTRL, bytes([SPI_CTRL_EN]))
+        assert _u32(spi, STATUS) == SPI_STATUS_RX_AVAIL
 
     def test_busy_excludes_rx_avail(self, spi):
         """传输进行中置 BUSY, 且不置 RX_AVAIL."""
-        spi.write(CTRL, bytes([SPI.CTRL_EN]))
+        spi.write(CTRL, bytes([SPI_CTRL_EN]))
         spi._busy = True
         status = _u32(spi, STATUS)
-        assert status & SPI.STATUS_BUSY
-        assert not status & SPI.STATUS_RX_AVAIL
+        assert status & SPI_STATUS_BUSY
+        assert not status & SPI_STATUS_RX_AVAIL
 
     def test_txdata_clears_busy(self, spi):
         """写 TXDATA 即完成传输, BUSY 随之清除."""
-        spi.write(CTRL, bytes([SPI.CTRL_EN]))
+        spi.write(CTRL, bytes([SPI_CTRL_EN]))
         spi._busy = True
         spi.write(TXDATA, b"\x01")
-        assert not _u32(spi, STATUS) & SPI.STATUS_BUSY
+        assert not _u32(spi, STATUS) & SPI_STATUS_BUSY
 
 
 class TestSPIBus:

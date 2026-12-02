@@ -39,22 +39,19 @@ from __future__ import annotations
 import ctypes
 import threading
 
+from pyremu.interrupt.consts import (
+    PLIC_CONTEXT_BASE,
+    PLIC_CONTEXT_CLAIM_OFF,
+    PLIC_CONTEXT_STRIDE,
+    PLIC_CONTEXT_THRESHOLD_OFF,
+    PLIC_DEFAULT_BASE,
+    PLIC_ENABLE_BASE,
+    PLIC_ENABLE_STRIDE,
+    PLIC_PENDING_BASE,
+    PLIC_PRIORITY_STRIDE,
+)
 from pyremu.memory.bus import Device
 from pyremu.utils.mask import mask32
-
-# PLIC 常量 — 地址空间分区
-PLIC_PRIORITY_BASE = 0x000000
-PLIC_PRIORITY_STRIDE = 4
-PLIC_PENDING_BASE = 0x001000
-PLIC_ENABLE_BASE = 0x002000
-PLIC_ENABLE_STRIDE = 0x80  # 每 context 128 bytes = 32 u32 words
-PLIC_CONTEXT_BASE = 0x200000
-PLIC_CONTEXT_STRIDE = 0x1000  # 每 context 4 KiB
-PLIC_CONTEXT_THRESHOLD_OFF = 0x000
-PLIC_CONTEXT_CLAIM_OFF = 0x004
-
-# 默认 PLIC 基址 (SiFive FU540: 0x0C00_0000)
-PLIC_DEFAULT_BASE = 0x0C00_0000
 
 
 def plic_mem_range(
@@ -149,8 +146,6 @@ class PLIC(Device):
                 mip |= 1 << 9  # SEIP (S-context)
             return mip
 
-    # ---- 中断仲裁 ----
-
     def _find_highest(self, context: int) -> int:
         """返回 context 中优先级最高且符合条件的中断源编号, 若无则返回 0.
 
@@ -185,8 +180,6 @@ class PLIC(Device):
             i = pending_bytes.find(1, i + 1, limit + 1)
 
         return best_source
-
-    # ---- Device 接口 ----
 
     def read(self, offset: int, size: int) -> bytes:
         if size not in (2, 4):
@@ -270,8 +263,6 @@ class PLIC(Device):
         elif ctx_off == PLIC_CONTEXT_CLAIM_OFF:
             self._do_complete(context, val)
 
-    # ---- Claim / Complete ----
-
     def _do_claim(self, context: int) -> int:
         """Claim: 返回最高优先级待处理源, 清除 pending 位.
 
@@ -295,8 +286,6 @@ class PLIC(Device):
             self.claimed[context] = 0
             if self.level[src]:
                 self.pending[src] = 1
-
-    # ---- 位数组辅助 ----
 
     def _read_pending_word(self, word_idx: int) -> int:
         result = 0

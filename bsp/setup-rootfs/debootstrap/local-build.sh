@@ -15,10 +15,29 @@ CPIO_OUT="./debian-riscv-initrd.cpio.gz"
 HOSTNAME="riscv-trixie-sd"
 ROOT_PASSWD="Password..."
 
-RED='\033[31m'
-GREEN='\033[32m'
-YELLOW='\033[33m'
-NC='\033[0m' # No Color
+# Colors are disabled when stdout is not a terminal or NO_COLOR is set, so
+# redirected logs do not receive escape sequences.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    RED='\033[31m'
+    GREEN='\033[32m'
+    YELLOW='\033[33m'
+    CYAN='\033[36m'
+    NC='\033[0m' # No Color
+else
+    RED=''
+    GREEN=''
+    YELLOW=''
+    CYAN=''
+    NC=''
+fi
+
+# One helper per message class, so no call site repeats an escape sequence.
+say_info() { echo -e "${CYAN}>> $*${NC}"; }
+say_ok() { echo -e "${GREEN}>> $*${NC}"; }
+say_skip() { echo -e "${YELLOW}>> SKIP $*${NC}"; }
+say_warn() { echo -e "${YELLOW}>> WARN: $*${NC}" >&2; }
+say_error() { echo -e "${RED}>> ERROR: $*${NC}" >&2; }
+say_stage() { echo -e "${GREEN}>> STAGE $*${NC}"; }
 
 GCC_CROSS="riscv64-linux-gnu-gcc"
 QEMU_BIN="/usr/bin/qemu-riscv64-static"
@@ -35,11 +54,17 @@ TOY_DEST="${ROOTFS_DIR}/eval/toy-progs"
 FNAPP_SRC="${REPO_DIR}/bsp/eval-suites/fn_apps"
 SIDECHANNEL_DEST="${ROOTFS_DIR}/eval/cache-sidechannel"
 FNAPP_DEST="${ROOTFS_DIR}/eval/fn_apps"
+# Optional selection list of fn_apps payload names. When the file exists, each
+# listed payload is moved out of ${FNAPP_DEST} into /eval/will-not-test, so the
+# regression does not pick it up. Names match installed payload file names
+# exactly; entries that match nothing are ignored.
+WILL_NOT_TEST_LIST="${REPO_DIR}/bsp/eval-suites/will-not-test.txt"
+WILL_NOT_TEST_DEST="${ROOTFS_DIR}/eval/will-not-test"
 BASIC_SRC="${REPO_DIR}/bsp/eval-suites/basic-test"
 BASIC_DEST="${ROOTFS_DIR}/eval/basic-test"
 # Headless regression entry, installed as /eval/regress.sh and booted as the
-# kernel init by the headless test.
-REGRESS_SRC="${CURR_DIR}/regress.sh"
+# kernel init by the headless test. It lives with the suites it drives.
+REGRESS_SRC="${REPO_DIR}/bsp/eval-suites/regress.sh"
 # Enclave modules: the images are installed into /modules; the id-to-file mapping is
 # compiled into the regression tool and the module loader.
 MODULE_SRC="${REPO_DIR}/bsp/sittim/modules"
@@ -63,6 +88,9 @@ LANGLANDS_SYSROOT="${FNAPP_SRC}/Langlands/build/sysroot/lib/libflint.a"
 
 STAMP_DIR="${CURR_DIR}/.stamps"
 STAGES=(rootfs tools driver payloads image)
+# Source trees that the running stage hands to root; restored to the invoking
+# user when the stage fails before its own restoration loop runs.
+STAGE_OWNED_DIRS=()
 CURRENT_STAGE=""
 CURRENT_STAGE_NO=0
 CHECK_DEPS=0
@@ -79,16 +107,21 @@ cleanup_mount() {
         fi
     done
     if [ "${is_unmounted}" -eq 1 ]; then
-        echo "unmount done"
+        say_info "unmount done"
     fi
     return 0
 }
 
 on_exit() {
-    local status=$?
+    local status=$? d
     cleanup_mount || true
-    if [ "${status}" -ne 0 ] && [ -n "${CURRENT_STAGE}" ]; then
-        echo ">> ERROR: stage ${CURRENT_STAGE_NO}/${#STAGES[@]} (${CURRENT_STAGE}) failed (status ${status})" >&2
+    if [ "${status}" -ne 0 ]; then
+        for d in "${STAGE_OWNED_DIRS[@]}"; do
+            [ -e "${d}" ] && restore_ownership "${d}"
+        done
+        if [ -n "${CURRENT_STAGE}" ]; then
+            say_error "stage ${CURRENT_STAGE_NO}/${#STAGES[@]} (${CURRENT_STAGE}) failed (status ${status})"
+        fi
     fi
 }
 
@@ -129,7 +162,7 @@ EOF
 
 require_rootfs() {
     if [ ! -d "${ROOTFS_DIR}/bin" ]; then
-        echo ">> ERROR: ${ROOTFS_DIR} is missing; run --start-from-stage=rootfs" >&2
+        say_error "${ROOTFS_DIR} is missing; run --start-from-stage=rootfs"
         return 1
     fi
 }
@@ -165,11 +198,11 @@ select_driver_toolchain() {
 restore_ownership() {
     if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
         chown -R "${SUDO_USER}:${SUDO_USER}" "$@"
-        echo ">> ownership returned to ${SUDO_USER}: $*"
+        say_info "ownership returned to ${SUDO_USER}: $*"
     fi
 }
 
-# ---- stage dependency checks ----
+## dependency checks
 # Collect and report what a stage is missing before it starts; any missing item
 # refuses the stage. The list holds the minimum the stage needs to make progress
 # as written: outputs not installed yet come from an earlier stage, so a missing
@@ -264,7 +297,7 @@ check_deps_tools() {
         )
     fi
     if ! command -v "${GCC_CROSS}" >/dev/null 2>&1; then
-        echo ">> WARN: ${GCC_CROSS} not found; side-channel, app-loader and basic tests will be skipped" >&2
+        say_warn "${GCC_CROSS} not found; side-channel, app-loader and basic tests will be skipped"
     fi
 }
 
@@ -288,7 +321,7 @@ check_deps_payloads() {
         STAGE_MISSING+=("command: cargo, or <invoker home>/.cargo/bin/cargo")
     fi
     if [ ! -f "${LANGLANDS_SYSROOT}" ]; then
-        echo ">> WARN: ${LANGLANDS_SYSROOT} not found; Langlands payloads will be skipped" >&2
+        say_warn "${LANGLANDS_SYSROOT} not found; Langlands payloads will be skipped"
     fi
 }
 
@@ -297,7 +330,7 @@ check_deps_image() {
     need_cmd cpio dd find mkfs.ext4 mount umount
     need_any_cmd pigz gzip
     if [ ! -d "${ROOTFS_DIR}/eval" ]; then
-        echo ">> WARN: ${ROOTFS_DIR}/eval is missing; tools, driver and payloads have not been installed" >&2
+        say_warn "${ROOTFS_DIR}/eval is missing; tools, driver and payloads have not been installed"
     fi
 }
 
@@ -309,7 +342,7 @@ check_stage_deps() {
     if [ "${#STAGE_MISSING[@]}" -eq 0 ]; then
         return 0
     fi
-    echo ">> ERROR: stage ${CURRENT_STAGE_NO}/${#STAGES[@]} (${stage}) cannot start, missing:" >&2
+    say_error "stage ${CURRENT_STAGE_NO}/${#STAGES[@]} (${stage}) cannot start, missing:"
     for item in "${STAGE_MISSING[@]}"; do
         echo "  - ${item}" >&2
     done
@@ -340,7 +373,7 @@ stage_rootfs() {
     local stamp="${STAMP_DIR}/rootfs"
 
     if [ -f "${stamp}" ] && [ -d "${ROOTFS_DIR}/bin" ] && [ "${FORCE:-0}" != "1" ]; then
-        echo ">> SKIP rootfs: ${stamp} exists (FORCE=1 to rebuild)"
+        say_skip "rootfs: ${stamp} exists (FORCE=1 to rebuild)"
         return 0
     fi
 
@@ -362,11 +395,11 @@ stage_rootfs() {
         echo "Install it with: apt install qemu-user-static"
         exit 1
     fi
-    echo ">> qemu-riscv64-static: ${QEMU_BIN}"
+    say_info "qemu-riscv64-static: ${QEMU_BIN}"
 
     if ! debootstrap --arch=riscv64 --foreign --variant=minbase "${SUITE}" \
         "${ROOTFS_DIR}" "${MIRROR}"; then
-        echo ">> WARN: debootstrap failed; retrying once with ${MIRROR}" >&2
+        say_warn "debootstrap failed; retrying once with ${MIRROR}"
         rm -rf "${ROOTFS_DIR}"
         mkdir -p "${ROOTFS_DIR}"
         debootstrap --arch=riscv64 --foreign --variant=minbase "${SUITE}" \
@@ -395,11 +428,27 @@ stage_rootfs() {
 }
 
 stage_tools() {
-    local cross_cc="" cc
+    local cross_cc="" cc cxx="" cargo_bin invoker_home=""
+    local -a cargo_env=()
 
     require_rootfs || exit 1
     mkdir -p "${ROOTFS_DIR}/eval" "${TOY_DEST}" "${SIDECHANNEL_DEST}" \
         "${EXT_APP_DEST}" "${BASIC_DEST}"
+
+    # cargo is not on root's PATH under sudo; resolve the invoker's toolchain and
+    # run it with the invoker's HOME so that rustup finds the toolchain.
+    cargo_bin="$(resolve_cargo)"
+    if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+        invoker_home="$(getent passwd "${SUDO_USER}" | cut -d: -f6)"
+    fi
+    if [ -n "${invoker_home}" ]; then
+        cargo_env=(env HOME="${invoker_home}" RUSTUP_HOME="${invoker_home}/.rustup" \
+            CARGO_HOME="${invoker_home}/.cargo")
+    fi
+    # Source trees that this stage may write as root; restore them on success and
+    # on failure. The signer is built here to produce the signed manifests.
+    STAGE_OWNED_DIRS=("${TOY_SRC}" "${SIDECHANNEL_SRC}" "${EXT_APP_SRC}" \
+        "${BASIC_SRC}" "${REPO_DIR}/bsp/tee-tools/signer")
 
     # Toy benchmark programs -> /eval/toy-progs.
     # Prefer clang >=16, fall back to riscv64-linux-gnu-gcc.
@@ -412,15 +461,26 @@ stage_tools() {
 
     if [ -n "${cross_cc}" ] && [ -f "${TOY_SRC}/Makefile" ]; then
         echo ">> Cross-compiling toy programs with ${cross_cc} ..."
+        # clang 默认以宿主为目标, 须显式给出目标三元组才会产出 RISC-V 目标文件;
+        # 先清掉旧产物, 避免上一次以宿主目标构建的文件被当成最新结果安装.
+        make -C "${TOY_SRC}" clean
         case "${cross_cc}" in
         clang*)
+            # C++ 目标文件须由 C++ 驱动链接, 否则 libstdc++ 与
+            # __gxx_personality_v0 不会一并链入.
+            cxx="clang++"
+            if command -v "${cross_cc}++" >/dev/null 2>&1; then
+                cxx="${cross_cc}++"
+            fi
             make -C "${TOY_SRC}" -j"$(nproc)" \
-                CC="${cross_cc}" CXX="${cross_cc}++" STRIP="llvm-strip" || true
+                CC="${cross_cc} --target=riscv64-linux-gnu" \
+                CXX="${cxx} --target=riscv64-linux-gnu" \
+                STRIP="llvm-strip"
             ;;
         *)
             make -C "${TOY_SRC}" -j"$(nproc)" \
                 CC="${cross_cc}" CXX="${cross_cc/cc/++}" \
-                STRIP="${cross_cc/gcc/strip}" || true
+                STRIP="${cross_cc/gcc/strip}"
             ;;
         esac
 
@@ -441,32 +501,51 @@ stage_tools() {
         done
     else
         echo ">> No cross-compiler, installing prebuilt binaries ..."
-        cp -v "${TOY_SRC}/bin/riscv64/"*_stripped.o "${TOY_DEST}/" 2>/dev/null || true
+        if ! has_prebuilt_toys; then
+            say_error "no cross compiler and no prebuilt toy objects in ${TOY_SRC}/bin/riscv64"
+            exit 1
+        fi
+        cp -v "${TOY_SRC}/bin/riscv64/"*_stripped.o "${TOY_DEST}/"
     fi
-    echo ">> Toy programs installed:"
+    say_ok "Toy programs installed:"
     ls -la "${TOY_DEST}"
 
     if command -v "${GCC_CROSS}" >/dev/null 2>&1; then
         make -C "${SIDECHANNEL_SRC}" -j"$(nproc)" CROSS_CC="${GCC_CROSS}" all musl
         install -m755 "${SIDECHANNEL_SRC}"/bin/* "${SIDECHANNEL_DEST}/"
         cp -v "${SIDECHANNEL_SRC}/eval.mk" "${SIDECHANNEL_DEST}/Makefile"
+        # The ecall regression, concurrent test and benign lifecycle test moved
+        # to basic-test; drop the copies left here by an earlier build.
+        rm -f "${SIDECHANNEL_DEST}/tee_ecall_regress" \
+            "${SIDECHANNEL_DEST}/tee_concurrent" "${SIDECHANNEL_DEST}/tee_test"
 
         make -C "${EXT_APP_SRC}" CROSS_CC="${GCC_CROSS}" all
         install -m755 "${EXT_APP_SRC}/bin/app-loader" "${EXT_APP_DEST}/"
         cp -v "${EXT_APP_SRC}/eval.mk" "${EXT_APP_DEST}/Makefile"
 
         make -C "${BASIC_SRC}" -j"$(nproc)" CROSS_CC="${GCC_CROSS}" all
+        # The batch tests need manifests signed on the build host; without cargo
+        # the tools are still installed and the regression skips those stages.
+        if [ -n "${cargo_bin}" ]; then
+            "${cargo_env[@]}" make -C "${BASIC_SRC}" CARGO="${cargo_bin}" manifest
+        else
+            say_skip "basic-test manifests: cargo not found"
+        fi
+        # Drop the artifacts of the former test name, so an incremental rootfs
+        # does not keep them beside the renamed multi-payload test.
+        rm -f "${BASIC_DEST}/tee_batch" "${BASIC_DEST}/tee_batch.manifest" \
+            "${BASIC_DEST}/batch_payload"
         install -m755 "${BASIC_SRC}"/bin/* "${BASIC_DEST}/"
         cp -v "${BASIC_SRC}/eval.mk" "${BASIC_DEST}/Makefile"
     else
-        echo ">> SKIP side-channel, app-loader and basic tests: ${GCC_CROSS} not found"
+        say_skip "side-channel, app-loader and basic tests: ${GCC_CROSS} not found"
     fi
 
     install -m755 "${REGRESS_SRC}" "${ROOTFS_DIR}/eval/regress.sh"
     install -D -m 0644 "${EVAL_MK_SRC}" "${ROOTFS_DIR}/eval/Makefile"
-    echo ">> tools installed"
+    say_ok "tools installed"
 
-    for d in "${TOY_SRC}" "${SIDECHANNEL_SRC}" "${EXT_APP_SRC}" "${BASIC_SRC}"; do
+    for d in "${STAGE_OWNED_DIRS[@]}"; do
         [ -e "${d}" ] && restore_ownership "${d}"
     done
 }
@@ -478,16 +557,51 @@ stage_driver() {
     mkdir -p "${ROOTFS_DIR}/eval"
 
     if [ ! -d "${KDIR}" ]; then
-        echo ">> SKIP driver build: kdir=${KDIR}"
+        say_skip "driver build: kdir=${KDIR}"
         return 0
     fi
     toolchain=$(select_driver_toolchain) || {
-        echo ">> ERROR: no compiler matches the kernel config ${KDIR}/.config" >&2
+        say_error "no compiler matches the kernel config ${KDIR}/.config"
         exit 1
     }
-    echo ">> Driver toolchain: ${toolchain}"
+    say_info "Driver toolchain: ${toolchain}"
     TOOLCHAIN="${toolchain}" bash "${TEE_DRV_SRC}/build-driver.sh"
     cp -v "${TEE_DRV_SRC}/tee_enclave_drv.ko" "${ROOTFS_DIR}/eval/"
+}
+
+# Move every payload named in ${WILL_NOT_TEST_LIST} out of ${FNAPP_DEST}.
+# Blank lines, CR line endings and lines starting with '#' are ignored. A name
+# that has no installed payload is ignored as well, so the list may name
+# payloads whose optional build was skipped.
+move_will_not_test_payloads() {
+    local line name
+    local is_moved=0
+
+    [ -f "${WILL_NOT_TEST_LIST}" ] || return 0
+    while IFS= read -r line || [ -n "${line}" ]; do
+        line="${line%$'\r'}"
+        # Trim leading and trailing whitespace.
+        name="${line#"${line%%[![:space:]]*}"}"
+        name="${name%"${name##*[![:space:]]}"}"
+        if [ -z "${name}" ]; then
+            continue
+        fi
+        case "${name}" in
+        '#'*)
+            continue
+            ;;
+        esac
+        if [ ! -f "${FNAPP_DEST}/${name}" ]; then
+            continue
+        fi
+        mkdir -p "${WILL_NOT_TEST_DEST}"
+        mv -f "${FNAPP_DEST}/${name}" "${WILL_NOT_TEST_DEST}/"
+        say_info "will-not-test: ${name}"
+        is_moved=1
+    done < "${WILL_NOT_TEST_LIST}"
+    if [ "${is_moved}" -eq 1 ]; then
+        say_ok "fn_apps payloads moved to /eval/will-not-test"
+    fi
 }
 
 stage_payloads() {
@@ -505,54 +619,98 @@ stage_payloads() {
             CARGO_HOME="${invoker_home}/.cargo")
     fi
 
+    STAGE_OWNED_DIRS=("${FNAPP_SRC}" "${MODULE_SRC}" "${MODULE_SIGN_SRC}" \
+        "${REPO_DIR}/bsp/musl-gc-sysroot")
+
     if [ -n "${cargo_bin}" ]; then
-        echo ">> Building fn_apps enclave payloads (cargo=${cargo_bin}) ..."
-        if "${cargo_env[@]}" make -C "${FNAPP_SRC}" CARGO="${cargo_bin}" all 2>&1 | tail -8; then
-            mkdir -p "${FNAPP_DEST}/test"
-            install -m755 "${FNAPP_SRC}"/bin/* "${FNAPP_DEST}/"
-            install -m644 "${FNAPP_SRC}/chibicc/test/inp_src.c" \
-                "${FNAPP_DEST}/test/inp_src.c"
-            echo ">> fn_apps payloads installed"
-        else
-            echo ">> WARN: fn_apps build failed; skipping enclave payloads"
+        local fn_log="${REPO_DIR}/build/fn_apps-build.log"
+        say_info "Building fn_apps enclave payloads (cargo=${cargo_bin}) ..."
+        mkdir -p "$(dirname "${fn_log}")"
+        if ! "${cargo_env[@]}" make -C "${FNAPP_SRC}" CARGO="${cargo_bin}" all \
+            >"${fn_log}" 2>&1; then
+            say_error "fn_apps build failed; full log: ${fn_log}"
+            tail -40 "${fn_log}" >&2
+            exit 1
         fi
+        tail -4 "${fn_log}"
+        mkdir -p "${FNAPP_DEST}/test"
+        install -m755 "${FNAPP_SRC}"/bin/* "${FNAPP_DEST}/"
+        install -m644 "${FNAPP_SRC}/chibicc/test/inp_src.c" \
+            "${FNAPP_DEST}/test/inp_src.c"
+        say_ok "fn_apps payloads installed"
     else
-        echo ">> SKIP fn_apps: cargo not found"
+        say_skip "fn_apps: cargo not found"
     fi
 
     if [ -f "${LANGLANDS_SYSROOT}" ]; then
-        echo ">> Building Langlands payloads ..."
-        if make -C "${FNAPP_SRC}" langlands 2>&1 | tail -4; then
-            mkdir -p "${FNAPP_DEST}"
-            for f in Lfunc modular_form; do
-                if [ ! -f "${FNAPP_SRC}/bin/${f}" ]; then
-                    echo ">> ERROR: Langlands build produced no ${FNAPP_SRC}/bin/${f}" >&2
-                    exit 1
-                fi
-            done
-            install -m755 "${FNAPP_SRC}/bin/Lfunc" "${FNAPP_SRC}/bin/modular_form" \
-                "${FNAPP_DEST}/"
-            echo ">> Langlands payloads installed"
+        local lg_log="${REPO_DIR}/build/langlands-build.log"
+        say_info "Building Langlands payloads ..."
+        mkdir -p "$(dirname "${lg_log}")"
+        if ! make -C "${FNAPP_SRC}" langlands >"${lg_log}" 2>&1; then
+            say_error "Langlands build failed; full log: ${lg_log}"
+            tail -40 "${lg_log}" >&2
+            exit 1
+        fi
+        tail -4 "${lg_log}"
+        mkdir -p "${FNAPP_DEST}"
+        for f in Lfunc modular_form; do
+            if [ ! -f "${FNAPP_SRC}/bin/${f}" ]; then
+                say_error "Langlands build produced no ${FNAPP_SRC}/bin/${f}"
+                exit 1
+            fi
+        done
+        install -m755 "${FNAPP_SRC}/bin/Lfunc" "${FNAPP_SRC}/bin/modular_form" \
+            "${FNAPP_DEST}/"
+        say_ok "Langlands payloads installed"
+    else
+        say_skip "Langlands: run bsp/eval-suites/fn_apps/Langlands/build-deps.sh first"
+    fi
+
+    move_will_not_test_payloads
+
+    # Batch sizes 3, 10, 100 and 1000 start from the fixed manifests installed by
+    # the tools stage. Drop item lists and manifests left by earlier builds; the
+    # random step below then replaces size 3 with the selected fn_apps payloads.
+    for n in 3 10 100 1000; do
+        rm -f "${BASIC_DEST}/tee_batch_enclaves_${n}.items"
+        if [ -f "${BASIC_SRC}/bin/tee_batch_enclaves_${n}.manifest" ]; then
+            install -m644 "${BASIC_SRC}/bin/tee_batch_enclaves_${n}.manifest" \
+                "${BASIC_DEST}/tee_batch_enclaves_${n}.manifest"
+        fi
+    done
+
+    # The random multi-payload manifest draws its items from the installed fn_apps
+    # set, which exists only after this stage. It is regenerated on every run so
+    # the selection and the digests always match the payloads now in the image.
+    if [ -n "${cargo_bin}" ] && [ -d "${FNAPP_DEST}" ] &&
+        [ -d "${BASIC_DEST}" ] && [ -x "${BASIC_DEST}/tee_multi_payload" ]; then
+        # make runs in the basic-test directory, so both paths must be absolute.
+        local random_pool random_out
+        random_pool="$(cd "${FNAPP_DEST}" && pwd)"
+        random_out="$(cd "${BASIC_DEST}" && pwd)"
+        if "${cargo_env[@]}" make -C "${BASIC_SRC}" CARGO="${cargo_bin}" \
+            random-manifest RANDOM_POOL_DIR="${random_pool}" \
+            RANDOM_OUT_DIR="${random_out}" RANDOM_COUNT=3; then
+            say_ok "random multi-payload and batch manifests installed"
         else
-            echo ">> WARN: Langlands build failed; skipping"
+            say_skip "random manifests: generation failed"
         fi
     else
-        echo ">> SKIP Langlands: run bsp/eval-suites/fn_apps/Langlands/build-deps.sh first"
+        say_skip "multi-payload random manifest: basic-test tools not installed"
     fi
 
     if [ -n "${cargo_bin}" ]; then
-        echo ">> Building enclave modules (cargo=${cargo_bin}) ..."
+        say_info "Building enclave modules (cargo=${cargo_bin}) ..."
         "${cargo_env[@]}" make -C "${MODULE_SRC}" CARGO="${cargo_bin}" dist mod-tbl
         mkdir -p "${MODULE_DEST}"
         install -m644 "${MODULE_SRC}"/dist/* "${MODULE_DEST}/"
-        echo ">> Enclave modules installed:"
+        say_ok "Enclave modules installed:"
         ls -la "${MODULE_DEST}"
     else
-        echo ">> SKIP enclave modules: cargo not found"
+        say_skip "enclave modules: cargo not found"
     fi
 
-    for d in "${FNAPP_SRC}" "${MODULE_SRC}" "${MODULE_SIGN_SRC}" \
-        "${REPO_DIR}/bsp/musl-gc-sysroot"; do
+    for d in "${STAGE_OWNED_DIRS[@]}"; do
         [ -e "${d}" ] && restore_ownership "${d}"
     done
 }
@@ -567,7 +725,7 @@ stage_image() {
     cleanup_mount
     for m in proc sys dev dev/pts tmp; do
         if mountpoint -q "${ROOTFS_DIR}/${m}"; then
-            echo ">> ERROR: ${ROOTFS_DIR}/${m} is still mounted" >&2
+            say_error "${ROOTFS_DIR}/${m} is still mounted"
             exit 1
         fi
     done
@@ -577,14 +735,14 @@ stage_image() {
     else
         compressor=(gzip -1)
     fi
-    echo ">> compressing initramfs with ${compressor[*]} ..."
+    say_info "compressing initramfs with ${compressor[*]} ..."
     pushd "${ROOTFS_DIR}" >/dev/null
     find . -xdev -print0 | cpio --null -o --quiet --format=newc | "${compressor[@]}" > "../${CPIO_OUT}"
     popd >/dev/null
-    echo ">> initramfs: ${CPIO_OUT}"
+    say_info "initramfs: ${CPIO_OUT}"
     ls -lh "${CPIO_OUT}"
 
-    echo ">> creating ext4 image (${EXT4_IMG_SIZE_MB} MiB) ..."
+    say_info "creating ext4 image (${EXT4_IMG_SIZE_MB} MiB) ..."
     dd if=/dev/zero of="${EXT4_IMG_FILE}" bs=1M count="${EXT4_IMG_SIZE_MB}" status=none
     mkfs.ext4 -F "${EXT4_IMG_FILE}"
 
@@ -600,9 +758,9 @@ stage_image() {
 
     if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
         chown "${SUDO_USER}:${SUDO_USER}" "${EXT4_IMG_FILE}" "${CPIO_OUT}"
-        echo ">> ownership of output files returned to ${SUDO_USER}"
+        say_info "ownership of output files returned to ${SUDO_USER}"
     fi
-    echo "well done..."
+    say_ok "well done..."
 }
 
 main() {
@@ -651,7 +809,7 @@ main() {
         CURRENT_STAGE_NO=$((start_index + 1))
         CURRENT_STAGE="${STAGES[$start_index]}"
         check_stage_deps "${CURRENT_STAGE}" || exit 1
-        echo ">> stage ${CURRENT_STAGE} dependencies satisfied"
+        say_ok "stage ${CURRENT_STAGE} dependencies satisfied"
         exit 0
     fi
     require_host
@@ -659,7 +817,7 @@ main() {
     for ((i = start_index; i < ${#STAGES[@]}; i++)); do
         CURRENT_STAGE_NO=$((i + 1))
         CURRENT_STAGE="${STAGES[$i]}"
-        echo ">> STAGE ${CURRENT_STAGE_NO}/${#STAGES[@]}: ${CURRENT_STAGE}"
+        say_stage "${CURRENT_STAGE_NO}/${#STAGES[@]}: ${CURRENT_STAGE}"
         check_stage_deps "${CURRENT_STAGE}" || exit 1
         "stage_${CURRENT_STAGE}"
     done

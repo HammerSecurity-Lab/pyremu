@@ -9,7 +9,7 @@ import struct
 
 import pytest
 
-from pyremu.debug.exception import ElfFormatError
+from pyremu.basic_types.exceptions import ElfFormatError
 from pyremu.debug.sym import elf_idx
 from tests.test_dbg.sym_fixtures import (
     build_elf,

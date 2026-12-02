@@ -87,11 +87,18 @@ pub fn sysinfo_handler(info: *mut Sysinfo) -> u64 {
 		return EINVAL;
 	}
 
+	// 池的空闲量与总量按 2 MiB 分区计, 由 M 模式的 409 号调用给出. 载荷看到的
+	// 空闲内存因此与飞地池一致, 不再是固定常数.
+	let (free_total, _max_contiguous, total) =
+		crate::ecall_aux::enclave_call_get_available_mem();
+	let freeram = free_total.saturating_mul(crate::constants::CHUNK_2M_SIZE);
+	let totalram = total.saturating_mul(crate::constants::CHUNK_2M_SIZE);
+
 	unsafe {
 		(*info).uptime = (read_time() / TIMER_FREQ) as i64;
 		(*info).loads = [0, 0, 0];
-		(*info).totalram = 128 * 1024 * 1024;
-		(*info).freeram = 64 * 1024 * 1024;
+		(*info).totalram = totalram;
+		(*info).freeram = freeram;
 		(*info).sharedram = 0;
 		(*info).bufferram = 0;
 		(*info).totalswap = 0;
@@ -108,7 +115,13 @@ pub fn sysinfo_handler(info: *mut Sysinfo) -> u64 {
 
 pub fn getrusage_handler(usage: *mut Rusage) -> u64 {
 	if !usage.is_null() {
-		unsafe { core::ptr::write_bytes(usage as *mut u8, 0, core::mem::size_of::<Rusage>()) };
+		unsafe {
+			core::ptr::write_bytes(
+				usage as *mut u8,
+				0,
+				core::mem::size_of::<Rusage>(),
+			)
+		};
 	}
 	0
 }
@@ -131,7 +144,9 @@ pub fn times_handler(buf: *mut Tms) -> u64 {
 	if buf.is_null() {
 		return ENOSYS;
 	}
-	unsafe { core::ptr::write_bytes(buf as *mut u8, 0, core::mem::size_of::<Tms>()) };
+	unsafe {
+		core::ptr::write_bytes(buf as *mut u8, 0, core::mem::size_of::<Tms>())
+	};
 	0
 }
 
@@ -140,7 +155,11 @@ pub fn times_handler(buf: *mut Tms) -> u64 {
 const RLIM_INFINITY: u64 = 0xFFFF_FFFF;
 const RLIMIT_NOFILE: u64 = 7;
 
-pub fn prlimit64_handler(resource: u64, new_limit: *const Rlimit, old_limit: *mut Rlimit) -> u64 {
+pub fn prlimit64_handler(
+	resource: u64,
+	new_limit: *const Rlimit,
+	old_limit: *mut Rlimit,
+) -> u64 {
 	// 设新值：仅接受 RLIMIT_NOFILE
 	if !new_limit.is_null() {
 		if resource == RLIMIT_NOFILE {

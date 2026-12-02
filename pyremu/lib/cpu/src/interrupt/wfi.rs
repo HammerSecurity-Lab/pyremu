@@ -1,5 +1,7 @@
 use crate::ffi::FfiExtIrqCtx;
-use crate::interrupt::{clint::sync_msip, clint::sync_mtip, ext_line, imsic_topei_peek};
+use crate::interrupt::{
+	clint::sync_msip, clint::sync_mtip, ext_line, imsic_topei_peek,
+};
 use crate::peripheral::bus::BusCtx;
 use crate::shared::{IrqCtx, ModuleState, StopInfo};
 use crate::state::{exit_reason, riscv_mode, HartState};
@@ -108,7 +110,8 @@ pub(crate) fn wfi_check_all_idle(
 	let mut earliest: u64 = u64::MAX;
 
 	for hid in 0..clint.harts.harts_num as usize {
-		let cmp = (unsafe { &*clint.timer.mtimecmp.add(hid) }).load(Ordering::Relaxed);
+		let cmp =
+			(unsafe { &*clint.timer.mtimecmp.add(hid) }).load(Ordering::Relaxed);
 		if cmp > 0 && cmp > cur_mtime && cmp < earliest {
 			earliest = cmp;
 		}
@@ -153,7 +156,9 @@ pub(crate) fn wfi_check_all_idle(
 
 	let mut any_hart_msip = false;
 	for hid in 0..clint.harts.harts_num as usize {
-		if ((unsafe { (*clint.harts.msip.add(hid)).load(Ordering::Relaxed) }) & 1) != 0 {
+		if ((unsafe { (*clint.harts.msip.add(hid)).load(Ordering::Relaxed) }) & 1)
+			!= 0
+		{
 			any_hart_msip = true;
 			break;
 		}
@@ -200,8 +205,7 @@ pub(crate) fn wfi_spin(
 	// 唤醒; 唤醒只是重新检查中断状态, 不影响中断本身.
 	loop {
 		// 同步中断并检查唤醒
-		let (woke, msip_pending) =
-			wfi_sync_and_check(state, clint, ext_irq, bus);
+		let (woke, msip_pending) = wfi_sync_and_check(state, clint, ext_irq, bus);
 		if woke {
 			state.waiting = 0;
 			state.wfi_woken = 1;
@@ -255,17 +259,16 @@ mod tests {
 
 	/// 构造只登记 PLIC 的设备表.
 	fn bus_with<'a>(clint: &'a IrqCtx, plic: *mut FfiPlicCtx) -> BusCtx<'a> {
+		let entries = [crate::ffi::FfiDeviceEntry {
+			ctx: plic as *mut core::ffi::c_void,
+			base: 0,
+			kind: crate::ffi::FFI_DEV_KIND_PLIC,
+		}];
 		let dev = SharedDevCtx {
-			virtio_base: 0,
-			virtio_raw: std::ptr::null_mut(),
-			plic,
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
+			devices: entries.as_ptr(),
+			dev_num: 1,
 			addrs: std::ptr::null(),
-			num: 0,
-			uart: std::ptr::null(),
-			clint: clint as *const IrqCtx,
+			addrs_num: 0,
 		};
 		BusCtx::new(
 			DevCtx {
@@ -432,7 +435,7 @@ mod tests {
 		let mtime: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
 		let mtimecmp: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
 		let msip: &'static AtomicU8 = Box::leak(Box::new(AtomicU8::new(0)));
-IrqCtx {
+		IrqCtx {
 			timer: crate::shared::TimerCtx {
 				base: 0x2000000,
 				mtime: mtime as *const AtomicU64,
@@ -594,12 +597,7 @@ IrqCtx {
 		let bus = bus_with(&clint, plic_ptr);
 
 		// PLIC 没有挂起点且没有使能: 设备标志不得唤醒.
-		let (woke, _) = wfi_sync_and_check(
-			&mut state,
-			&clint,
-			ext_ptr,
-			&bus,
-		);
+		let (woke, _) = wfi_sync_and_check(&mut state, &clint, ext_ptr, &bus);
 		assert!(!woke, "PLIC 无挂起源时设备标志不得唤醒 WFI");
 		assert_eq!(state.mip.load(Ordering::Acquire) & (1 << 9), 0);
 
@@ -607,23 +605,14 @@ IrqCtx {
 		pending[3] = 1;
 		priority[3] = 1;
 		enable[1] = 1 << 3;
-		let (woke, _) = wfi_sync_and_check(
-			&mut state,
-			&clint,
-			ext_ptr,
-			&bus,
-		);
+		let (woke, _) = wfi_sync_and_check(&mut state, &clint, ext_ptr, &bus);
 		assert!(woke, "PLIC 给出可投递的源时必须唤醒");
 		assert_ne!(state.mip.load(Ordering::Acquire) & (1 << 9), 0);
 
 		// 没有 PLIC 时, 设备标志本身仍是唤醒来源.
 		state.mip.store(0, Ordering::Release);
-		let (woke, _) = wfi_sync_and_check(
-			&mut state,
-			&clint,
-			ext_ptr,
-			&empty_bus(&clint),
-		);
+		let (woke, _) =
+			wfi_sync_and_check(&mut state, &clint, ext_ptr, &empty_bus(&clint));
 		assert!(woke, "没有 PLIC 时设备标志必须唤醒");
 	}
 
@@ -663,12 +652,8 @@ IrqCtx {
 		ext.pending = 1;
 		let ext_ptr = &mut ext as *mut FfiExtIrqCtx;
 
-		let (woke, _) = wfi_sync_and_check(
-			&mut state,
-			&clint,
-			ext_ptr,
-			&empty_bus(&clint),
-		);
+		let (woke, _) =
+			wfi_sync_and_check(&mut state, &clint, ext_ptr, &empty_bus(&clint));
 		assert!(!woke, "IMSIC 负责投递且无挂起 MSI 时设备标志不得唤醒");
 		assert_eq!(
 			state.mip.load(Ordering::Acquire) & ((1 << 9) | (1 << 11)),
@@ -677,12 +662,8 @@ IrqCtx {
 
 		// M 文件的 eidelivery 为 0, MEIP 无人负责: 设备标志必须唤醒并置位 MEIP.
 		state.imsic_m.eidelivery = 0;
-		let (woke, _) = wfi_sync_and_check(
-			&mut state,
-			&clint,
-			ext_ptr,
-			&empty_bus(&clint),
-		);
+		let (woke, _) =
+			wfi_sync_and_check(&mut state, &clint, ext_ptr, &empty_bus(&clint));
 		assert!(woke, "有线路无人负责时设备标志必须唤醒");
 		assert_ne!(state.mip.load(Ordering::Acquire) & (1 << 11), 0);
 	}

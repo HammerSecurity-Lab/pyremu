@@ -37,6 +37,7 @@ from functools import partialmethod
 import sys
 
 from pyremu.basic_types import AddrRange
+from pyremu.basic_types.exceptions import AccessFaultError
 from pyremu.configs_gen import PYREMU_NO_L2
 from pyremu.nexus.engine import TlbFlushCounter
 from pyremu.nexus.mem import RamView
@@ -83,18 +84,6 @@ def ranges_overlap(
     端点相接不算重叠.
     """
     return st_a < ed_b and st_b < ed_a
-
-
-class AccessFaultError(Exception):
-    """PMA 访问违规 地址不在任何有效区域."""
-
-    def __init__(self, addr: int, is_write: bool = False) -> None:
-        self.addr = addr
-        self.is_write = is_write
-        super().__init__(
-            f"PMA AccessFault: addr=0x{addr:016x} "
-            f"({'write' if is_write else 'read'})"
-        )
 
 
 class BootRom(Device):

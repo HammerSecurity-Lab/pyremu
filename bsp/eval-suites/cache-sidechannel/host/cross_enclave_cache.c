@@ -46,11 +46,12 @@ static const char *run_state_name(int rc) {
 		return "aborted";
 	case TEE_RUN_HOST_KILL:
 		return "host-kill";
+	case TEE_RUN_TIMEOUT:
+		return "timeout";
 	default:
 		return "?";
 	}
 }
-
 
 /* TEE_IOC_SHUTDOWN 为 _IOW, 驱动 copy_from_user 读取 struct tee_enclave_token_args
  * (目标飞地编号 + 管理令牌). 本文件的飞地均由 TEE_IOC_CREATE 创建, 其登记的管理
@@ -93,7 +94,7 @@ int main(
 	struct tee_mem_info mem;
 	if (ioctl(fd, TEE_IOC_GET_MEM, &mem) == 0) {
 		printf(
-			"[host] initial: free=%lu partitions (%lu MiB)\n\n",
+			"[host] initial: avail=%lu partitions (%lu MiB)\n\n",
 			(unsigned long)mem.free_total, (unsigned long)(mem.free_total * 2)
 		);
 	}
@@ -118,18 +119,23 @@ int main(
 
 	/* ==== phase 1: 创建 victim 飞地, 写入 secret 并填充 L2 ==== */
 	puts("--- Phase 1: Create victim, write secret + prime L2 ---");
-	uint64_t victim_id = 0;
-	int rc			   = ioctl(fd, TEE_IOC_CREATE, &victim_id);
+	struct tee_create_args victim_create = {
+		.token		  = 0,
+		.payload_ptr  = (uint64_t)(uintptr_t)victim_payload,
+		.payload_size = victim_sz,
+	};
+	int rc = ioctl(fd, TEE_IOC_CREATE, &victim_create);
 	if (rc < 0) {
 		fprintf(stderr, "CREATE victim: %s\n", strerror(errno));
 		goto cleanup;
 	}
+	uint64_t victim_id = victim_create.enclave_id;
 	printf("[host] victim created (id=%lu)\n", (unsigned long)victim_id);
 
-	struct tee_enclave_args victim_args = {
-		.enclave_id			= victim_id,
-		.enter.payload_ptr	= (uint64_t)victim_payload,
-		.enter.payload_size = victim_sz,
+	struct tee_enclave_run_args victim_args = {
+		.enclave_id	 = victim_id,
+		.token		 = 0,
+		.max_seconds = 0,
 	};
 	rc = ioctl(fd, TEE_IOC_ENTER, &victim_args);
 	/* rc 即运行状态枚举: 缓存探测前提是 victim 存活挂起, 即 rc 为 SUSPENDED; rc 为
@@ -148,25 +154,30 @@ int main(
 	/* victim 存活时分区与 L2 缓存行保留, 内存统计才有意义. */
 	if (rc == TEE_RUN_SUSPENDED && ioctl(fd, TEE_IOC_GET_MEM, &mem) == 0) {
 		printf(
-			"[host] victim alive: free=%lu partitions\n\n",
+			"[host] victim alive: avail=%lu partitions\n\n",
 			(unsigned long)mem.free_total
 		);
 	}
 
 	/* ==== phase 2: 创建 attacker 飞地, 在 victim 存活时探测 ==== */
 	puts("--- Phase 2: Create attacker, probe while victim alive ---");
-	uint64_t attacker_id = 0;
-	rc					 = ioctl(fd, TEE_IOC_CREATE, &attacker_id);
+	struct tee_create_args attacker_create = {
+		.token		  = 0,
+		.payload_ptr  = (uint64_t)(uintptr_t)attacker_payload,
+		.payload_size = attacker_sz,
+	};
+	rc = ioctl(fd, TEE_IOC_CREATE, &attacker_create);
 	if (rc < 0) {
 		fprintf(stderr, "CREATE attacker: %s\n", strerror(errno));
 		goto shutdown_victim;
 	}
+	uint64_t attacker_id = attacker_create.enclave_id;
 	printf("[host] attacker created (id=%lu)\n", (unsigned long)attacker_id);
 
-	struct tee_enclave_args attacker_args = {
-		.enclave_id			= attacker_id,
-		.enter.payload_ptr	= (uint64_t)attacker_payload,
-		.enter.payload_size = attacker_sz,
+	struct tee_enclave_run_args attacker_args = {
+		.enclave_id	 = attacker_id,
+		.token		 = 0,
+		.max_seconds = 0,
 	};
 	rc = ioctl(fd, TEE_IOC_ENTER, &attacker_args);
 	printf(
@@ -187,7 +198,7 @@ shutdown_victim:
 
 	if (ioctl(fd, TEE_IOC_GET_MEM, &mem) == 0) {
 		printf(
-			"[host] after cleanup: free=%lu partitions\n",
+			"[host] after cleanup: avail=%lu partitions\n",
 			(unsigned long)mem.free_total
 		);
 	}

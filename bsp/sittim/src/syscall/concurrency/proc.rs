@@ -19,20 +19,22 @@
 
 use core::ptr;
 
-use crate::constants::{CHUNK_2M_PAGES, PAGE_SHIFT, TIMER_FREQ, TIMER_FREQ_NONZERO};
+use crate::constants::{
+	CHUNK_2M_PAGES, PAGE_SHIFT, TIMER_FREQ, TIMER_FREQ_NONZERO,
+	UMODE_HEAP_START_ALIGNED,
+};
 use crate::ext_mod::{runtime, table};
 use crate::prim::arith::{self, align_up};
 use crate::syscall::concurrency::sig::{self, SigState};
 use crate::syscall::concurrency::thread;
-use crate::syscall::{EAGAIN, ECHILD, EINVAL, ENODEV, ENOMEM, ESRCH};
-use crate::trap_frame::{A0, TrapGprs};
+use crate::syscall::{EAGAIN, ECHILD, EINTR, EINVAL, ENODEV, ENOMEM, ESRCH};
+use crate::trap::frame::{A0, TrapGprs};
 use crate::{csr, ecall_aux, paging};
+
+use super::proc_state::{NO_PARENT, ProcCtl, TaMemCtx, fork_child_state, trap_proc};
 
 /// 进程表容量。启动进程占用槽位 0。
 pub const NUM_PROCS: usize = 8;
-
-/// 启动进程的 parent 取值。
-const NO_PARENT: usize = !0;
 
 /// wait4 的阻塞地址基址。该地址与 futex 的等待地址同属一类: 只参与唤醒匹配,
 /// 内核从不解引用。每个进程一个, 父进程等待子进程与子进程退出唤醒父进程使用
@@ -42,76 +44,6 @@ const WAIT_ADDR_BASE: u64 = 0x7fff_0000_0000;
 // clone 标志位中与进程式 clone 有关的取值 (Linux 通用定义子集)。
 const CLONE_VM: u64 = 0x0000_0100;
 const CLONE_VFORK: u64 = 0x0000_4000;
-
-//  进程控制块
-
-/// 进程控制块。所有字段都在 BSS 中, 跨 SUSPEND/RESUME 存活。
-#[derive(Clone, Copy)]
-pub struct ProcCtl {
-	/// 槽位是否占用。退出后仍为 true, 直到被父进程回收。
-	used: bool,
-	/// 对用户可见的进程标识, 自 1 起单调递增。
-	pid: u64,
-	/// 父进程的对用户可见标识; 启动进程为 0。
-	ppid: u64,
-	/// 已退出待回收, 此时不再有线程被调度。
-	exited: bool,
-	/// 退出码。
-	exit_code: u64,
-	/// 页表根物理地址。
-	root_pa: u64,
-	/// 父进程槽下标; NO_PARENT 表示无父进程。
-	parent: usize,
-	/// 信号状态 (处置表、屏蔽集合、待投递集合)。
-	sig: SigState,
-	/// 间隔定时器的下次到期时刻 (mtime 计数值); 0 表示未装载。
-	itimer_next: u64,
-	/// 间隔定时器的重装周期 (mtime 计数值); 0 表示单次。
-	itimer_interval: u64,
-	/// 本应用地址空间的内存上下文。
-	mem_ctx: TaMemCtx,
-}
-
-/// 一个可信应用的内存上下文: 其地址空间上五个推进位置的取值。
-///
-/// 五个取值随地址空间走而不随线程走。进程式 clone 之后父子进程各自继续调用 brk 与
-/// mmap, 共享同一组取值会使一方的映射落在另一方已经用过的虚拟地址上, 或使双方从
-/// 同一段物理内存取得后备。正在运行的那个应用的一份在 EnclaveContext 中, 其余应用
-/// 的一份随进程控制块保存, 由 activate 在进程切换时换入换出。
-#[derive(Clone, Copy)]
-pub struct TaMemCtx {
-	/// U 模式堆顶, 即 brk 的返回值。
-	pub heap_top: u64,
-	/// U 模式堆已映射到的虚拟地址上界, 按 2 MiB 对齐。
-	pub heap_mapped_end: u64,
-	/// 映射区已交付的 4 KiB 页计数, 自映射区基址起算。
-	pub mmap_pages_used: u64,
-	/// 映射区当前 2 MiB 分块的物理基址; 0 表示当前分块未取后备内存。
-	pub curr_mmap_pa: u64,
-}
-
-impl ProcCtl {
-	const fn free() -> Self {
-		Self {
-			used: false,
-			pid: 0,
-			ppid: 0,
-			exited: false,
-			exit_code: 0,
-			root_pa: 0,
-			parent: NO_PARENT,
-			sig: SigState::new(),
-			itimer_next: 0,
-			itimer_interval: 0,
-			mem_ctx: TaMemCtx {
-				heap_top: 0,
-				heap_mapped_end: 0,
-				mmap_pages_used: 0,
-				curr_mmap_pa: 0,
-			},
-		}
-	}
-}
 
 static mut PROCS: [ProcCtl; NUM_PROCS] = [ProcCtl::free(); NUM_PROCS];
 
@@ -149,10 +81,35 @@ pub fn init_main_process() {
 	}
 }
 
+/// 为一份已装载的可信应用登记进程, 返回进程槽下标; 无空闲槽位返回 None。
+///
+/// 该应用的地址空间与首个线程由调用方建立: 本函数只登记进程控制块, 记录页表根与
+/// 内存上下文的初值。它不改变当前进程, 也不改动任何地址空间。
+pub fn install_ta_process(root_pa: u64) -> Option<usize> {
+	let slot = next_free_proc_slot()?;
+	unsafe {
+		let mut proc = ProcCtl::free();
+		proc.used = true;
+		proc.pid = NEXT_PID;
+		NEXT_PID += 1;
+		proc.ppid = 0;
+		proc.root_pa = root_pa;
+		proc.parent = NO_PARENT;
+		proc.mem_ctx = TaMemCtx {
+			heap_top: UMODE_HEAP_START_ALIGNED,
+			heap_mapped_end: UMODE_HEAP_START_ALIGNED,
+			mmap_pages_used: 0,
+			curr_mmap_pa: 0,
+		};
+		PROCS[slot] = proc;
+	}
+	Some(slot)
+}
+
 /// 取当前进程的信号状态。
 fn current_sig() -> &'static mut SigState {
 	unsafe {
-		let slot = CURRENT_PROC;
+		let slot = trap_proc();
 		&mut *core::ptr::addr_of_mut!(PROCS[slot].sig)
 	}
 }
@@ -160,17 +117,24 @@ fn current_sig() -> &'static mut SigState {
 /// 当前进程槽下标。
 #[inline]
 pub fn current_slot() -> usize {
-	unsafe { CURRENT_PROC }
+	trap_proc()
+}
+
+/// 在陷态入口记录本次陷阱所属的进程槽.
+pub fn note_trap_proc() {
+	unsafe {
+		super::proc_state::note_trap_proc(CURRENT_PROC);
+	}
 }
 
 /// 当前进程的对用户可见标识 (getpid 172)。
 pub fn getpid() -> u64 {
-	unsafe { PROCS[CURRENT_PROC].pid }
+	unsafe { PROCS[trap_proc()].pid }
 }
 
 /// 当前进程的父进程标识 (getppid 173)。
 pub fn getppid() -> u64 {
-	unsafe { PROCS[CURRENT_PROC].ppid }
+	unsafe { PROCS[trap_proc()].ppid }
 }
 
 /// 按对用户可见的标识查找进程槽位。
@@ -315,34 +279,28 @@ pub fn clone_process(gprs: &TrapGprs, flags: u64) -> u64 {
 		return ENOMEM;
 	}
 
-	let child_thread = match thread::spawn_process_thread(child_slot, gprs, gprs.sp_before_trap) {
-		Some(t) => t,
-		None => {
-			return EAGAIN;
-		}
-	};
+	let child_thread =
+		match thread::spawn_process_thread(child_slot, gprs, gprs.sp_before_trap) {
+			Some(t) => t,
+			None => {
+				return EAGAIN;
+			}
+		};
 
 	// 子进程的内存上下文取自正在运行的父进程, 不取自父进程控制块中的副本: 该副本
 	// 只在父进程被切换走时写入, 而 fork 可以发生在父进程从未被切换走的时候。
 	let child_mem_ctx = forked_mem_ctx(current_ta_mem_ctx());
 
 	unsafe {
-		let parent_slot = CURRENT_PROC;
-		let parent_pid = PROCS[parent_slot].pid;
-		let mut child = PROCS[parent_slot];
-		child.used = true;
-		child.exited = false;
-		child.exit_code = 0;
-		child.pid = NEXT_PID;
+		let parent_slot = trap_proc();
+		let child = fork_child_state(
+			&PROCS[parent_slot],
+			parent_slot,
+			NEXT_PID,
+			child_root,
+			child_mem_ctx,
+		);
 		NEXT_PID += 1;
-		child.ppid = parent_pid;
-		child.root_pa = child_root;
-		child.parent = parent_slot;
-		child.sig = PROCS[parent_slot].sig.inherited_from();
-		// 间隔定时器不随 fork 继承。
-		child.itimer_next = 0;
-		child.itimer_interval = 0;
-		child.mem_ctx = child_mem_ctx;
 		let child_pid = child.pid;
 		PROCS[child_slot] = child;
 
@@ -356,15 +314,15 @@ pub fn clone_process(gprs: &TrapGprs, flags: u64) -> u64 {
 
 /// 终止整个进程 (exit_group 94, 以及信号默认处置为终止时)。
 ///
-/// 启动进程退出即整个飞地退出。其余进程转为已退出待回收: 其全部线程被释放,
+/// 飞地内已无其它可运行线程时终止整个飞地; 其余应用仍在运行时只释放本进程的线程,
+/// 由调度器切换过去。批量装载的各应用互为对等者, 启动进程退出不终止其余应用,
+/// 飞地在最后一个应用退出时终止, 退出码取该应用的退出码。
+///
+/// 其余进程转为已退出待回收: 其全部线程被释放,
 /// 地址空间不再被调度, 退出码保留到父进程 wait4 回收。子进程的物理页与页表不在
 /// 此归还 —— 本运行时没有物理页回收路径, 页池只前进不回退, 释放线程槽位即代表
 /// 该进程不再占用调度资源。
 pub fn exit_process(slot: usize, code: u64) {
-	if slot == 0 {
-		ecall_aux::enclave_call_exit(code);
-	}
-
 	let parent = unsafe { PROCS[slot].parent };
 	unsafe {
 		PROCS[slot].exited = true;
@@ -382,15 +340,16 @@ pub fn exit_process(slot: usize, code: u64) {
 		thread::wake_blocked(wait_addr(parent), 1);
 	}
 
-	if !thread::switch_away() {
-		// 组内已无任何可运行线程: 飞地没有继续执行的主体, 终止飞地。
+	if !thread::switch_away() && !thread::wait_for_runnable() {
+		// 飞地内已无任何可运行线程, 也没有尚未到期的等待截止时刻: 没有继续执行的主体,
+		// 终止飞地。
 		ecall_aux::enclave_call_exit(code);
 	}
 }
 
 /// 终止当前线程所属的整个进程 (exit_group 94)。
 pub fn exit_group_current(code: u64) -> u64 {
-	exit_process(unsafe { CURRENT_PROC }, code);
+	exit_process(trap_proc(), code);
 	0
 }
 
@@ -403,13 +362,16 @@ pub fn exit_group_current(code: u64) -> u64 {
 /// 阻塞经线程的等待地址实现: 本线程置为阻塞后调度到子进程, 子进程退出时按父进程
 /// 的等待地址唤醒。被唤醒后需要重新扫描子进程, 故本系统调用在登记切换的同时请求
 /// 重启 (thread::request_restart), 唤醒后从 ecall 处重新执行。
+///
+/// 进入阻塞之前若存在可投递信号则返回 -EINTR, 使信号在陷阱返回路径投递; 否则被
+/// 唤醒后再次阻塞, 信号永远得不到投递时机。
 pub fn wait4(pid: u64, status: u64, options: u64) -> u64 {
 	/// WNOHANG (musl bits/waitflags.h)。
 	const WNOHANG: u64 = 1;
 	/// pid 取该值表示等待任意子进程。
 	const WAIT_ANY: u64 = !0u64;
 
-	let parent = unsafe { CURRENT_PROC };
+	let parent = trap_proc();
 	loop {
 		let mut has_child = false;
 		let mut zombie: Option<usize> = None;
@@ -449,6 +411,9 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> u64 {
 			return 0;
 		}
 
+		if sig::has_deliverable(current_sig()) {
+			return EINTR;
+		}
 		thread::block_current(wait_addr(parent));
 		if thread::switch_pending() {
 			// 已调度到子进程; 唤醒后必须重新扫描, 故请求从 ecall 处重启本调用。
@@ -481,7 +446,7 @@ pub fn kill(pid: u64, sig: u64) -> u64 {
 	if sig >= (sig::NSIG as u64) {
 		return EINVAL;
 	}
-	let cur = unsafe { CURRENT_PROC };
+	let cur = trap_proc();
 	let target = if pid == 0 || pid == (unsafe { PROCS[cur].pid }) {
 		cur
 	} else {
@@ -509,7 +474,7 @@ pub fn kill(pid: u64, sig: u64) -> u64 {
 ///
 /// 由 trap.rs 在返回 U 模式之前调用。
 pub fn deliver_pending(gprs: &mut TrapGprs, sepc: u64) -> Option<u64> {
-	let slot = unsafe { CURRENT_PROC };
+	let slot = trap_proc();
 	let state = current_sig();
 	let sig_num = sig::take_pending(state)?;
 	match sig::disposition(state, sig_num) {
@@ -595,7 +560,7 @@ pub fn deliver_module_fault(module_id: u32) -> Option<u64> {
 		}
 		sig::Disposition::Terminate => {
 			exit_process(
-				unsafe { CURRENT_PROC },
+				trap_proc(),
 				sig::SIGNAL_EXIT_OFFSET + (sig::SIGBUS as u64),
 			);
 			resume_pc
@@ -643,7 +608,7 @@ pub fn setitimer(which: u64, new_value: u64, old_value: u64) -> u64 {
 
 	let now = read_mtime();
 	unsafe {
-		let slot = CURRENT_PROC;
+		let slot = trap_proc();
 		let p = &mut *core::ptr::addr_of_mut!(PROCS[slot]);
 		if old_value != 0 {
 			let (isec, iusec) = from_ticks(p.itimer_interval);
@@ -677,17 +642,10 @@ pub fn setitimer(which: u64, new_value: u64, old_value: u64) -> u64 {
 /// 让某进程的间隔定时器到达下一次到期。返回本次是否投递了 SIGALRM。
 fn advance_itimer(slot: usize, now: u64) -> bool {
 	unsafe {
-		let p = &mut *core::ptr::addr_of_mut!(PROCS[slot]);
-		if !p.used || p.exited || p.itimer_next == 0 || now < p.itimer_next {
-			return false;
-		}
-		p.itimer_next = if p.itimer_interval != 0 {
-			p.itimer_next + p.itimer_interval
-		} else {
-			0
-		};
-		sig::post(&mut p.sig, sig::SIGALRM);
-		true
+		super::proc_state::expire_itimer(
+			&mut *core::ptr::addr_of_mut!(PROCS[slot]),
+			now,
+		)
 	}
 }
 
@@ -757,7 +715,12 @@ pub fn tgkill_handler(tgid: u64, _tid: u64, sig: u64) -> u64 {
 /// rt_sigaction (134): 参数 (Linux rv64) 为 sig = a0, new_action = a1,
 /// old_action = a2, sigsetsize = a3。sigsetsize 只描述信号集合宽度, 本运行时不读
 /// new_action 的 mask 栏, 故不参与处理。
-pub fn sigaction_handler(sig_num: u64, new_action: u64, old_action: u64, _sigsetsize: u64) -> u64 {
+pub fn sigaction_handler(
+	sig_num: u64,
+	new_action: u64,
+	old_action: u64,
+	_sigsetsize: u64,
+) -> u64 {
 	sigaction(sig_num, new_action, old_action)
 }
 

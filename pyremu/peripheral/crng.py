@@ -32,14 +32,13 @@ import random
 import struct
 
 from pyremu.memory.bus import Device
-
-# 寄存器偏移
-REG_DATA = 0x00  # 读取返回 size 字节随机数
-REG_STATUS = 0x04  # bit0 = ready
-REG_ID = 0x0C  # 设备 ID
-
-STATUS_READY = 1 << 0
-DEVICE_ID = 0x4352_4E47  # "CRNG" (ASCII)
+from pyremu.peripheral.consts import (
+    CRNG_DEVICE_ID,
+    CRNG_REG_DATA,
+    CRNG_REG_ID,
+    CRNG_REG_STATUS,
+    CRNG_STATUS_READY,
+)
 
 
 class CRNG(Device):
@@ -75,12 +74,12 @@ class CRNG(Device):
         offset: int,
         size: int,
     ) -> bytes:
-        if offset == REG_DATA:
+        if offset == CRNG_REG_DATA:
             return self._entropy(size)
-        if offset == REG_STATUS:
-            return struct.pack("<I", STATUS_READY)
-        if offset == REG_ID:
-            return struct.pack("<I", DEVICE_ID)
+        if offset == CRNG_REG_STATUS:
+            return struct.pack("<I", CRNG_STATUS_READY)
+        if offset == CRNG_REG_ID:
+            return struct.pack("<I", CRNG_DEVICE_ID)
         return b"\x00" * size
 
     def write(

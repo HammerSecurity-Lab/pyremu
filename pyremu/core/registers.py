@@ -16,6 +16,7 @@ RISC-V 寄存器定义 — 合并 abs_reg + gpr_fpr + csr.
 from enum import Enum
 from functools import partial
 
+from pyremu.basic_types.exceptions import CsrAccessError
 from pyremu.configs_gen import PMP_ENTRIES, PYREMU_AIA, PYREMU_H_EXT
 from pyremu.disasm.regname import init_csr_map, init_gpr_map
 
@@ -607,17 +608,6 @@ _CSR_ACCESSIBLE: dict[int, frozenset[CsrAccess]] = {
 _CSR_WRITABLE: frozenset[CsrAccess] = frozenset(
     {a for a in CsrAccess if a.name.endswith("_rw")}
 )
-
-
-class CsrAccessError(Exception):
-    """CSR 访问违例 — 特权级不足或写入只读寄存器."""
-
-    def __init__(self, csr_id: int, reason: str) -> None:
-        self.csr_id = csr_id
-        self.reason = reason
-        super().__init__(
-            f"CSR access violation: addr=0x{csr_id:03x}, reason={reason}"
-        )
 
 
 def check_csr_access(

@@ -24,6 +24,39 @@
 /* 410 需两个参数 (enclave_id, mgmt_token), 见 request_shutdown.c. */
 #define SBI_ENCLAVE_REQUEST_SHUTDOWN 410
 /*
+ * 511: 查询容量 (空闲槽位、槽位总数、空闲分区、最长连续空闲分区、共享代码段
+ *      基址与长度); 512: 读取共享代码段基址与长度.
+*/
+#define SBI_ENCLAVE_GET_CAPACITY	511
+#define SBI_ENCLAVE_GET_SHARED_CODE 512
+/*
+	批量装载:
+		514 建立批次与签名清单,
+		515 交付一项,
+		516 进入飞地,
+		517 查询一项;
+		518 与 519 由飞地内的 S 模式调用, 宿主不直接使用.
+*/
+#define SBI_ENCLAVE_TA_BATCH_BEGIN	514
+#define SBI_ENCLAVE_TA_ADD			515
+#define SBI_ENCLAVE_ENTER_BATCH		516
+#define SBI_ENCLAVE_ENCLAVE_RUN		547
+#define SBI_ENCLAVE_TA_QUERY		517
+#define SBI_ENCLAVE_GET_TA_MANIFEST 518
+#define SBI_ENCLAVE_TA_VERDICT		519
+/*
+	批量可信应用: 一次提交为每个载荷创建一个独立飞地.
+		540 建立批次与签名清单, 541 交付一项并创建成员, 542 提交,
+		543 查询一项, 544 等待整批完成, 545 查询一项的结果, 546 释放批记录.
+*/
+#define SBI_ENCLAVE_BATCH_BEGIN	  540
+#define SBI_ENCLAVE_BATCH_ADD	  541
+#define SBI_ENCLAVE_BATCH_COMMIT  542
+#define SBI_ENCLAVE_BATCH_ITEM	  543
+#define SBI_ENCLAVE_BATCH_WAIT	  544
+#define SBI_ENCLAVE_BATCH_RESULT  545
+#define SBI_ENCLAVE_BATCH_RELEASE 546
+/*
  *503 至 505: 宿主应答飞地挂起的模块请求, 三者均以 "飞地编号 + 管理令牌" 作为输入进行鉴权
 */
 #define SBI_ENCLAVE_MODULE_REQ	503
@@ -31,19 +64,36 @@
 #define SBI_ENCLAVE_MODULE_IMG	505
 
 // Linux TEE 驱动调用号及魔数声明
-#define TEE_IOC_MAGIC			 'T'
-#define TEE_IOC_CREATE			 _IO(TEE_IOC_MAGIC, 0)
-#define TEE_IOC_ENTER			 _IOW(TEE_IOC_MAGIC, 1, struct tee_enclave_args)
-#define TEE_IOC_GET_ID			 _IOR(TEE_IOC_MAGIC, 2, unsigned long long)
-#define TEE_IOC_GET_MEM			 _IOR(TEE_IOC_MAGIC, 3, struct tee_mem_info)
-#define TEE_IOC_SUSPEND			 _IO(TEE_IOC_MAGIC, 4)
-#define TEE_IOC_RESUME			 _IOW(TEE_IOC_MAGIC, 5, struct tee_enclave_token_args)
-#define TEE_IOC_SHUTDOWN		 _IOW(TEE_IOC_MAGIC, 6, struct tee_enclave_token_args)
-#define TEE_IOC_REQUEST_SHUTDOWN _IOWR(TEE_IOC_MAGIC, 7, struct tee_enclave_token_args)
-#define TEE_IOC_CREATE_EX		 _IOWR(TEE_IOC_MAGIC, 8, struct tee_enclave_token_args)
-#define TEE_IOC_MODULE_REQ		 _IOWR(TEE_IOC_MAGIC, 9, struct tee_enclave_args)
-#define TEE_IOC_MODULE_SIZE		 _IOWR(TEE_IOC_MAGIC, 10, struct tee_enclave_args)
-#define TEE_IOC_MODULE_IMG		 _IOWR(TEE_IOC_MAGIC, 11, struct tee_enclave_args)
+#define TEE_IOC_MAGIC	 'T'
+#define TEE_IOC_CREATE	 _IOWR(TEE_IOC_MAGIC, 0, struct tee_create_args)
+#define TEE_IOC_ENTER	 _IOW(TEE_IOC_MAGIC, 1, struct tee_enclave_run_args)
+#define TEE_IOC_GET_ID	 _IOR(TEE_IOC_MAGIC, 2, unsigned long long)
+#define TEE_IOC_GET_MEM	 _IOR(TEE_IOC_MAGIC, 3, struct tee_mem_info)
+#define TEE_IOC_SUSPEND	 _IOW(TEE_IOC_MAGIC, 4, struct tee_enclave_token_args)
+#define TEE_IOC_RESUME	 _IOW(TEE_IOC_MAGIC, 5, struct tee_enclave_run_args)
+#define TEE_IOC_SHUTDOWN _IOW(TEE_IOC_MAGIC, 6, struct tee_enclave_token_args)
+#define TEE_IOC_REQUEST_SHUTDOWN                                                    \
+	_IOWR(TEE_IOC_MAGIC, 7, struct tee_enclave_token_args)
+#define TEE_IOC_MODULE_REQ		_IOWR(TEE_IOC_MAGIC, 9, struct tee_enclave_args)
+#define TEE_IOC_MODULE_SIZE		_IOWR(TEE_IOC_MAGIC, 10, struct tee_enclave_args)
+#define TEE_IOC_MODULE_IMG		_IOWR(TEE_IOC_MAGIC, 11, struct tee_enclave_args)
+#define TEE_IOC_GET_CAPACITY	_IOR(TEE_IOC_MAGIC, 12, struct tee_capacity)
+#define TEE_IOC_GET_SHARED_CODE _IOR(TEE_IOC_MAGIC, 13, struct tee_shared_code)
+#define TEE_IOC_TA_BATCH_BEGIN	_IOW(TEE_IOC_MAGIC, 14, struct tee_ta_batch_args)
+#define TEE_IOC_TA_ADD			_IOWR(TEE_IOC_MAGIC, 15, struct tee_ta_add_args)
+#define TEE_IOC_TA_QUERY		_IOWR(TEE_IOC_MAGIC, 16, struct tee_ta_query_args)
+#define TEE_IOC_ENTER_BATCH _IOW(TEE_IOC_MAGIC, 17, struct tee_enclave_token_args)
+/* 547: 进入无目标调度循环, 选取并运行任意就绪飞地, 无就绪飞地时返回. */
+#define TEE_IOC_RUN _IO(TEE_IOC_MAGIC, 18)
+
+/* 批量可信应用: 540 至 546 的宿主接口. */
+#define TEE_IOC_BATCH_BEGIN	  _IOWR(TEE_IOC_MAGIC, 19, struct tee_batch_create_args)
+#define TEE_IOC_BATCH_ADD	  _IOWR(TEE_IOC_MAGIC, 20, struct tee_batch_add_args)
+#define TEE_IOC_BATCH_COMMIT  _IOWR(TEE_IOC_MAGIC, 21, struct tee_batch_token_args)
+#define TEE_IOC_BATCH_ITEM	  _IOWR(TEE_IOC_MAGIC, 22, struct tee_batch_item_args)
+#define TEE_IOC_BATCH_WAIT	  _IOW(TEE_IOC_MAGIC, 23, struct tee_batch_token_args)
+#define TEE_IOC_BATCH_RESULT  _IOWR(TEE_IOC_MAGIC, 24, struct tee_batch_result_args)
+#define TEE_IOC_BATCH_RELEASE _IOW(TEE_IOC_MAGIC, 25, struct tee_batch_token_args)
 
 /* argv 长度上限: 防止超大 argc 或超长字符串作为恶意输入. */
 #define TEE_MAX_ARGC	  128
@@ -69,17 +119,126 @@ struct tee_mem_info {
 	unsigned long long max_contiguous;
 };
 
-/* {enclave_id, tee_token}被 CREATE_EX(400)、SHUTDOWN(403)、RESUME(405)、REQUEST_SHUTDOWN(410)
- * 共用, 令牌由M模式通过比对后才执行.
+/* 511 号调用的结果. 内核的 sbi_ecall 只取回 a0 与 a1, 故本结构只含这两项;
+ * 空闲分区与最长连续空闲分区另由 TEE_IOC_GET_MEM 给出. */
+struct tee_capacity {
+	unsigned long long free_slots;
+	unsigned long long total_slots;
+};
+
+/* 512 号调用的结果: 共享代码段的物理基址与字节数. 共享代码段建立之前两者为 0. */
+struct tee_shared_code {
+	unsigned long long pa;
+	unsigned long long len;
+};
+
+/* 514: 建立批次. 清单是经 attestation 私钥签名的字节块, 占一件数据类分区. */
+struct tee_ta_batch_args {
+	unsigned long long enclave_id;
+	unsigned long long token;
+	unsigned long long count;
+	unsigned long long manifest_ptr;
+	unsigned long long manifest_len;
+};
+
+/* 515: 交付一项. index 为出参; argv 的序列化方式与 ENTER 相同. */
+struct tee_ta_add_args {
+	unsigned long long enclave_id;
+	unsigned long long token;
+	unsigned long long payload_ptr;
+	unsigned long long payload_size;
+	unsigned long long argv_ptr;
+	unsigned long long argc;
+	unsigned long long index;
+};
+
+/* 517: 查询一项. state 取 0 表示空槽、1 表示已暂存、2 表示已通过校验. */
+struct tee_ta_query_args {
+	unsigned long long enclave_id;
+	unsigned long long index;
+	unsigned long long state;
+	unsigned long long pa;
+};
+
+/* {enclave_id, token} 由 ENTER(401)、SUSPEND(404)、SHUTDOWN(403)、RESUME(405)
+ * 与 REQUEST_SHUTDOWN(410) 共用, 两者均为入参, 令牌由 M 模式比对后才执行.
  *
- * CREATE_EX 的 enclave_id 是出参 (令牌入参), 其余三者两者皆入参;
- * 沿用 ABI 的 TEE_IOC_CREATE 只能登记令牌 0,
- * 故需要真令牌时用 TEE_IOC_CREATE_EX.
+ * 创建飞地时令牌经 struct tee_create_args 提交, 新飞地编号由该结构的
+ * enclave_id 字段返回.
  */
 struct tee_enclave_token_args {
 	unsigned long long enclave_id;
 	unsigned long long token;
 };
+
+/* ENTER 与 RESUME 的参数. max_seconds 取 0 表示固件配置的上界; 大于该上界时
+ * 调用以 EINVAL 失败, 不做截断. */
+struct tee_enclave_run_args {
+	unsigned long long enclave_id;
+	unsigned long long token;
+	unsigned long long max_seconds;
+};
+
+/* 创建飞地: 载荷与执行参数在创建时给出, 进入时不再提供.
+ * payload_size 为 0 表示载荷经 514 与 515 暂存. enclave_id 为出参. */
+/* 创建标志: 屏蔽载荷经控制台写出的字节. */
+#define TEE_CREATE_FLAG_QUIET_CONSOLE (1ULL << 0)
+
+struct tee_create_args {
+	unsigned long long token;
+	unsigned long long payload_ptr;
+	unsigned long long payload_size;
+	unsigned long long argc;
+	unsigned long long argv_ptr;
+	unsigned long long flags;
+	unsigned long long enclave_id;
+};
+
+/* 540: 建立批次. 清单由 attestation 私钥签名, 占一件数据类分区. */
+struct tee_batch_create_args {
+	unsigned long long count;
+	unsigned long long manifest_ptr;
+	unsigned long long manifest_len;
+	unsigned long long flags;
+	unsigned long long batch_id; /* 出参 */
+};
+
+/* 541: 交付一项. index 为出参. */
+struct tee_batch_add_args {
+	unsigned long long batch_id;
+	unsigned long long payload_ptr;
+	unsigned long long payload_size;
+	unsigned long long argv_ptr;
+	unsigned long long argc;
+	unsigned long long index; /* 出参 */
+};
+
+/* 542、544 与 546 共用: 只带批次编号. */
+struct tee_batch_token_args {
+	unsigned long long batch_id;
+};
+
+/* 543: 查询一项. */
+struct tee_batch_item_args {
+	unsigned long long batch_id;
+	unsigned long long index;
+	unsigned long long enclave_id; /* 出参 */
+	unsigned long long state;	   /* 出参 */
+};
+
+/* 545: 查询一项的结果. */
+struct tee_batch_result_args {
+	unsigned long long batch_id;
+	unsigned long long index;
+	unsigned long long state;	  /* 出参 */
+	unsigned long long exit_code; /* 出参 */
+};
+
+/* 一项在批记录中的状态, 与固件的 BATCH_ITEM_* 一致. */
+#define TEE_BATCH_ITEM_FREE		 0
+#define TEE_BATCH_ITEM_CREATED	 1
+#define TEE_BATCH_ITEM_DONE		 2
+#define TEE_BATCH_ITEM_CANCELLED 3
 
 /* ENTER 与模块三个命令 (MODULE_REQ / MODULE_SIZE / MODULE_IMG) 共用的参数结构体.
  * M 模式在进入临界区比对成功后，才会载入飞地;

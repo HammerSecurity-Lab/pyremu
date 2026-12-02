@@ -3,9 +3,10 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""固件解析测试: 格式检测, ELF/PE/raw 解析, FirmwareImage."""
+"""固件解析测试: 格式检测, ELF/PE/Mach-O/raw 解析, FirmwareImage."""
 
 from pathlib import Path
+import struct
 import tempfile
 
 import pytest
@@ -65,6 +66,24 @@ class TestDetectFormat:
             result = detect_format(f.name)
         Path(f.name).unlink()
         assert result == "raw"
+
+    def test_detect_macho_thin_magic(self):
+        """64 位小端 Mach-O 魔数应识别为 mach-o."""
+        with tempfile.NamedTemporaryFile(suffix=".macho", delete=False) as f:
+            f.write(b"\xcf\xfa\xed\xfe" + b"\x00" * 60)
+            f.flush()
+            result = detect_format(f.name)
+        Path(f.name).unlink()
+        assert result == "mach-o"
+
+    def test_detect_macho_fat_magic(self):
+        """胖格式 Mach-O 魔数应识别为 mach-o."""
+        with tempfile.NamedTemporaryFile(suffix=".macho", delete=False) as f:
+            f.write(b"\xca\xfe\xba\xbe" + b"\x00" * 60)
+            f.flush()
+            result = detect_format(f.name)
+        Path(f.name).unlink()
+        assert result == "mach-o"
 
 
 class TestParseRaw:
@@ -185,6 +204,82 @@ class TestParseElf:
             )
         if not has_linked:
             pytest.skip("当前测试数据仅包含可重定位对象 (.o), 无 LOAD 段")
+
+
+def _build_macho() -> bytes:
+    """构造一个含 __text 节的 64 位小端 Mach-O 可执行文件."""
+    code = b"\x13\x00\x00\x00" * 4
+    header_size = 32
+    segment_cmd_size = 72 + 80
+    main_cmd_size = 24
+    code_offset = header_size + segment_cmd_size + main_cmd_size
+    file_size = code_offset + len(code)
+
+    header = struct.pack(
+        "<IiiIIIII",
+        0xFEEDFACF,
+        0x01000007,
+        3,
+        2,
+        2,
+        segment_cmd_size + main_cmd_size,
+        0,
+        0,
+    )
+    segment_name = b"__TEXT".ljust(16, b"\x00")
+    section_name = b"__text".ljust(16, b"\x00")
+    section = struct.pack(
+        "<16s16sQQIIIIIIII",
+        section_name,
+        segment_name,
+        0x100000000 + code_offset,
+        len(code),
+        code_offset,
+        4,
+        0,
+        0,
+        0x80000400,
+        0,
+        0,
+        0,
+    )
+    segment = struct.pack(
+        "<II16sQQQQiiII",
+        0x19,
+        segment_cmd_size,
+        segment_name,
+        0x100000000,
+        0x1000,
+        0,
+        file_size,
+        7,
+        5,
+        1,
+        0,
+    )
+    main = struct.pack("<IIQQ", 0x80000028, main_cmd_size, code_offset, 0)
+    return header + segment + section + main + code
+
+
+class TestParseMachO:
+    """验证 Mach-O 文件解析."""
+
+    def test_parse_macho_entry_and_section(self, tmp_path):
+        """入口取自 LC_MAIN, 节内容与地址应原样提取."""
+        path = tmp_path / "firmware.macho"
+        path.write_bytes(_build_macho())
+
+        assert detect_format(path) == "mach-o"
+        img = parse_firmware(path)
+        assert img is not None
+        assert img.format == "mach-o"
+        assert img.entry_point == 0x100000000 + 0xD0
+        assert len(img.segments) == 1
+        seg = img.segments[0]
+        assert seg.name == "__text"
+        assert seg.vaddr == img.entry_point
+        assert seg.data == b"\x13\x00\x00\x00" * 4
+        assert seg.memsz == len(seg.data)
 
 
 # ============================================================

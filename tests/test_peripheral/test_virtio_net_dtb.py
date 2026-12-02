@@ -18,7 +18,7 @@ import libfdt
 import pytest
 
 from pyremu.emulator import Emulator
-from pyremu.peripheral.virtio_net import VIRTIO_NET_M_IRQ, VIRTIO_NET_S_IRQ
+from pyremu.peripheral.consts import VIRTIO_NET_M_IRQ, VIRTIO_NET_S_IRQ
 from pyremu.platform import PlatformConfig
 from pyremu.utils.dev_tree import build
 from tests.conftest import make_test_config

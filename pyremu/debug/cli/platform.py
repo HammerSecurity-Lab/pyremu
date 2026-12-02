@@ -14,6 +14,7 @@ from pyremu import configs_gen
 from pyremu.basic_types import AddrRange
 from pyremu.debug.cli.context import BootContext
 from pyremu.debug.cli.images import resolve_disk_image
+from pyremu.defaults.boot import DEFAULT_ROOTFS_BOOTARGS
 from pyremu.platform import (
     periph_from_chip,
     PeripheralConfig,
@@ -175,20 +176,7 @@ def build_peripheral_config(
     periph = PeripheralConfig()
     if not disk_image or ns.bootargs is not None:
         return periph, ns.bootargs, disk_image
-    # debootstrap 的 minbase 变体不创建 /sbin/init, 而它是指向 systemd 的符号
-    # 链接; 内核按序查找 init 会落到 /bin/sh 并阻塞在无输入的 stdin 读取上, 表现
-    # 为指令计数器攀升但无输出. 显式指定 systemd 路径可避开. 打开 systemd 的调试
-    # 输出并转发到串口, 便于观察它静默失败时的输出.
-    bootargs = (
-        "earlycon=sbi console=ttySIF0 "
-        "root=/dev/vda ro "
-        "init=/usr/lib/systemd/systemd "
-        "random.trust_bootloader=on "
-        "deferred_probe_timeout=10 "
-        "systemd.log_level=debug systemd.log_target=console "
-        "systemd.journald.forward_to_console=1"
-    )
-    return periph, bootargs, disk_image
+    return periph, DEFAULT_ROOTFS_BOOTARGS, disk_image
 
 
 def prepare_platform(ctx: BootContext) -> None:

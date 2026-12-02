@@ -67,7 +67,8 @@ pub fn nsec_to_ticks(nsec: u64) -> u64 {
 pub fn set_wait_timer(thread_id: usize, nsec: u64) {
 	unsafe {
 		TIMERS[thread_id].state = TimerState::Waiting;
-		TIMERS[thread_id].deadline = csr::read_time().saturating_add(nsec_to_ticks(nsec));
+		TIMERS[thread_id].deadline =
+			csr::read_time().saturating_add(nsec_to_ticks(nsec));
 	}
 }
 
@@ -149,10 +150,12 @@ pub mod tests {
 		}
 	}
 
-	/// 取时钟源锁, 把时钟源读数设到 *now*, 并清空定时器表。
+	/// 取时钟源锁, 把时钟源读数设到 *now* 并停止推进, 再清空定时器表。
 	fn world(now: u64) -> std::sync::MutexGuard<'static, ()> {
 		let guard = crate::csr::clock_lock();
 		crate::csr::set_time(now);
+		// 时钟源的推进由别的用例设定, 不清除会使本模块的截止时刻逐次读出更大的值。
+		crate::csr::set_time_step(0);
 		reset_table();
 		guard
 	}

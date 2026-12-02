@@ -14,10 +14,10 @@ hart 复位后在引导只读存储器内取指, 其中的代码读取本寄存�
 from __future__ import annotations
 
 from pyremu.memory.bus import Device
+from pyremu.peripheral.consts import (
+    BOOT_ADDR_ENTRY_BYTES,
+)
 from pyremu.utils.mask import mask08, mask64
-
-# 每个 hart 的寄存器占用 8 字节.
-ENTRY_BYTES = 8
 
 
 class BootAddrReg(Device):
@@ -30,7 +30,7 @@ class BootAddrReg(Device):
         size: int = 0x1000,
     ) -> None:
         assert harts_num > 0, f"harts_num={harts_num} 须大于 0"
-        assert size >= ENTRY_BYTES * harts_num, (
+        assert size >= BOOT_ADDR_ENTRY_BYTES * harts_num, (
             f"容量(0x{size:x})不足以容纳 {harts_num} 个 hart 的寄存器"
         )
         self.base_addr = base
@@ -63,7 +63,7 @@ class BootAddrReg(Device):
             pos = offset + index
             if pos < 0:
                 continue
-            hart_id, byte_index = divmod(pos, ENTRY_BYTES)
+            hart_id, byte_index = divmod(pos, BOOT_ADDR_ENTRY_BYTES)
             if hart_id >= len(self._entries):
                 continue
             out[index] = mask08(self._entries[hart_id] >> (byte_index * 8))
@@ -79,7 +79,7 @@ class BootAddrReg(Device):
             pos = offset + index
             if pos < 0:
                 continue
-            hart_id, byte_index = divmod(pos, ENTRY_BYTES)
+            hart_id, byte_index = divmod(pos, BOOT_ADDR_ENTRY_BYTES)
             if hart_id >= len(self._entries):
                 continue
             shift = byte_index * 8

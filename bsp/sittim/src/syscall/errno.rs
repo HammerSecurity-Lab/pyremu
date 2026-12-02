@@ -14,6 +14,7 @@ pub const fn errno(number: u32) -> u64 {
 
 pub const ENOENT: u64 = errno(2);
 pub const ESRCH: u64 = errno(3);
+pub const EINTR: u64 = errno(4);
 pub const EBADF: u64 = errno(9);
 pub const ECHILD: u64 = errno(10);
 pub const EAGAIN: u64 = errno(11);
@@ -117,7 +118,10 @@ mod tests {
 		];
 		for i in 0..all.len() {
 			for j in i + 1..all.len() {
-				assert_ne!(all[i], all[j], "{i} and {j} should not have the same index");
+				assert_ne!(
+					all[i], all[j],
+					"{i} and {j} should not have the same index"
+				);
 			}
 		}
 	}

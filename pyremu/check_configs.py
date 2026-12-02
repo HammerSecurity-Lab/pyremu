@@ -13,8 +13,6 @@
   请求基址升序重新分配, 找不到可容纳的地址则以 ``SystemExit`` 报错退出.
 """
 
-from __future__ import annotations
-
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass

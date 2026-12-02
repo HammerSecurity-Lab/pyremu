@@ -14,7 +14,7 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
-from pyremu.debug.exception import UsageError
+from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.sym import loader, model, registry
 from pyremu.debug.utils import parse_hex_addr
 from pyremu.utils.file_ops import (

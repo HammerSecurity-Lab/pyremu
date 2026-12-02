@@ -5,10 +5,10 @@
 
 #![allow(dead_code)]
 
-#[path = "../src/platform.rs"]
-mod platform;
+#[path = "../src/probe_feats.rs"]
+mod probe_feats;
 
-use crate::platform::PlatformFeatures;
+use crate::probe_feats::PlatformFeatures;
 
 /// 每一项能力只由自己的位决定, 其余位不参与判定。
 ///
@@ -24,7 +24,7 @@ fn test_feature_bits_map_to_capabilities() {
 		(0x3, true, true),
 	];
 	for (word, is_sstc, is_time_csr) in cases {
-		platform::init(word);
+		probe_feats::init(word);
 		let features = PlatformFeatures::load();
 		assert_eq!(features.has_sstc(), is_sstc, "word=0x{word:x}");
 		assert_eq!(features.has_time_csr(), is_time_csr, "word=0x{word:x}");

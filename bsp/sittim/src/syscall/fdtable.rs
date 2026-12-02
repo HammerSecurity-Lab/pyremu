@@ -11,7 +11,7 @@
 //! 取描述只经 [open_file_of] 一个入口, 它按表项给出的下标读描述表, 而释放会把描述表的槽位
 //! 置为空闲, 故描述一经释放就不可能再被取到。
 
-use crate::sync_aux::SpinLock;
+use crate::prim::sync::SpinLock;
 
 use super::EMFILE;
 use super::fs::mount::FileSystem;
@@ -116,7 +116,11 @@ pub fn open_file_of(tables: &Tables, fd: u64) -> Option<(usize, OpenFile)> {
 /// 把改动后的描述 *open_file* 写回它在描述表中的槽位。
 ///
 /// *open_file_idx* 须取自 [open_file_of], 该下标在描述未被释放之前一直指代同一项描述。
-pub fn store_open_file(tables: &mut Tables, open_file_idx: usize, open_file: OpenFile) {
+pub fn store_open_file(
+	tables: &mut Tables,
+	open_file_idx: usize,
+	open_file: OpenFile,
+) {
 	tables.open_files[open_file_idx] = Some(open_file);
 }
 
@@ -215,7 +219,12 @@ pub fn install_fd(
 }
 
 /// 分配一个 fd 并建立绑定的描述, 返回 fd; 槽位或描述耗尽返回 EMFILE。
-pub fn alloc_fd(tables: &mut Tables, target: FdTarget, flags: u32, desc_flags: u32) -> u64 {
+pub fn alloc_fd(
+	tables: &mut Tables,
+	target: FdTarget,
+	flags: u32,
+	desc_flags: u32,
+) -> u64 {
 	let Some(fd) = take_fd_slot(tables) else {
 		return EMFILE;
 	};

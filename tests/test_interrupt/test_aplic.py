@@ -10,33 +10,19 @@ Linux ``irq-riscv-aplic-msi.c``。测试通过 MMIO 配置 sourcecfg/target/seti
 """
 
 from pyremu.interrupt.aplic import APLIC
+from pyremu.interrupt.consts import (
+    APLIC_DOMAINCFG,
+    APLIC_SETIENUM,
+    APLIC_SETIP_BASE,
+    APLIC_SETIPNUM,
+    APLIC_SETIPNUM_LE,
+    APLIC_SM_EDGE_RISE,
+    APLIC_SM_LEVEL_HIGH,
+    APLIC_SOURCECFG_BASE,
+    APLIC_TARGET_BASE,
+    APLIC_TARGET_HART_IDX_SHIFT,
+)
 from pyremu.interrupt.imsic import IMSIC
-from pyremu.nexus import AplicEoiTable
-
-# ============================================================
-#  AIA 寄存器偏移 (与 aplic.py 常量一致)
-# ============================================================
-
-_DOMAINCFG = 0x0000
-_SOURCECFG_BASE = 0x0004
-_SETIP_BASE = 0x1C00
-_SETIPNUM = 0x1CDC
-_CLRIP_BASE = 0x1D00
-_SETIE_BASE = 0x1E00
-_SETIENUM = 0x1EDC
-_CLRIE_BASE = 0x1F00
-_CLRIENUM = 0x1FDC
-_SETIPNUM_LE = 0x2000
-_TARGET_BASE = 0x3004
-
-# sourcecfg SM 触发类型
-_SM_INACTIVE = 0x0
-_SM_EDGE_RISE = 0x4
-_SM_LEVEL_HIGH = 0x6
-
-# target 字段
-_HART_SHIFT = 18
-_EIID_MASK = 0x7FF
 
 
 def _make_aplic(harts_num: int = 2, irqs_num: int = 64) -> APLIC:
@@ -62,15 +48,19 @@ def _configure(
 ) -> None:
     """通过 MMIO 配置一个源 — 模拟内核 aplic_msi_write_msg + set_type 流程."""
     # 目标寄存器写入 hart 编号左移 18 位后与 EIID 的并集
-    _w(a, _TARGET_BASE + (src - 1) * 4, (hart << _HART_SHIFT) | eiid)
+    _w(
+        a,
+        APLIC_TARGET_BASE + (src - 1) * 4,
+        (hart << APLIC_TARGET_HART_IDX_SHIFT) | eiid,
+    )
     # sourcecfg[src] = SM 触发类型
     _w(
         a,
-        _SOURCECFG_BASE + (src - 1) * 4,
-        _SM_LEVEL_HIGH if level else _SM_EDGE_RISE,
+        APLIC_SOURCECFG_BASE + (src - 1) * 4,
+        APLIC_SM_LEVEL_HIGH if level else APLIC_SM_EDGE_RISE,
     )
     # 通过 SETIENUM 使能该源
-    _w(a, _SETIENUM, src)
+    _w(a, APLIC_SETIENUM, src)
 
 
 # ============================================================
@@ -84,28 +74,28 @@ class TestAplicMMIO:
     def test_domaincfg_rw(self):
         """domaincfg IE 位往返."""
         a = _make_aplic()
-        _w(a, _DOMAINCFG, 1 << 8)
-        assert _r(a, _DOMAINCFG) == (1 << 8), "domaincfg IE bit round-trip"
+        _w(a, APLIC_DOMAINCFG, 1 << 8)
+        assert _r(a, APLIC_DOMAINCFG) == (1 << 8), "domaincfg IE bit round-trip"
 
     def test_sourcecfg_rw(self):
         """sourcecfg[1] 写入 SM_LEVEL_HIGH 往返."""
         a = _make_aplic()
-        _w(a, _SOURCECFG_BASE, _SM_LEVEL_HIGH)
-        assert a._sourcecfg[1] == _SM_LEVEL_HIGH
+        _w(a, APLIC_SOURCECFG_BASE, APLIC_SM_LEVEL_HIGH)
+        assert a._sourcecfg[1] == APLIC_SM_LEVEL_HIGH
 
     def test_target_rw(self):
         """target[1] 写入 hart + eiid 往返."""
         a = _make_aplic()
-        val = (3 << _HART_SHIFT) | 0x2A
-        _w(a, _TARGET_BASE, val)
+        val = (3 << APLIC_TARGET_HART_IDX_SHIFT) | 0x2A
+        _w(a, APLIC_TARGET_BASE, val)
         assert a._target[1] == val
 
     def test_setip_bitmap(self):
         """setip 位图对活动源设置 pending."""
         a = _make_aplic()
         # 边沿触发源无输入电平要求, setip 位图直接置 pending
-        _w(a, _SOURCECFG_BASE + 2 * 4, _SM_EDGE_RISE)  # source 3
-        _w(a, _SETIP_BASE, 1 << 3)
+        _w(a, APLIC_SOURCECFG_BASE + 2 * 4, APLIC_SM_EDGE_RISE)  # source 3
+        _w(a, APLIC_SETIP_BASE, 1 << 3)
         assert a._state[3] & 1, "source 3 pending bit should be set"
 
 
@@ -162,7 +152,7 @@ class TestAplicRouting:
         imsic.csr_write(0, "S", 0x70, 1)
         imsic.csr_write(0, "S", 0xC0, 1 << 6)
         # target 已设但 sourcecfg 仍 INACTIVE
-        _w(a, _TARGET_BASE, (0 << _HART_SHIFT) | 6)
+        _w(a, APLIC_TARGET_BASE, (0 << APLIC_TARGET_HART_IDX_SHIFT) | 6)
         a.set_irq(1, True)
         assert imsic.get_pending_mip(0) == 0, (
             "inactive source should not deliver"
@@ -186,7 +176,7 @@ class TestAplicSetipnum:
         _configure(a, 8, hart=0, eiid=15, level=True)
         # 拉高输入使源保持有效, EOI 后软件写 setipnum 重新检查
         a.set_irq(8, True)
-        _w(a, _SETIPNUM, 8)
+        _w(a, APLIC_SETIPNUM, 8)
         mip = imsic.get_pending_mip(0)
         assert mip & (1 << 9), (
             f"setipnum retrigger should deliver, got mip={mip:#x}"
@@ -206,7 +196,7 @@ class TestAplicSetipnum:
             "input should be low after deassert"
         )
         # EOI retrigger: 输入已低, 不应重新置 pending
-        _w(a, _SETIPNUM_LE, 8)
+        _w(a, APLIC_SETIPNUM_LE, 8)
         assert not (a._state[8] & 1), (
             "pending must stay clear when input deasserted"
         )
@@ -222,7 +212,7 @@ class TestAplicSetipnum:
         a.set_irq(8, True)
         assert not (a._state[8] & 1), "pending cleared after delivery"
         # EOI retrigger: 输入仍有效, 重新置 pending
-        _w(a, _SETIPNUM_LE, 8)
+        _w(a, APLIC_SETIPNUM_LE, 8)
         assert not (a._state[8] & 1), "pending cleared after redelivery"
         assert imsic.get_pending_mip(0) & (1 << 9), (
             "SEIP should remain asserted"
@@ -244,71 +234,11 @@ class TestAplicDomaincfg:
         imsic.csr_write(0, "S", 0x70, 1)
         imsic.csr_write(0, "S", 0xC0, 1 << 6)
         _configure(a, 1, hart=0, eiid=6, level=True)
-        _w(a, _DOMAINCFG, 0)  # IE=0
+        _w(a, APLIC_DOMAINCFG, 0)  # IE=0
         a.set_irq(1, True)
         assert imsic.get_pending_mip(0) == 0, "IE=0 should block delivery"
         # 恢复 IE=1 后投递 pending 源
-        _w(a, _DOMAINCFG, 1 << 8)
+        _w(a, APLIC_DOMAINCFG, 1 << 8)
         assert imsic.get_pending_mip(0) & (1 << 9), (
             "IE re-enable should deliver"
         )
-
-
-class TestAplicEoiTable:
-    """EOI 重投目标表: 引擎据此内联处理 setipnum_le."""
-
-    def test_eoi_target_published_and_cleared(self):
-        """输入有效且源使能时发布目标; 撤除输入或关闭源后只剩内联标记."""
-        inline = 1 << 63
-        a = _make_aplic()
-        entries: dict[int, int] = {}
-        a.set_eoi_observer(entries.__setitem__)
-        a.set_eoi_inline_sources({10})
-        _configure(a, 10, hart=1, eiid=20, level=True)
-        assert entries.get(10, 0) == inline, "无有效输入时只保留内联标记"
-        a.set_irq(10, True)
-        assert entries[10] == inline | (1 << 32) | 20
-        a.set_irq(10, False)
-        assert entries[10] == inline, "输入撤除后不得继续重投"
-        a.set_irq(10, True)
-        _w(a, _CLRIENUM, 10)
-        assert entries[10] == inline, "源关闭后不得继续重投"
-
-    def test_non_inline_source_publishes_zero(self):
-        """未列入内联集合的源由 Python 处理, 表项保持 0."""
-        a = _make_aplic()
-        entries: dict[int, int] = {}
-        a.set_eoi_observer(entries.__setitem__)
-        a.set_eoi_inline_sources({10})
-        _configure(a, 11, hart=1, eiid=21, level=True)
-        a.set_irq(11, True)
-        assert entries[11] == 0
-
-    def test_mmode_target_sets_file_bit(self):
-        """M 域 APLIC 的目标编码第 31 位, 引擎据此选择 M 文件."""
-        imsic = IMSIC(harts_num=1, m_base_addr=0x2400_0000)
-        a = APLIC(
-            imsic=imsic,
-            base_addr=0x0C00_8000,
-            irqs_num=64,
-            is_mmode=True,
-        )
-        entries: dict[int, int] = {}
-        a.set_eoi_observer(entries.__setitem__)
-        a.set_eoi_inline_sources({10})
-        _configure(a, 10, hart=0, eiid=21, level=True)
-        a.set_irq(10, True)
-        assert entries[10] == (1 << 63) | (1 << 31) | 21
-
-
-class TestAplicEoiTableBuffer:
-    """AplicEoiTable 的 ctypes 缓冲区发布行为."""
-
-    def test_update_writes_indexed_entry(self):
-        mirror = AplicEoiTable(4)
-        mirror.update(1, 0x1234)
-        assert mirror.table[1] == 0x1234
-        mirror.update(0, 0x55)
-        mirror.update(5, 0x66)
-        assert mirror.table[0] == 0
-        assert all(mirror.table[i] == 0 for i in range(2, 5))

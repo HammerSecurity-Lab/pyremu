@@ -49,7 +49,12 @@ mod paging {
 	pub static UNMAP_CALLS: AtomicU64 = AtomicU64::new(0);
 
 	/// 记录一次映射请求并报告成功。
-	pub fn map_page(_vaddr: u64, _paddr: u64, _flags: u64, _level: u8) -> Result<(), MapError> {
+	pub fn map_page(
+		_vaddr: u64,
+		_paddr: u64,
+		_flags: u64,
+		_level: u8,
+	) -> Result<(), MapError> {
 		MAP_CALLS.fetch_add(1, Ordering::SeqCst);
 		Ok(())
 	}
@@ -93,6 +98,11 @@ mod hang {
 	}
 }
 
+/// 源码以 `crate::trap::hang` 引用挂起入口; 本入口按根模块别名提供.
+mod trap {
+	pub(crate) use crate::hang;
+}
+
 /// 主机侧的 `ecall_aux`, 记录分区申请。
 mod ecall_aux {
 	use core::sync::atomic::{AtomicU64, Ordering};
@@ -119,15 +129,24 @@ mod ecall_aux {
 	}
 
 	/// 本入口内的用例不请求类别改判。
-	pub fn enclave_call_set_mem_attr(_paddr: u64, _partition_num: u64, _attr: u64) -> u64 {
+	pub fn enclave_call_set_mem_attr(
+		_paddr: u64,
+		_partition_num: u64,
+		_attr: u64,
+	) -> u64 {
 		0
+	}
+
+	/// 容量预检在用例里不构成限制: 返回足够多的空闲分区.
+	pub fn enclave_call_get_available_mem() -> (u64, u64, u64) {
+		(1152, 1152, 1152)
 	}
 }
 
 #[path = "../src/context.rs"]
 mod context;
 
-#[path = "../src/mem.rs"]
+#[path = "../src/mm/mem.rs"]
 mod mem;
 
 #[path = "../src/syscall/mmap.rs"]
@@ -158,7 +177,12 @@ static WORLD: std::sync::Once = std::sync::Once::new();
 /// 建立飞地上下文并清空页表与分区申请的记录, 使下一次分区申请授予一块分区。
 fn world() {
 	WORLD.call_once(|| {
-		context::init_context(MAN_PA_START, 0x1000);
+		context::init_context(
+			MAN_PA_START,
+			MAN_PA_START,
+			MAN_PA_START + 2 * CHUNK_2M_SIZE,
+			ENCLAVE_MODULE_LOAD_VA_INIT,
+		);
 	});
 	paging::MAP_CALLS.store(0, Ordering::SeqCst);
 	paging::VA_LEVEL_CALLS.store(0, Ordering::SeqCst);
@@ -321,7 +345,13 @@ fn test_mremap_rejects_an_old_range_past_the_user_window() {
 	world();
 
 	assert_eq!(
-		mmap::mremap_handler(UMODE_VA_LIMIT - PAGE_SIZE, 2 * PAGE_SIZE, PAGE_SIZE, 0, 0),
+		mmap::mremap_handler(
+			UMODE_VA_LIMIT - PAGE_SIZE,
+			2 * PAGE_SIZE,
+			PAGE_SIZE,
+			0,
+			0
+		),
 		EINVAL
 	);
 	assert_eq!(ecall_aux::ALLOC_CALLS.load(Ordering::SeqCst), 0);
@@ -333,7 +363,13 @@ fn test_mremap_rejects_a_new_size_past_the_user_window() {
 	world();
 
 	assert_eq!(
-		mmap::mremap_handler(UMODE_MMAP_BASE, PAGE_SIZE, UMODE_VA_LIMIT + PAGE_SIZE, 0, 0),
+		mmap::mremap_handler(
+			UMODE_MMAP_BASE,
+			PAGE_SIZE,
+			UMODE_VA_LIMIT + PAGE_SIZE,
+			0,
+			0
+		),
 		EINVAL
 	);
 	assert_eq!(ecall_aux::ALLOC_CALLS.load(Ordering::SeqCst), 0);

@@ -3,30 +3,31 @@
 #![no_main]
 
 mod attest;
+mod boot;
 mod constants;
 mod context;
 mod csr;
 mod diag;
 mod ecall_aux;
-mod elf;
 mod ext_mod;
-mod hang;
-mod mem;
-mod paging;
-mod platform;
+mod mm;
 mod prim;
 mod println;
-mod sync_aux;
+mod probe_feats;
 mod syscall;
+mod ta;
 mod trap;
-mod trap_frame;
 
 use core::panic::PanicInfo;
 
+use crate::boot::BootArgs;
 use crate::constants::*;
-use crate::prim::arith::align_up;
+pub(crate) use crate::mm::{mem, paging};
+use crate::probe_feats::PlatformFeatures;
 use crate::syscall::concurrency::proc;
 use crate::syscall::concurrency::thread;
+use crate::ta::elf;
+use crate::trap::hang;
 
 unsafe extern "C" {
 	static _end: u8;
@@ -48,102 +49,89 @@ pub struct BootInfo {
 	pub va_offset: u64,
 }
 
-/// 未启用mmu时的阶段一入口。
+/// 未启用mmu时的阶段一入口。启动参数由 *boot_args* 指向。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn main_before_mmu(
 	ret_boot_info: *mut BootInfo,
-	enclave_id: u64,
-	base_pa: u64,
-	payload_size: u64,
-	partition_num: u64,
-	features: u64,
+	boot_args: *const BootArgs,
 ) {
-	platform::init(features);
+	let args = unsafe { &*boot_args };
 
-	// _end 与 _instr_class_end 符号已由 entry.s 中的 PIE 重定位调整至运行时地址
-	// (base_pa + link_addr), 无需再加 load_offset, 否则会 double-count base_pa.
+	probe_feats::init(args.features);
+
+	// 启动期的代码与数据都在完整映像内, 符号的 PC 相对地址为映像基址加链接地址.
 	let end_pa = &raw const _end as u64;
 	let instr_class_end = &raw const _instr_class_end as u64;
-	let man_size = end_pa - base_pa;
+	let image_size = end_pa - args.image_base_pa;
 
 	// 平台没有可用的时钟源读数时, 本内核无法确定时刻, 调度与定时等待都无法执行,
 	// 故在建立页表之前终止.
-	if !platform::PlatformFeatures::load().has_time_csr() {
-		hang::fault_halt_boot(
-			enclave_id,
-			base_pa,
-			payload_size,
-			end_pa,
-			partition_num,
-			features,
-			"sittim: time source unavailable\n",
-		);
+	if !PlatformFeatures::load().has_time_csr() {
+		hang::fault_halt_boot(args, end_pa, "sittim: time source unavailable\n");
 	}
 
-	// 授予的区间以 2 MiB 分区为单位划分类别, 故镜像必须落在整数个分区内
-	if let Err(msg) =
-		mem::check_img_layout(base_pa, instr_class_end, end_pa, partition_num)
-	{
+	if instr_class_end - args.image_base_pa > args.code_len {
 		hang::fault_halt_boot(
-			enclave_id,
-			base_pa,
-			payload_size,
+			args,
 			end_pa,
-			partition_num,
-			features,
-			msg,
+			"sittim: code exceeds the shared code segment\n",
 		);
 	}
+	// 授予的区间以 2 MiB 分区为单位划分类别, 故映像必须落在整数个分区内.
+	if let Err(msg) = mem::check_img_layout(
+		args.image_base_pa,
+		instr_class_end,
+		end_pa,
+		args.partition_num,
+	) {
+		hang::fault_halt_boot(args, end_pa, msg);
+	}
 
-	context::init_context(base_pa, ENCLAVE_MODULE_LOAD_VA_INIT);
+	// 页表建立后, 代码段映射到共享代码段, 数据段留在本飞地的数据分区.
+	// 起始的代码分区承载启动副本的指令类, 其后的数据分区承载数据类.
+	context::init_context(
+		args.code_pa,
+		args.image_base_pa,
+		args.granted_end_pa(),
+		ENCLAVE_MODULE_LOAD_VA_INIT,
+	);
+	context::set_console_quiet(args.flags & SITTIM_BOOT_FLAG_QUIET_CONSOLE != 0);
 
-	// 页池自镜像末尾起, 覆盖授予的其余分区。前若干分区由镜像占用, 其余归页池。
-	let pool_offset = man_size;
-	let pool_size = partition_num * CHUNK_2M_SIZE - man_size;
-	mem::init_smode_pool(pool_offset, pool_size);
-	mem::map_smode_page_pool(pool_offset, pool_size);
+	// 页池占用映像之后的第一个分区, 与启动副本不共用分区: 页池分配页时会将
+	// 该页清零.
+	let pool_pa = args.image_base_pa + image_size;
+	let pool_va = ENCLAVE_MAN_VA_START + image_size;
+	let pool_size = args.granted_end_pa() - pool_pa;
+	mem::init_smode_pool(pool_pa, pool_va, pool_size);
+	mem::map_smode_page_pool();
 	mem::map_sections();
 	// 设备窗口在任何 clone 之前建立。该映射落在根表高半区, 各进程地址空间共用。
 	if !paging::map_device_region(NET_BASE, NET_SIZE) {
 		hang::fault_halt_boot(
-			enclave_id,
-			base_pa,
-			payload_size,
+			args,
 			end_pa,
-			partition_num,
-			features,
 			"map_device_region is unable to map page table\n",
 		);
 	}
 	if !paging::setup_linear_map() {
 		hang::fault_halt_boot(
-			enclave_id,
-			base_pa,
-			payload_size,
+			args,
 			end_pa,
-			partition_num,
-			features,
 			"setup_linear_map is unable to setup page table\n",
 		);
 	}
-	if let Err(e) = paging::identity_map_trampoline(base_pa, partition_num) {
-		hang::fault_halt_boot(
-			enclave_id,
-			base_pa,
-			payload_size,
-			end_pa,
-			partition_num,
-			features,
-			e.name(),
-		);
+	if let Err(e) =
+		paging::identity_map_trampoline(args.image_base_pa, args.partition_num)
+	{
+		hang::fault_halt_boot(args, end_pa, e.name());
 	}
-
 	let root_pa = context::root_pa();
 	let satp_val = paging::init_satp(root_pa);
 	let smode_sp = unsafe { mem::alloc_smode_stack() };
 	// 记录主线程 thread 0 的内核栈顶, 供 MMU 使能后 init_main_thread 使用.
 	thread::note_boot_kstack_top(smode_sp);
-	let va_offset = ENCLAVE_MAN_VA_START.wrapping_sub(base_pa);
+	// 启动期代码的物理地址换算到共享代码段的虚拟地址.
+	let va_offset = ENCLAVE_MAN_VA_START.wrapping_sub(args.image_base_pa);
 
 	unsafe {
 		ret_boot_info.write(BootInfo {
@@ -156,52 +144,79 @@ pub unsafe extern "C" fn main_before_mmu(
 
 ///  MMU 使能后加载 ELF，sret 返回至 U-mode
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn main_after_mmu() {
-	let (payload_pa, payload_size, argc) =
-		ecall_aux::enclave_call_suspend(ENCLAVE_SUSPEND_VOLUNTARY);
-
+pub unsafe extern "C" fn main_after_mmu(boot_args: *const BootArgs) {
+	let args = unsafe { &*boot_args };
+	let _ = ecall_aux::enclave_call_suspend(ENCLAVE_SUSPEND_VOLUNTARY);
 	/*
-		argv 块基址必须与 M-mode enter_enclave_handler 的投递目标一致:
-		enter.c 中 payload_argv_paddr = ROUNDUP(payload_base_pa + payload_size, PARTITION_SIZE),
-		即载荷末字节之后的第一个 2 MiB 分区边界. 该边界同时是指令类与数据类的分界:
-		载荷所在分区归指令类, argv 所在分区归数据类, 一个分区只承载一个类别.
-		故两侧算式必须一致: 少偏移会与载荷的末个分区重叠, 多偏移会使 argv 块落在
-		分区之外, map_user_argv 读到空白页.
+		载荷与执行参数在创建时确定, 由启动参数给出. manifest_pa 非 0 表示本飞地是
+		批量可信应用的一名成员: 先按共享清单核对本项, 通过后按单载荷流程运行.
+		payload_pa 为 0 表示载荷经 514 与 515 暂存, 由 ta 模块逐项校验; 全部通过
+		时各载荷分区改判为指令类.
 	*/
-	let argv_pa = payload_pa + align_up(payload_size, CHUNK_2M_SIZE);
-	/*
-		M-mode 为 argv 与 U 模式栈另授一个分区, 即 enter.c 的 argv 分区: argv 数据落在
-		该分区的首地址, U 模式栈落在该分区的末尾.
-		堆与 mmap 区不再出自任何页池, 由 grow_umode_va / take_mmap_region 经 500 号
-		调用逐个申请数据类分区.
+	let mut items = [ta::Item::empty(); ta::MAX_ITEMS];
+	let count = if args.manifest_pa != 0 {
+		items[0] = ta::Item {
+			pa: args.payload_pa,
+			size: args.payload_size,
+			argv_pa: args.argv_pa,
+			argc: args.argc,
+		};
+		ta::verify_member(
+			args.manifest_pa,
+			args.manifest_len,
+			args.item_index,
+			&items[0],
+		);
+		1
+	} else if args.payload_pa == 0 {
+		ta::verify_all(&mut items)
+	} else {
+		items[0] = ta::Item {
+			pa: args.payload_pa,
+			size: args.payload_size,
+			argv_pa: args.argv_pa,
+			argc: args.argc,
+		};
+		1
+	};
 
-		M-mode 移交的载荷物理区与紧随其后的 argv 物理区不在 setup_linear_map 的
-		[5 GiB, 18 GiB) 全局线性窗口内, 故把 [payload_pa, argv_pa + CHUNK_2M_SIZE)
-		补建到 LINEAR_MAP_OFFSET.
-		该别名必须在读取本区间的任何代码之前建立, 读取方为 syscall::inject_manifest,
-		elf::load_elf, map_user_argv 与 setup_musl_stack, 四处一律经 PA + OFFSET 读取.
-		上界取 argv 分区的末尾: argv 数据的字节数取决于各字符串的长度, 此处只知道
-		argc; 取分区末尾即覆盖 argv 指针数组所在的页与该分区内的其余页.
-	*/
-	if !paging::map_linear_range(payload_pa, argv_pa + CHUNK_2M_SIZE) {
-		hang::fault_halt("map_linear_range: page table\n");
-	}
 	/*
 		建立飞地文件系统与 fd 表, 供载荷的
 		open/read/close 等系统调用使用。
-		文件内容经 fs::vfs_inject_file 在载荷运行前注入。
-		从载荷镜像末尾解析宿主预置的文件清单, 逐条注入文件系统。
+		文件系统属本飞地, 由全部应用共用, 故只在装载之前建立一次。
 	*/
 	syscall::fs::mount_init();
 	syscall::fs::vfs_init();
-	syscall::inject_manifest(payload_pa, payload_size);
 
-	let umode_sp = mem::alloc_map_umode_stack(argv_pa);
-	mem::map_user_argv(argv_pa, argc);
-	let payload = elf::load_elf(payload_pa, payload_size);
+	// 启动进程的登记须先于任何地址空间切换: 它按当前 satp 记录启动地址空间的根.
+	proc::init_main_process();
+	let boot_root = paging::current_root_pa();
 
-	// musl _start 要求 sp 指向 argc 的栈布局 (argc/argv/envp/auxv)
-	let umode_sp = setup_musl_stack(umode_sp, argv_pa, argc, &payload);
+	/*
+		第 2 项起每项各建一份独立地址空间. 此刻启动地址空间中尚无用户映射,
+		各份因此都从同一初始布局复制; 第 1 项留在启动地址空间中.
+	*/
+	let mut roots = [0u64; ta::MAX_ITEMS];
+	roots[0] = boot_root;
+	for i in 1..count {
+		let forked = paging::fork_address_space();
+		if forked == !0u64 {
+			ta::load_failed(i);
+		}
+		roots[i] = forked;
+	}
+
+	// 逐项在各自的地址空间内装载, 记下入口地址与初始用户栈顶.
+	let mut entries = [0u64; ta::MAX_ITEMS];
+	let mut usps = [0u64; ta::MAX_ITEMS];
+	for i in 0..count {
+		paging::switch_address_space(roots[i]);
+		let (entry, usp) = load_ta_item(&items[i]);
+		entries[i] = entry;
+		usps[i] = usp;
+	}
+	paging::switch_address_space(boot_root);
+
 	/*
 		堆从 UMODE_HEAP_START_ALIGNED 向上增长, 与 mmap 区
 		及栈内存区域互不重叠。已映射上界从同一起点开始, 由 brk 按 2 MiB 块推进。
@@ -233,21 +248,65 @@ pub unsafe extern "C" fn main_after_mmu() {
 	unsafe {
 		core::arch::asm!("csrr {0}, time", out(reg) now);
 	}
-	// 与 trap.rs 定时器中断路径一致: 按平台特性选择设定截止时间的方式.
 	ecall_aux::set_smode_timer(now + TICKS_PER_SCHED_TICK);
 
-	// 登记启动进程与主线程并建立调度状态. 用户现场经参数传入, 不依赖 CSR 的写入时机.
-	proc::init_main_process();
-	thread::init_main_thread(payload.entry, sstatus);
+	/*
+		第 2 项起的应用登记为独立进程并建立首个线程; 第 1 项留在启动进程中,
+		由 init_main_thread 登记其首个线程.
+	*/
+	for i in 1..count {
+		let slot = match proc::install_ta_process(roots[i]) {
+			Some(slot) => slot,
+			None => ta::load_failed(i),
+		};
+		if thread::spawn_exec_thread(slot, entries[i], usps[i], sstatus).is_none() {
+			ta::load_failed(i);
+		}
+	}
+	// 登记启动进程的主线程并建立调度状态. 用户现场经参数传入, 不依赖 CSR 的写入时机.
+	thread::init_main_thread(entries[0], sstatus);
 	/*
 		末尾写入 U 模式现场. 此时 sstatus.SIE 已清 0, 因此从 csrw sstatus
 		到 sret 之间不会再有 S 级中断取走, sepc / sscratch / SPP 得以原样送达 sret.
 		csrw sie 仅设置中断使能掩码, 在 SIE=0 时不触发任何中断.
 	*/
 	csr::write_sstatus(sstatus);
-	csr::write_sepc(payload.entry);
-	csr::write_sscratch(umode_sp);
+	csr::write_sepc(entries[0]);
+	csr::write_sscratch(usps[0]);
 	csr::write_sie(csr::STI | csr::SSI);
+}
+
+/// 在当前地址空间中装载一项, 返回入口地址与初始用户栈顶。
+///
+/// 载荷与 argv 的物理区先补建线性别名: M-mode 移交的物理区不在 setup_linear_map 的
+/// [5 GiB, 18 GiB) 全局线性窗口内, 而读取该区间的 inject_manifest、load_elf、
+/// map_user_argv 与 setup_musl_stack 一律经 PA + LINEAR_MAP_OFFSET 读取。
+/// 该别名落在页表的高半区, 各进程的地址空间共用。
+fn load_ta_item(item: &ta::Item) -> (u64, u64) {
+	/*
+		M-mode 为 argv 与 U 模式栈另授一个分区, 即载荷之后的分区: argv 数据落在
+		该分区的首地址, U 模式栈落在该分区的末尾.
+		上界取 argv 分区的末尾: argv 数据的字节数取决于各字符串的长度, 此处只知道
+		argc; 取分区末尾即覆盖 argv 指针数组所在的页与该分区内的其余页.
+	*/
+	let argv_end = item.argv_pa + CHUNK_2M_SIZE;
+	if !paging::map_linear_range(item.pa, argv_end) {
+		hang::fault_halt("map_linear_range: page table\n");
+	}
+
+	// 从载荷镜像末尾解析宿主预置的文件清单, 逐条注入文件系统.
+	syscall::inject_manifest(item.pa, item.size);
+
+	let umode_sp = mem::alloc_map_umode_stack(item.argv_pa);
+	if !mem::install_signal_trampoline() {
+		hang::fault_halt("install_signal_trampoline: page table\n");
+	}
+	mem::map_user_argv(item.argv_pa, item.argc);
+	let payload = elf::load_elf(item.pa, item.size);
+
+	// musl _start 要求 sp 指向 argc 的栈布局 (argc/argv/envp/auxv)
+	let umode_sp = setup_musl_stack(umode_sp, item.argv_pa, item.argc, &payload);
+	(payload.entry, umode_sp)
 }
 
 /*

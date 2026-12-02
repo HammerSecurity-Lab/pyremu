@@ -15,13 +15,16 @@ from typing import TYPE_CHECKING
 from pyremu import configs_gen
 from pyremu.basic_types import AddrRange
 from pyremu.check_configs import DevRange
-from pyremu.interrupt.clint import CLINT_SIZE
+from pyremu.interrupt.consts import CLINT_SIZE
 from pyremu.interrupt.plic import plic_mem_range
-from pyremu.peripheral.uart import UART_IRQ
-from pyremu.peripheral.virtio_blk import VIRTIO_BLK_IRQ
-from pyremu.peripheral.virtio_mmio import VIRTIO_MMIO_SIZE
-from pyremu.peripheral.virtio_net import VIRTIO_NET_M_IRQ, VIRTIO_NET_S_IRQ
-from pyremu.peripheral.watchdog import WATCHDOG_IRQ
+from pyremu.peripheral.consts import (
+    UART_IRQ,
+    VIRTIO_BLK_IRQ,
+    VIRTIO_MMIO_SIZE,
+    VIRTIO_NET_M_IRQ,
+    VIRTIO_NET_S_IRQ,
+    WATCHDOG_IRQ,
+)
 
 if TYPE_CHECKING:
     from pyremu.platform.config import PlatformConfig

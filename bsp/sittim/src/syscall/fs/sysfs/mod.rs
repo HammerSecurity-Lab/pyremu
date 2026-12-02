@@ -7,8 +7,10 @@
 //! 本模块以 [VfsOps] 操作表交付目录树, 与文件系统模块交付根目录树的形式相同; 挂载层
 //! 据此把 `/sys` 之下的路径交给本模块。
 
-use crate::ext_mod::vfs_ops::{O_CREAT, VFS_KIND_DIR, VfsOps, VfsStat, VfsStatus, mode_writable};
-use crate::sync_aux::SpinLock;
+use crate::ext_mod::vfs_ops::{
+	O_CREAT, VFS_KIND_DIR, VfsOps, VfsStat, VfsStatus, mode_writable,
+};
+use crate::prim::sync::SpinLock;
 
 /// 节点表容量。
 const NODES_MAX: usize = 64;
@@ -107,7 +109,9 @@ fn child_of(node: i16, name: &[u8]) -> Option<i16> {
 	nodes.iter().enumerate().find_map(|(index, item)| {
 		let item = item.as_ref()?;
 		let name_len = item.name_len as usize;
-		(item.parent == node && name_len == name.len() && item.name[..name_len] == *name)
+		(item.parent == node
+			&& name_len == name.len()
+			&& item.name[..name_len] == *name)
 			.then_some(index as i16)
 	})
 }
@@ -322,12 +326,20 @@ unsafe extern "C" fn sysfs_getdents(
 	VfsStatus::Ok
 }
 
-unsafe extern "C" fn sysfs_mkdir(_path: *const u8, _path_len: u64, _mode: u32) -> VfsStatus {
+unsafe extern "C" fn sysfs_mkdir(
+	_path: *const u8,
+	_path_len: u64,
+	_mode: u32,
+) -> VfsStatus {
 	// 只读文件系统
 	VfsStatus::Invalid
 }
 
-unsafe extern "C" fn sysfs_unlink(_path: *const u8, _path_len: u64, _flags: u32) -> VfsStatus {
+unsafe extern "C" fn sysfs_unlink(
+	_path: *const u8,
+	_path_len: u64,
+	_flags: u32,
+) -> VfsStatus {
 	// 只读文件系统
 	VfsStatus::Invalid
 }

@@ -13,9 +13,9 @@ from collections import Counter
 from rich.table import Table
 
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.debug.utils import check_rv64_addr
 from pyremu.memory.l2cache import L2Cache, MESIState
 from pyremu.memory.tlb import decode_tlb_perm
+from pyremu.utils.math import check_rv64_addr
 from pyremu.utils.wrapper import seize_val_err
 
 

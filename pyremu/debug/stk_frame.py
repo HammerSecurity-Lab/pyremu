@@ -34,10 +34,6 @@ _FALLBACK_TRAP_OFFSETS: tuple[tuple[int, int], ...] = (
 class StackWalkOps(SharedAttrs):
     """栈帧回溯 (backtrace)."""
 
-    # ----------------------------------------------------------
-    #  调用点推断
-    # ----------------------------------------------------------
-
     # ---- call instruction encoding constants (RV64) ----
     # C1 quadrant: bits[1:0]=01, bits[15:13]=funct3
     # C2 quadrant: bits[1:0]=10, bits[15:13]=funct3
@@ -99,10 +95,6 @@ class StackWalkOps(SharedAttrs):
         _ = self._try_read_va(ra - 4, 4)
         return ra - 4
 
-    # ----------------------------------------------------------
-    #  帧链接读取
-    # ----------------------------------------------------------
-
     def _try_read_frame_link(self, fp: int) -> tuple[int, int] | None:
         """读取 fp 指向的栈帧链接 (saved_ra, saved_fp); 越界则返回 None.
 
@@ -117,10 +109,6 @@ class StackWalkOps(SharedAttrs):
             return None
         fp = int.from_bytes(fp_raw, "little", signed=False)
         return ra, fp
-
-    # ----------------------------------------------------------
-    #  Trap 入口解析
-    # ----------------------------------------------------------
 
     def _parse_trap_save_offsets(
         self, tvec: int, max_instrs: int = 128
@@ -169,10 +157,6 @@ class StackWalkOps(SharedAttrs):
         rs2, offset = decoded
         return offset if rs2 == reg else None
 
-    # ----------------------------------------------------------
-    #  边界帧解析
-    # ----------------------------------------------------------
-
     def _resolve_boundary_frame(
         self,
         trapped_pc: int,
@@ -205,10 +189,6 @@ class StackWalkOps(SharedAttrs):
         if seg and seg.name and seg.name == ".text":
             return "M"
         return default_mode
-
-    # ----------------------------------------------------------
-    #  FP 链回溯
-    # ----------------------------------------------------------
 
     @staticmethod
     def _is_invalid_link(

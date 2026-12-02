@@ -10,8 +10,14 @@
 
 #![allow(dead_code)]
 
-#[path = "../src/sync_aux.rs"]
-mod sync_aux;
+/// 与 sittim 共用的自旋锁。
+#[path = "../src/prim/sync.rs"]
+mod sync;
+
+/// 自旋锁在 sittim 中的模块路径为 `prim::sync`, 本入口按同一路径提供。
+mod prim {
+	pub(crate) use crate::sync;
+}
 
 #[path = "../src/ext_mod/vfs_ops.rs"]
 mod vfs_ops;

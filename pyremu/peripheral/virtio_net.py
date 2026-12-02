@@ -24,109 +24,37 @@ from collections import deque
 from collections.abc import Callable
 
 from pyremu.memory.bus import Device
-from pyremu.peripheral.virtio_mmio import (
-    VIRTIO_F_VERSION_1,
+from pyremu.peripheral.consts import (
+    DEFAULT_VIRTIO_NET_S_MAC,
+    ETHERNET_FRAME_MAX,
+    ETHERNET_HEADER_SIZE,
+    ETHERNET_MTU,
     VIRTIO_MMIO_INT_VRING,
     VIRTIO_MMIO_QUEUE_NOTIFY,
     VIRTIO_MMIO_SIZE,
+    VIRTIO_NET_CFG_MAC,
+    VIRTIO_NET_CFG_MAX_VQ_PAIRS,
+    VIRTIO_NET_CFG_MTU,
+    VIRTIO_NET_CFG_SIZE,
+    VIRTIO_NET_CFG_STATUS,
+    VIRTIO_NET_CHAIN_MAX_DESC,
+    VIRTIO_NET_DEVICE_FEATURES,
+    VIRTIO_NET_DEVICE_ID,
+    VIRTIO_NET_HDR_SIZE,
+    VIRTIO_NET_NUM_QUEUES,
+    VIRTIO_NET_QUEUE_NUM_MAX,
+    VIRTIO_NET_RX_QUEUE,
+    VIRTIO_NET_RX_QUEUE_LIMIT,
+    VIRTIO_NET_S_LINK_UP,
+    VIRTIO_NET_TX_QUEUE,
+    VRING_DESC_F_WRITE,
+)
+from pyremu.peripheral.virtio_mmio import (
     VirtioMMIO,
     VirtioMMIOConfig,
     VirtqDesc,
     VirtQueue,
-    VRING_DESC_F_WRITE,
 )
-
-#  设备标识与 feature
-
-
-# virtio 设备类型号
-VIRTIO_NET_DEVICE_ID = 0x1
-
-# 设备提供 MAC 地址 (bit 5)
-VIRTIO_NET_F_MAC = 1 << 5
-
-# 本设备支持的 feature (64-bit)
-#
-# VIRTIO_F_RING_EVENT_IDX (bit 29) 与
-# VIRTIO_F_RING_INDIRECT_DESC (bit 28) 均不声明: 前者要求设备回写
-# available ring 的 avail_event 字段, 后者要求描述符链遍历实现间接表,
-# 二者本模块均未实现, 声明了会使驱动进入设备不支持的路径。
-#
-# VIRTIO_NET_F_MRG_RXBUF 同样不声明: 声明后驱动允许把一个帧拆进多个接收缓冲区,
-# 首部还要多出 num_buffers 字段, 接收路径须据此拼帧。
-# 不声明时一个帧占一个缓冲区。
-#
-# VIRTIO_NET_F_CSUM 与 VIRTIO_NET_F_GUEST_CSUM 与各类 GSO feature 一概不声明:
-# 声明即表示设备参与校验和与分段卸载, 未实现时会静默产出错误的帧。不声明时
-# 驱动在软件里完成这些工作, 设备只需收发完整的以太帧。
-_DEVICE_FEATURES = VIRTIO_F_VERSION_1 | VIRTIO_NET_F_MAC
-
-
-# 队列 0 接收驱动提供的空缓冲区, 队列 1 接收驱动填入的待发帧
-VIRTIO_NET_RX_QUEUE = 0
-VIRTIO_NET_TX_QUEUE = 1
-VIRTIO_NET_NUM_QUEUES = 2
-
-# 单条队列的最大条目数, 即 QueueNumMax 寄存器的取值
-VIRTIO_NET_QUEUE_NUM_MAX = 256
-
-# 单条发送链允许的描述符数上界。一个帧通常只占一个描述符, 取 16 已足够容纳
-# 首部与帧分处两个描述符的情形, 同时使畸形长链尽早被截断。
-VIRTIO_NET_CHAIN_MAX_DESC = 16
-
-# 等待接收缓冲区的帧数上界。超出即丢弃并计数, 使驱动长时间不挂缓冲区时
-# 内存占用有界, 而不是让待收队列无限增长。
-VIRTIO_NET_RX_QUEUE_LIMIT = 64
-
-
-#  virtio_net_config 配置空间 (offset 0x100+)
-VIRTIO_NET_CFG_MAC = 0x00  # u8 mac[6]
-VIRTIO_NET_CFG_STATUS = 0x06  # __virtio16 status
-VIRTIO_NET_CFG_MAX_VQ_PAIRS = 0x08  # __virtio16 max_virtqueue_pairs
-VIRTIO_NET_CFG_MTU = 0x0A  # __virtio16 mtu
-
-# 配置空间里实际用到的字节数, 其后的偏移一律读作 0
-VIRTIO_NET_CFG_SIZE = 0x0C
-
-# status 字段的位 (VIRTIO_NET_S_*)
-VIRTIO_NET_S_LINK_UP = 1
-
-
-#  以太网与 virtio 首部
-# 以太帧首部长度: 目的 MAC (6) + 源 MAC (6) + 类型 (2)
-ETHERNET_HEADER_SIZE = 14
-
-# 以太网最大传输单元
-ETHERNET_MTU = 1500
-
-# 以太帧的最大长度, 不含前导码与帧校验序列
-ETHERNET_FRAME_MAX = ETHERNET_HEADER_SIZE + ETHERNET_MTU
-
-# 每个缓冲区开头的 virtio_net_hdr 依次为 flags、gso_type、hdr_len、gso_size、
-# csum_start 与 csum_offset, 前两个各占 1 字节, 其余各占 2 字节.
-#
-# 未协商 VIRTIO_NET_F_MRG_RXBUF 时首部为 10 字节; 协商后末尾多一个
-# num_buffers (u16)。本设备不协商该 feature, 故取 10。未协商任何 GSO 与校验和
-# 卸载 feature 时, 首部各字段恒为 0。
-VIRTIO_NET_HDR_SIZE = 10
-
-
-#  中断源编号
-# S 模式一侧实例的中断源编号。既有取值是 VIRTIO_BLK_IRQ = 1 与 UART_IRQ = 10,
-# 故 2 空闲。
-VIRTIO_NET_S_IRQ = 2
-
-# M 模式一侧实例的中断源编号。两个实例必须取不同的编号: PLIC 的挂起位按中断源
-# 编号索引且各 context 共用, 同编号时无法区分, 一方拉高中断线时另一方已使能的
-# 同一个中断源会一并置位。
-VIRTIO_NET_M_IRQ = 3
-
-
-#  默认 MAC 地址
-# 首字节的 bit0 为 0 表示单播, bit1 为 1 表示本地管理地址, 故 0x02 开头的地址
-# 不会与任何厂商分配的地址冲突。两个实例取不同值, 回环时可用源地址区分。
-DEFAULT_VIRTIO_NET_S_MAC = b"\x02\x00\x00\x00\x00\x01"
-DEFAULT_VIRTIO_NET_M_MAC = b"\x02\x00\x00\x00\x00\x02"
 
 
 class NetBackend(ABC):
@@ -227,7 +155,7 @@ class VirtIONet(Device):
         self.mmio = VirtioMMIO(
             VirtioMMIOConfig(
                 dev_id=VIRTIO_NET_DEVICE_ID,
-                dev_feats=_DEVICE_FEATURES,
+                dev_feats=VIRTIO_NET_DEVICE_FEATURES,
                 queue_num=VIRTIO_NET_NUM_QUEUES,
                 max_queue_num=VIRTIO_NET_QUEUE_NUM_MAX,
                 read_fn=mem_read,

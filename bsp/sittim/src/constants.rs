@@ -142,6 +142,13 @@ pub const ENCLAVE_CALL_MODULE_RESULT: u64 = 508;
 /// 返回 0 表示登记成功, 非 0 为 SBI 错误码.
 pub const ENCLAVE_CALL_MODULE_IMG_RECV_BUF: u64 = 509;
 
+/// 批量装载: 取回清单. 返回 (物理地址, 字节数, 项数).
+pub const ENCLAVE_CALL_GET_TA_MANIFEST: u64 = 518;
+/// 批量装载: 交回校验结论. a0 = 0 表示全部通过, 非 0 表示取消.
+pub const ENCLAVE_CALL_TA_VERDICT: u64 = 519;
+/// 批量装载: 取回一项. a0 = 项索引, 返回 (基址, 字节数, argv 基址, argc).
+pub const ENCLAVE_CALL_GET_TA_ITEM: u64 = 520;
+
 /// 2 MiB 分区的类别: 该分区只承载数据访问.
 /// 数值与 M 模式 enclave_types.h 的 enum mem_meta_attr 一一对应, 修改需两侧同步.
 pub const ENCLAVE_MEM_ATTR_DATA: u64 = 0;
@@ -179,24 +186,21 @@ pub const ENCLAVE_REQ_SHUTDOWN: u64 = 1 << 0;
 /// 数值与 M 模式 enclave_types.h 的 ENCLAVE_REQ_NET_EVENT 一致, 修改需两侧同步.
 pub const ENCLAVE_REQ_NET_EVENT: u64 = 1 << 1;
 
-//  标准 SBI
-
 pub const SBI_LEGACY_PUTCHAR_EXT: u64 = 0x01;
 pub const SBI_DBCN_EXT: u64 = 0x4442434E;
 pub const SBI_DBCN_CONSOLE_WRITE: u64 = 0;
 pub const SBI_TIMER_EXT: u64 = 0x5449_4D45;
 pub const SBI_SET_TIMER_FUNC: u64 = 0x00;
 
-//  VA 布局
-
 // VA 布局的全部常量由 Makefile 从 config.mk 生成注入 configs_gen.rs, 在文件开头
 // 经 include! 展开。扩展模块虚拟地址空间基址须高于管理器虚拟地址空间基址:
-// ecall_aux::va_to_pa 按该顺序判定分支, 二者的次序颠倒会使模块地址被按管理器虚拟地址
+// mm::va_to_pa 按该顺序判定分支, 二者的次序颠倒会使模块地址被按管理器虚拟地址
 // 空间的偏移换算。
 
-//  大小常量
-
 pub const PAGE_SIZE: u64 = 0x1000;
+
+/// 启动行为标志: 屏蔽载荷经控制台写出的字节.
+pub const SITTIM_BOOT_FLAG_QUIET_CONSOLE: u64 = 1 << 0;
 pub const PAGE_SHIFT: u64 = 12;
 
 /// M-mode 内存分配 / PMP 保护的最小粒度 = 2 MiB。
@@ -224,7 +228,14 @@ pub const UMODE_STACK_SIZE_TOTAL: u64 = 0x10_0000;
 /// 组页表项, 故越过上界的映射会静默改写别的 VA 的页表项。内存类系统调用据此拒绝越界区间。
 pub const UMODE_VA_LIMIT: u64 = 1 << 38;
 
-//  ELF 常量
+/// 信号返回桩的固定虚拟地址: 一页只读可执行页, 保存 rt_sigreturn 序列。
+///
+/// 位于 U 模式栈顶之上、mmap 区之下, 由运行时在每个应用地址空间中映射;
+/// 进程式 clone 时带共享位, 父子共用同一物理页。
+pub const TRAMPOLINE_VA: u64 = 0x1_FFE0_0000;
+
+/// 信号返回桩的指令序列: `addi a7, x0, 139` 与 `ecall` 两条指令的编码。
+pub const SIGNAL_RESTORE_CODE: u64 = 0x0000_0073_08b0_0893;
 
 pub const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 pub const ELFCLASS64: u8 = 2;
@@ -235,8 +246,6 @@ pub const PF_R: u32 = 4;
 pub const PF_W: u32 = 2;
 pub const PF_X: u32 = 1;
 
-//  Attestation (secp256r1 ECDSA + SHA-256)
-
 /// secp256r1 标量字节长度 (私钥 / 坐标)。
 pub const ECC_BYTES: usize = 32;
 /// 压缩公钥长度 = 0x02/0x03 前缀 + X 坐标。
@@ -246,10 +255,7 @@ pub const SIG_LEN: usize = ECC_BYTES * 2; // 64
 /// SHA-256 摘要长度。
 pub const SHA256_DIGEST: usize = 32;
 
-// ATTEST_PUB_KEY: [u8; 33] 由 Makefile 从 config.mk 生成注入 configs_gen.rs。
-
 //  测试, 仅在 host 端编译时可用
-
 #[cfg(test)]
 mod tests {
 	use crate::constants::*;

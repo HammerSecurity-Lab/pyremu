@@ -58,7 +58,6 @@ from pyremu.nexus.alu import (
 from pyremu.nexus.compressed import CompressedInstrOps
 from pyremu.nexus.decode import decode_compressed, decode_fields
 from pyremu.nexus.engine import (
-    AplicEoiTable,
     ClintInfo,
     DeviceRunConfig,
     DevInfo,
@@ -89,7 +88,6 @@ __all__ = [
     "alu",
     "check_ext_isa",
     "ClintInfo",
-    "AplicEoiTable",
     "compressed",
     "CompressedFields",
     "CompressedInstrOps",

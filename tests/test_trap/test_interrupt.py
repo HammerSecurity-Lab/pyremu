@@ -7,12 +7,12 @@
 
 import pytest
 
+from pyremu.basic_types.exceptions import CsrAccessError
 from pyremu.core.hart import RatifiedHartAttrs, RiscvMode
 from pyremu.core.priv_defs import (
     MSTATUS_MIE,
     MSTATUS_SIE,
 )
-from pyremu.core.registers import CsrAccessError
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.interrupt.clint import CLINT

@@ -14,6 +14,24 @@ RISC-V 内存管理单元 (MMU): 页表项 (PTE) 定义与 Sv39 页表遍历。
 from enum import Enum
 from typing import Callable
 
+from pyremu.memory.consts import (
+    PAGE_SHIFT,
+    PAGE_SIZE,
+    PTE_A,
+    PTE_D,
+    PTE_G,
+    PTE_PPN0,
+    PTE_PPN1,
+    PTE_PPN2,
+    PTE_PPN_MASK,
+    PTE_R,
+    PTE_U,
+    PTE_V,
+    PTE_W,
+    PTE_X,
+    SATP_MODE_BARE,
+    SATP_MODE_SV39,
+)
 from pyremu.utils.mask import mask64
 
 #  地址翻译模式
@@ -28,46 +46,6 @@ MemAccessMode = Enum(
         "SV48",  # 48 位 Sv48
     ),
 )
-
-PAGE_SHIFT = 12
-PAGE_SIZE = 1 << PAGE_SHIFT  # 4 KiB
-
-
-# Sv39/Sv48 PTE 布局 (bits):
-#   [0]     V    — 有效位
-#   [1]     R    — 可读
-#   [2]     W    — 可写
-#   [3]     X    — 可执行
-#   [4]     U    — 用户模式可访问
-#   [5]     G    — 全局映射
-#   [6]     A    — 已访问 (由硬件自动置位)
-#   [7]     D    — 已修改 (由硬件自动置位)
-#   [9:8]   RSW  — 保留给 S 模式
-#   [19:10] PPN0 — 物理页号 [19:10]
-#   [28:20] PPN1 — 物理页号 [28:20]
-#   [53:29] PPN2 — 物理页号 [53:29] (Sv39 仅用 [37:29])
-#   [63:54]      — 保留
-PTE_V = 1 << 0
-PTE_R = 1 << 1
-PTE_W = 1 << 2
-PTE_X = 1 << 3
-PTE_U = 1 << 4
-PTE_G = 1 << 5
-PTE_A = 1 << 6
-PTE_D = 1 << 7
-
-PTE_RSW = 0b11 << 8
-PTE_PPN0 = 0x3FF << 10  # bits 19:10
-PTE_PPN1 = 0x1FF << 20  # bits 28:20
-PTE_PPN2 = 0x1FFFFFFF << 29  # bits 53:29 (Sv39 只用到 37:29)
-
-# PPN 掩码 (按级数)
-PTE_PPN_MASK = (1 << 44) - 1  # 44 位物理页号
-
-# satp MODE 字段的值
-SATP_MODE_BARE = 0
-SATP_MODE_SV39 = 8
-SATP_MODE_SV48 = 9
 
 
 class PTE:
@@ -495,16 +473,6 @@ def translate_va(
 
 #  PTE 标志位转换为可读字符串
 
-
-# Sv39 PTE 标志位掩码
-PTE_V = 1 << 0
-PTE_R = 1 << 1
-PTE_W = 1 << 2
-PTE_X = 1 << 3
-PTE_U = 1 << 4
-PTE_G = 1 << 5
-PTE_A = 1 << 6
-PTE_D = 1 << 7
 
 _FLAG_NAMES: list[tuple[int, str, bool]] = [
     # (mask, name, leaf_only) — leaf_only=True 仅对叶子 PTE 显示

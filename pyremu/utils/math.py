@@ -1,8 +1,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
-"""整数运算辅助 — 对齐与 2 的幂判定.
+"""整数运算辅助 — 对齐、2 的幂判定与 RV64 地址范围校验.
 
-与位宽掩码区分开: 掩码负责按位宽截断, 本模块负责与具体位宽无关的整数性质.
+与位宽掩码区分开: 掩码负责按位宽截断, 本模块负责整数的取值性质.
 
 Usage::
 
@@ -37,3 +37,8 @@ def trunc_div(a: int, b: int) -> int:
 def trunc_rem(a: int, b: int) -> int:
     """截断取余: 余数符号与被除数一致; 除数为零时返回被除数."""
     return a if b == 0 else a - trunc_div(a, b) * b
+
+
+def check_rv64_addr(v: int) -> bool:
+    """校验 *v* 是否在 RV64 地址范围 [0, 2^64) 内."""
+    return 0 <= v < (1 << 64)

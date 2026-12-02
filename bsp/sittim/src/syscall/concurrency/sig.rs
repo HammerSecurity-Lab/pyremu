@@ -15,7 +15,7 @@ use core::ptr;
 
 use crate::csr;
 use crate::syscall::EINVAL;
-use crate::trap_frame::{A0, A1, A2, RA, SP, TrapGprs};
+use crate::trap::frame::{A0, A1, A2, RA, SP, TrapGprs};
 
 /// 登记的信号编号上界。只登记 1..=31 号标准信号: 待投递集合与屏蔽集合都是
 /// 单字位图, 位下标即信号编号; 实时信号 (32..=64) 本运行时未使用。
@@ -47,7 +47,7 @@ pub const SIGNAL_EXIT_OFFSET: u64 = 128;
 //
 // 帧在用户栈上自高地址向低地址生长, 全部字段 8 字节对齐。
 //
-//   0    帧首自带的 rt_sigreturn 指令序列 (li a7,139; ecall)
+//   0    保留 (8 字节)
 //   8    信号送达时被中断的 sepc
 //   16   信号送达时的 sstatus
 //   24   信号送达时的信号屏蔽集合
@@ -57,14 +57,12 @@ pub const SIGNAL_EXIT_OFFSET: u64 = 128;
 //   432  ucontext 区 (256 字节), 保持为零
 //   688  尾部填充, 使帧长为 704 字节
 //
-// 本运行时不为 rt_sigreturn 提供 vDSO 符号, 处理函数经哪个地址回到内核完全由
-// 这里决定: 帧首写入 `li a7, 139; ecall` 两条指令, 并把处理函数的 ra 指向帧首,
-// 处理函数 ret 即执行该序列进入 rt_sigreturn。
+// 本运行时不为 rt_sigreturn 提供 vDSO 符号。处理函数的返回地址指向固定的只读
+// 可执行桩页 [`TRAMPOLINE_VA`], 该页保存 `li a7, 139; ecall` 两条指令; 用户栈
+// 不可执行, 这两条指令不能放在栈上的信号帧里。
 //
 // ucontext 区只用于满足 SA_SIGINFO 处理函数的第三个参数: 本运行时不构造完整的
-// ucontext_t, 现场恢复走帧内的 sepc/sstatus/屏蔽集合三栏与帧首的指令序列, 故该区
-// 保持为零。
-const FRAME_RESTORE_OFF: u64 = 0;
+// ucontext_t, 现场恢复走帧内的 sepc/sstatus/屏蔽集合三栏, 故该区保持为零。
 const FRAME_SEPC_OFF: u64 = 8;
 const FRAME_SSTATUS_OFF: u64 = 16;
 const FRAME_BLOCKED_OFF: u64 = 24;
@@ -74,12 +72,12 @@ const FRAME_SIGINFO_OFF: u64 = 304;
 const FRAME_UCONTEXT_OFF: u64 = 432;
 const FRAME_SIZE: u64 = 704;
 
+/// 信号返回桩地址, 见 [`crate::constants::TRAMPOLINE_VA`]。
+pub use crate::constants::TRAMPOLINE_VA;
+
 /// siginfo 区长度与 ucontext 区长度。
 const SIGINFO_SIZE: u64 = 128;
 const UCONTEXT_SIZE: u64 = 256;
-
-/// 帧首的 rt_sigreturn 序列: `addi a7, x0, 139` 与 `ecall` 两条指令的编码。
-const SIGNAL_RESTORE_CODE: u64 = 0x0000_0073_08b0_0893;
 
 /// siginfo 的 si_code: SI_USER, 表示信号由 kill 一类调用产生。
 const SI_USER: i32 = 0;
@@ -198,7 +196,9 @@ pub fn action(st: &mut SigState, sig: u64, new_action: u64, old_action: u64) -> 
 	}
 	if new_action != 0 {
 		unsafe {
-			let handler = ptr::read_volatile((new_action + SIGACTION_HANDLER_OFF) as *const u64);
+			let handler = ptr::read_volatile(
+				(new_action + SIGACTION_HANDLER_OFF) as *const u64,
+			);
 			st.handler[s] = handler;
 			// 处置改回 SIG_DFL 或改为 SIG_IGN 时, 此前挂起的该信号不再有意义。
 			if handler == SIG_DFL || handler == SIG_IGN {
@@ -215,7 +215,13 @@ pub fn action(st: &mut SigState, sig: u64, new_action: u64, old_action: u64) -> 
 /// 解释, 位下标即信号编号; 集合宽度超出单字的部分本运行时不表示, 按未屏蔽处理。
 /// 其余 how 取值返回 EINVAL —— libunwind 以 ~0 充当 how 调用本接口, 断言该调用
 /// 必然失败并置 errno, 据此判定地址不可读。
-pub fn procmask(st: &mut SigState, how: u64, set: u64, oldset: u64, sigsetsize: u64) -> u64 {
+pub fn procmask(
+	st: &mut SigState,
+	how: u64,
+	set: u64,
+	oldset: u64,
+	sigsetsize: u64,
+) -> u64 {
 	/// SIG_BLOCK / SIG_UNBLOCK / SIG_SETMASK。
 	const SIG_BLOCK: u64 = 0;
 	const SIG_UNBLOCK: u64 = 1;
@@ -279,6 +285,25 @@ pub fn take_pending(st: &mut SigState) -> Option<usize> {
 	Some(s)
 }
 
+/// 是否存在可投递的信号: 未屏蔽, 且处置不是忽略。
+///
+/// 阻塞的系统调用在进入等待之前据此返回 EINTR, 使调用回到 U 模式, 由陷阱返回
+/// 路径投递该信号; 否则等待被唤醒后再次阻塞, 信号一直没有投递的时机。
+pub fn has_deliverable(st: &SigState) -> bool {
+	let pending = st.pending & !st.blocked;
+	if pending == 0 {
+		return false;
+	}
+	for sig in 1..NSIG {
+		if (pending & (1u64 << sig)) != 0
+			&& !matches!(disposition(st, sig), Disposition::Ignore)
+		{
+			return true;
+		}
+	}
+	false
+}
+
 //  信号帧
 
 /// 在用户栈上构造信号帧, 改写陷态栈帧使返回时进入处理函数, 返回处理函数地址
@@ -295,9 +320,11 @@ pub fn build_frame(
 	let blocked_before = st.blocked;
 
 	unsafe {
-		ptr::write_volatile((frame + FRAME_RESTORE_OFF) as *mut u64, SIGNAL_RESTORE_CODE);
 		ptr::write_volatile((frame + FRAME_SEPC_OFF) as *mut u64, sepc);
-		ptr::write_volatile((frame + FRAME_SSTATUS_OFF) as *mut u64, csr::read_sstatus());
+		ptr::write_volatile(
+			(frame + FRAME_SSTATUS_OFF) as *mut u64,
+			csr::read_sstatus(),
+		);
 		ptr::write_volatile((frame + FRAME_BLOCKED_OFF) as *mut u64, blocked_before);
 		ptr::copy_nonoverlapping(
 			gprs as *const TrapGprs as *const u8,
@@ -329,8 +356,8 @@ pub fn build_frame(
 	gprs.regs[A0] = sig as u64;
 	gprs.regs[A1] = frame + FRAME_SIGINFO_OFF;
 	gprs.regs[A2] = frame + FRAME_UCONTEXT_OFF;
-	// 处理函数返回时经帧首的 rt_sigreturn 序列回到内核。
-	gprs.regs[RA] = frame + FRAME_RESTORE_OFF;
+	// 处理函数返回时经固定的只读可执行桩回到内核; 用户栈不可执行。
+	gprs.regs[RA] = TRAMPOLINE_VA;
 
 	handler
 }
@@ -348,7 +375,8 @@ pub fn restore_frame(st: &mut SigState, gprs: &mut TrapGprs) -> u64 {
 			gprs as *mut TrapGprs as *mut u8,
 			core::mem::size_of::<TrapGprs>(),
 		);
-		gprs.sp_before_trap = ptr::read_volatile((frame + FRAME_USP_OFF) as *const u64);
+		gprs.sp_before_trap =
+			ptr::read_volatile((frame + FRAME_USP_OFF) as *const u64);
 		// 帧内 sstatus 取自信号送达时刻, 其 SPP = 0 (来自 U 模式) 与 SPIE = 1
 		// 正是 sret 返回 U 模式所需的取值。
 		csr::write_sstatus(sstatus);

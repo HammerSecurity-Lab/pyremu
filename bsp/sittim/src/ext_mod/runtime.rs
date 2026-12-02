@@ -82,7 +82,7 @@ unsafe extern "C" fn read_time() -> u64 {
 
 /// 把飞地地址空间中的虚拟地址翻译为物理地址; 翻译失败时返回 `!0`。
 unsafe extern "C" fn va_to_pa(va: u64) -> u64 {
-	ecall_aux::va_to_pa(va).unwrap_or(!0)
+	crate::mm::va_to_pa(va).unwrap_or(!0)
 }
 
 /// 已接入的网卡模块的操作表; 未接入时为空指针。
@@ -109,8 +109,8 @@ fn acquire<T>(
 		// 指针只在取入成功之后写入, 且写入之前模块已经取入并验签, 指向的表此后只读。
 		return Ok(unsafe { &*cached });
 	}
-	let ops =
-		acquire_ops_table::<T>(module_id, &TRANSPORT, &MANAGER).map_err(|err| err.to_errno())?;
+	let ops = acquire_ops_table::<T>(module_id, &TRANSPORT, &MANAGER)
+		.map_err(|err| err.to_errno())?;
 	let is_module_ready = init(ops);
 	if !is_module_ready {
 		return Err(ENODEV);

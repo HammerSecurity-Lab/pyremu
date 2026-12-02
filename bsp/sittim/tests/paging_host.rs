@@ -21,11 +21,13 @@ mod context {
 	}
 }
 
-/// 主机上没有 satp 寄存器, 读回 0。
+/// 主机上没有 satp 寄存器, 读回 0, 写入只记录。
 mod csr {
 	pub fn read_satp() -> u64 {
 		0
 	}
+
+	pub fn write_satp(_v: u64) {}
 }
 
 /// 主机上没有 S 模式页池。以进程内一块 4 KiB 对齐的静态内存充当: 页表页只要求按
@@ -74,5 +76,5 @@ mod mem {
 #[path = "../src/prim/mod.rs"]
 mod prim;
 
-#[path = "../src/paging.rs"]
+#[path = "../src/mm/paging.rs"]
 mod paging;

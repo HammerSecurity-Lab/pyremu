@@ -27,11 +27,11 @@ import pytest
 
 from pyremu.emulator import Emulator
 from pyremu.interrupt.plic import PLIC
-from pyremu.peripheral.virtio_blk import (
-    SECTOR_SIZE,
+from pyremu.peripheral.consts import (
     VIRTIO_BLK_IRQ,
     VIRTIO_BLK_S_OK,
     VIRTIO_BLK_S_UNSUPP,
+    VIRTIO_BLK_SECTOR_SIZE,
     VIRTIO_BLK_T_DISCARD,
     VIRTIO_BLK_T_FLUSH,
     VIRTIO_BLK_T_IN,
@@ -64,11 +64,14 @@ from pyremu.peripheral.virtio_blk import (
     VIRTIO_STATUS_DRIVER,
     VIRTIO_STATUS_DRIVER_OK,
     VIRTIO_STATUS_FEATURES_OK,
-    VirtIOBlock,
     VRING_DESC_F_NEXT,
     VRING_DESC_F_WRITE,
+    VRING_DESC_SIZE,
 )
-from pyremu.peripheral.virtio_mmio import VirtQueue, VRING_DESC_SIZE
+from pyremu.peripheral.virtio_blk import (
+    VirtIOBlock,
+)
+from pyremu.peripheral.virtio_mmio import VirtQueue
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from pyremu.utils.mask import mask32
 
@@ -463,14 +466,14 @@ class TestConfigSpace:
         status_pa = _make_gpa(0x5000)
 
         # 写入至少一个扇区才能让容量 > 0
-        test_data = b"X" * SECTOR_SIZE
+        test_data = b"X" * VIRTIO_BLK_SECTOR_SIZE
         off = _to_offset(data_pa)
-        guest_ram[off : off + SECTOR_SIZE] = test_data
+        guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE] = test_data
 
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_OUT, 0),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
@@ -500,19 +503,21 @@ class TestVirtqueueProcessing:
 
         # 预填充 data buffer 为非零值
         off = _to_offset(data_pa)
-        guest_ram[off : off + SECTOR_SIZE] = b"\xff" * SECTOR_SIZE
+        guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE] = (
+            b"\xff" * VIRTIO_BLK_SECTOR_SIZE
+        )
 
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_IN, 0),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
 
         # 空磁盘的 read 应返回全零
-        result = bytes(guest_ram[off : off + SECTOR_SIZE])
-        assert result == b"\x00" * SECTOR_SIZE
+        result = bytes(guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE])
+        assert result == b"\x00" * VIRTIO_BLK_SECTOR_SIZE
 
     def test_read_fills_all_data_descriptors(self, vblk, guest_ram):
         """数据段跨多个描述符时, 每个数据段都写入, 状态字节落在末描述符."""
@@ -525,7 +530,9 @@ class TestVirtqueueProcessing:
         status_pa = _make_gpa(0x5000)
         for pa in (data_pa, data2_pa):
             off = _to_offset(pa)
-            guest_ram[off : off + SECTOR_SIZE] = b"\xff" * SECTOR_SIZE
+            guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE] = (
+                b"\xff" * VIRTIO_BLK_SECTOR_SIZE
+            )
         struct.pack_into(
             "<IIQ", guest_ram, _to_offset(hdr_pa), VIRTIO_BLK_T_IN, 0, 0
         )
@@ -533,18 +540,22 @@ class TestVirtqueueProcessing:
         write_flag = 2
         _write_descriptor(guest_ram, 0, (hdr_pa, 16, next_flag, 1))
         _write_descriptor(
-            guest_ram, 1, (data_pa, SECTOR_SIZE, next_flag | write_flag, 2)
+            guest_ram,
+            1,
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE, next_flag | write_flag, 2),
         )
         _write_descriptor(
-            guest_ram, 2, (data2_pa, SECTOR_SIZE, next_flag | write_flag, 3)
+            guest_ram,
+            2,
+            (data2_pa, VIRTIO_BLK_SECTOR_SIZE, next_flag | write_flag, 3),
         )
         _write_descriptor(guest_ram, 3, (status_pa, 1, write_flag, 0))
         _submit_avail(vblk, guest_ram)
 
         for pa in (data_pa, data2_pa):
             off = _to_offset(pa)
-            assert bytes(guest_ram[off : off + SECTOR_SIZE]) == (
-                b"\x00" * SECTOR_SIZE
+            assert bytes(guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE]) == (
+                b"\x00" * VIRTIO_BLK_SECTOR_SIZE
             )
         assert guest_ram[_to_offset(status_pa)] == VIRTIO_BLK_S_OK
 
@@ -575,7 +586,9 @@ class TestVirtqueueProcessing:
 
         # ---- 读 ----
         # 清零 data buffer
-        guest_ram[off : off + SECTOR_SIZE] = b"\x00" * SECTOR_SIZE
+        guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE] = (
+            b"\x00" * VIRTIO_BLK_SECTOR_SIZE
+        )
 
         # available idx 推进到 2
         _setup_blk_request(
@@ -598,7 +611,7 @@ class TestVirtqueueProcessing:
         data_pa = _make_gpa(0x4000)
         status_pa = _make_gpa(0x5000)
         # 3 个扇区
-        test_data = bytes(i % 256 for i in range(3 * SECTOR_SIZE))
+        test_data = bytes(i % 256 for i in range(3 * VIRTIO_BLK_SECTOR_SIZE))
 
         off = _to_offset(data_pa)
         guest_ram[off : off + len(test_data)] = test_data
@@ -614,17 +627,22 @@ class TestVirtqueueProcessing:
         assert guest_ram[_to_offset(status_pa)] == VIRTIO_BLK_S_OK
 
         # 读取第 2 个扇区 (sector=1)
-        guest_ram[off : off + SECTOR_SIZE] = b"\x00" * SECTOR_SIZE
+        guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE] = (
+            b"\x00" * VIRTIO_BLK_SECTOR_SIZE
+        )
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_IN, 1),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa + 1,
         )
         _submit_avail(vblk, guest_ram, ring_idx=1)
 
-        result = bytes(guest_ram[off : off + SECTOR_SIZE])
-        assert result == test_data[SECTOR_SIZE : 2 * SECTOR_SIZE]
+        result = bytes(guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE])
+        assert (
+            result
+            == test_data[VIRTIO_BLK_SECTOR_SIZE : 2 * VIRTIO_BLK_SECTOR_SIZE]
+        )
 
     def test_interrupt_status_after_notify(self, vblk, guest_ram):
         """处理请求后 InterruptStatus bit 0 应置位."""
@@ -637,7 +655,7 @@ class TestVirtqueueProcessing:
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_IN, 0),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
@@ -656,7 +674,7 @@ class TestVirtqueueProcessing:
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_IN, 0),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
@@ -702,7 +720,7 @@ class TestVirtqueueProcessing:
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_IN, 0),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
@@ -726,7 +744,7 @@ class TestBlkStatus:
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_IN, 0),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
@@ -744,7 +762,7 @@ class TestBlkStatus:
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_DISCARD, 0),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
@@ -813,15 +831,17 @@ class TestDiskPersistence:
 
         data_pa = _make_gpa(0x4000)
         status_pa = _make_gpa(0x5000)
-        test_data = b"PERSISTENT-DATA-TEST" + b"\x00" * (SECTOR_SIZE - 20)
+        test_data = b"PERSISTENT-DATA-TEST" + b"\x00" * (
+            VIRTIO_BLK_SECTOR_SIZE - 20
+        )
 
         off = _to_offset(data_pa)
-        guest_ram[off : off + SECTOR_SIZE] = test_data
+        guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE] = test_data
 
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_OUT, 5),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk1, guest_ram)
@@ -852,13 +872,13 @@ class TestDiskPersistence:
         status_pa2 = _make_gpa(0x5000)
         # 清零读取缓冲区
         guest_ram2[
-            _to_offset(data_pa2) : _to_offset(data_pa2) + SECTOR_SIZE
-        ] = b"\x00" * SECTOR_SIZE
+            _to_offset(data_pa2) : _to_offset(data_pa2) + VIRTIO_BLK_SECTOR_SIZE
+        ] = b"\x00" * VIRTIO_BLK_SECTOR_SIZE
 
         _setup_blk_request(
             guest_ram2,
             (VIRTIO_BLK_T_IN, 5),
-            (data_pa2, SECTOR_SIZE),
+            (data_pa2, VIRTIO_BLK_SECTOR_SIZE),
             status_pa2,
         )
         _submit_avail(vblk2, guest_ram2)
@@ -866,7 +886,8 @@ class TestDiskPersistence:
         assert guest_ram2[_to_offset(status_pa2)] == VIRTIO_BLK_S_OK
         result = bytes(
             guest_ram2[
-                _to_offset(data_pa2) : _to_offset(data_pa2) + SECTOR_SIZE
+                _to_offset(data_pa2) : _to_offset(data_pa2)
+                + VIRTIO_BLK_SECTOR_SIZE
             ]
         )
         assert result == test_data
@@ -883,22 +904,22 @@ class TestDiskPersistence:
 
         data_pa = _make_gpa(0x4000)
         status_pa = _make_gpa(0x5000)
-        test_data = b"X" * SECTOR_SIZE
+        test_data = b"X" * VIRTIO_BLK_SECTOR_SIZE
 
         off = _to_offset(data_pa)
-        guest_ram[off : off + SECTOR_SIZE] = test_data
+        guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE] = test_data
 
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_OUT, 100),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
 
         # 文件大小应 >= 101 个扇区
         file_size = os.path.getsize(disk_image)
-        assert file_size >= 101 * SECTOR_SIZE
+        assert file_size >= 101 * VIRTIO_BLK_SECTOR_SIZE
 
 
 class TestAvailIdxWrap:
@@ -992,7 +1013,7 @@ class TestPlicInterrupt:
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_IN, 0),
-            (_make_gpa(0x4000), SECTOR_SIZE),
+            (_make_gpa(0x4000), VIRTIO_BLK_SECTOR_SIZE),
             _make_gpa(0x5000),
         )
         _submit_avail(vblk, guest_ram)
@@ -1082,13 +1103,13 @@ class TestReadOnly:
         _configure_queue(vblk, 8, desc_pa, driver_pa, device_pa)
         status_pa = _make_gpa(0x5000)
         data_pa = _make_gpa(0x4000)
-        guest_ram[_to_offset(data_pa) : _to_offset(data_pa) + SECTOR_SIZE] = (
-            b"Y" * SECTOR_SIZE
-        )
+        guest_ram[
+            _to_offset(data_pa) : _to_offset(data_pa) + VIRTIO_BLK_SECTOR_SIZE
+        ] = b"Y" * VIRTIO_BLK_SECTOR_SIZE
         _setup_blk_request(
             guest_ram,
             (VIRTIO_BLK_T_OUT, 10),
-            (data_pa, SECTOR_SIZE),
+            (data_pa, VIRTIO_BLK_SECTOR_SIZE),
             status_pa,
         )
         _submit_avail(vblk, guest_ram)
@@ -1226,7 +1247,12 @@ class TestIrqReportPath:
         # 描述符链依次为请求头、数据缓冲区与状态字节, 后两项由设备写入
         chain = [
             (hdr_pa, 16, VRING_DESC_F_NEXT, 1),
-            (data_pa, SECTOR_SIZE, VRING_DESC_F_WRITE | VRING_DESC_F_NEXT, 2),
+            (
+                data_pa,
+                VIRTIO_BLK_SECTOR_SIZE,
+                VRING_DESC_F_WRITE | VRING_DESC_F_NEXT,
+                2,
+            ),
             (status_pa, 1, VRING_DESC_F_WRITE, 0),
         ]
         for idx, (addr, length, flags, nxt) in enumerate(chain):
@@ -1296,7 +1322,8 @@ class TestRandomizedReadScatter:
     def test_randomized_reads(self, disk_image, guest_ram, mem_read, mem_write):
         rng = random.Random(0xC0FFEE)
         pattern = bytes(
-            (i * 37) & 0xFF for i in range(self.SECTORS * SECTOR_SIZE)
+            (i * 37) & 0xFF
+            for i in range(self.SECTORS * VIRTIO_BLK_SECTOR_SIZE)
         )
         with open(disk_image, "wb") as f:
             f.write(pattern)
@@ -1311,7 +1338,7 @@ class TestRandomizedReadScatter:
 
         for it in range(120):
             sector = rng.randrange(0, self.SECTORS - 16)
-            total = rng.randint(1, 16) * SECTOR_SIZE
+            total = rng.randint(1, 16) * VIRTIO_BLK_SECTOR_SIZE
             parts = []
             left = total
             while left:
@@ -1343,5 +1370,9 @@ class TestRandomizedReadScatter:
             vblk.process_queue()
 
             got = bytes(guest_ram[data_off : data_off + total])
-            want = pattern[sector * SECTOR_SIZE : sector * SECTOR_SIZE + total]
+            want = pattern[
+                sector * VIRTIO_BLK_SECTOR_SIZE : sector
+                * VIRTIO_BLK_SECTOR_SIZE
+                + total
+            ]
             assert got == want, f"第 {it} 次: 扇区 {sector}, 长度 {total}"

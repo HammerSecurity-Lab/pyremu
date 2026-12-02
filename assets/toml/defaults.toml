@@ -1,0 +1,33 @@
+# 可被命令行或调用方覆盖的默认值.
+# 固定不变的寄存器偏移与位域见各功能包的 consts.py.
+
+[boot]
+# 控制台参数, 与 mk/os.mk 中 _bootargs 的前缀一致.
+console = "earlycon=sbi console=ttySIF0"
+
+# 未给出 bootargs 时从 initramfs 启动的默认命令行: 根文件系统只读, 以 zsh
+# 作为 init, 并信任引导程序提供的随机种子.
+[boot.initramfs]
+args = [
+    "irqaffinity=0",
+    "random.trust_bootloader=on",
+    "ro init=/bin/zsh",
+    "TERM=xterm-256color",
+]
+
+# 未给出 bootargs 且启用 virtio-blk 时从磁盘镜像启动的默认命令行: 只读挂载
+# /dev/vda, 以 systemd 作为 init. minbase 变体不创建 /sbin/init, 内核按序查找
+# init 会落到 /bin/sh 并阻塞在无输入的 stdin 读取上, 故须显式指定.
+[boot.rootfs]
+args = [
+    "root=/dev/vda ro",
+    "init=/usr/lib/systemd/systemd",
+    "random.trust_bootloader=on",
+    "deferred_probe_timeout=10",
+    "systemd.log_level=debug systemd.log_target=console",
+    "systemd.journald.forward_to_console=1",
+]
+
+# 各默认路径相对仓库根目录.
+[paths]
+disk_image = "bsp/setup-rootfs/debootstrap/riscv-sd.ext4"

@@ -6,7 +6,7 @@
 
 use crate::ext_mod::runtime;
 use crate::ext_mod::vfs_ops::VfsOps;
-use crate::sync_aux::SpinLock;
+use crate::prim::sync::SpinLock;
 
 use super::ENOENT;
 use super::sysfs;
@@ -34,7 +34,8 @@ struct Mount {
 }
 
 /// 挂载表。
-static MOUNTS: SpinLock<[Option<Mount>; MOUNTS_MAX]> = SpinLock::new([None; MOUNTS_MAX]);
+static MOUNTS: SpinLock<[Option<Mount>; MOUNTS_MAX]> =
+	SpinLock::new([None; MOUNTS_MAX]);
 
 /// 建立挂载表: 先建立内核自带的伪文件系统, 再登记各项挂载 —— 根文件系统挂在 `/`,
 /// 内核自带的伪文件系统挂在 `/sys`。次序与 Linux 的 `mnt_init()` 先调 `sysfs_init()` 再
@@ -107,7 +108,8 @@ fn covers(point: &[u8], path: &[u8]) -> bool {
 	if path.first() != Some(&b'/') {
 		return false;
 	}
-	path.starts_with(point) && (path.len() == point.len() || path[point.len()] == b'/')
+	path.starts_with(point)
+		&& (path.len() == point.len() || path[point.len()] == b'/')
 }
 
 /// 取挂载点 *point* 之下文件系统根处的路径。挂载点是 `/` 时路径不变, 路径恰为挂载点时取

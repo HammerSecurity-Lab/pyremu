@@ -20,6 +20,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from pyremu.memory.cache_base import CacheBase, CacheLineBase, ReplacementPolicy
+from pyremu.memory.consts import (
+    DEFAULT_L2_SIZE,
+    DEFAULT_LINE_SIZE,
+    DEFAULT_WAYS,
+)
 
 
 class MESIState(Enum):
@@ -29,12 +34,6 @@ class MESIState(Enum):
     EXCLUSIVE = "E"
     SHARED = "S"
     INVALID = "I"
-
-
-# 默认 L2 缓存配置
-DEFAULT_L2_SIZE = 256 * 1024  # 256 KiB
-DEFAULT_LINE_SIZE = 64  # 64 字节缓存行
-DEFAULT_WAYS = 4  # 4 路组相联
 
 
 @dataclass

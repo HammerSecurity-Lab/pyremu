@@ -2,9 +2,9 @@
 //! brk(214) 逻辑仍在 crate::mem::sys_brk_handler，此处仅 re-export。
 
 use crate::constants::{
-	CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_DATA, ENCLAVE_MEM_ATTR_INSTR, LEVEL_GIGA, LEVEL_MEGA,
-	LEVEL_PAGE, PAGE_SHIFT, PAGE_SIZE, PTE_R, PTE_RSW_SHARED, PTE_U, PTE_V, PTE_W, PTE_X,
-	UMODE_VA_LIMIT,
+	CHUNK_2M_PAGES, CHUNK_2M_SHIFT, CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_DATA,
+	ENCLAVE_MEM_ATTR_INSTR, LEVEL_GIGA, LEVEL_MEGA, LEVEL_PAGE, PAGE_SHIFT,
+	PAGE_SIZE, PTE_R, PTE_RSW_SHARED, PTE_U, PTE_V, PTE_W, PTE_X, UMODE_VA_LIMIT,
 };
 use crate::mem;
 use crate::paging;
@@ -60,7 +60,14 @@ fn prot_to_pte(prot: u64) -> u64 {
 ///
 /// 请求同时带 PROT_WRITE 与 PROT_EXEC 时返回 EINVAL: 一个 2 MiB 分区整体属于一个
 /// 类别, 类别即该分区登记的 PMP 权限, 可写与可执行不能落在同一分区上。
-pub fn mmap_handler(addr: u64, len: u64, prot: u64, flags: u64, _fd: u64, _off: u64) -> u64 {
+pub fn mmap_handler(
+	addr: u64,
+	len: u64,
+	prot: u64,
+	flags: u64,
+	_fd: u64,
+	_off: u64,
+) -> u64 {
 	// 仅支持匿名映射
 	if (flags & MAP_ANONYMOUS) == 0 {
 		return ENOSYS;
@@ -87,6 +94,17 @@ pub fn mmap_handler(addr: u64, len: u64, prot: u64, flags: u64, _fd: u64, _off: 
 		pte_flags |= PTE_RSW_SHARED;
 	}
 
+	// 占用整块及以上的请求超过池内空闲分区数时直接失败: 逐块申请会在失败之前
+	// 先占用整个池, 反复重试的调用方每一轮都要付出同样的代价. 小请求仍按页
+	// 粒度尝试, 单个块申请失败时返回 ENOMEM 的开销只有一次调用.
+	let (free_total, _, _) = crate::ecall_aux::enclave_call_get_available_mem();
+	if pages >= CHUNK_2M_PAGES {
+		let blocks = align_up(total_bytes, CHUNK_2M_SIZE) >> CHUNK_2M_SHIFT;
+		if blocks > free_total {
+			return ENOMEM;
+		}
+	}
+
 	// MAP_FIXED: 调用方指定地址, 按 4 KiB 粒度就地映射。Linux 要求该地址按页对齐,
 	// 未对齐返回 EINVAL; 区间落在用户空间之外时无法建立映射, 返回 ENOMEM。
 	if (flags & MAP_FIXED) != 0 {
@@ -97,7 +115,8 @@ pub fn mmap_handler(addr: u64, len: u64, prot: u64, flags: u64, _fd: u64, _off: 
 		if !mem::is_umode_va_range(va, total_bytes) {
 			return ENOMEM;
 		}
-		if !mem::map_umode_pages(va, pages, pte_flags) || !seal_instr_mapping(va, pages, pte_flags)
+		if !mem::map_umode_pages(va, pages, pte_flags)
+			|| !seal_instr_mapping(va, pages, pte_flags)
 		{
 			return ENOMEM;
 		}
@@ -238,7 +257,9 @@ fn seal_instr_mapping(va: u64, pages: u64, flags: u64) -> bool {
 	if (flags & PTE_X) == 0 {
 		return true;
 	}
-	if reclass_covered_partitions(va, va + pages * PAGE_SIZE, ENCLAVE_MEM_ATTR_INSTR) != 0 {
+	if reclass_covered_partitions(va, va + pages * PAGE_SIZE, ENCLAVE_MEM_ATTR_INSTR)
+		!= 0
+	{
 		return false;
 	}
 	for i in 0..pages {
@@ -397,7 +418,9 @@ pub fn mremap_handler(
 
 	// 原地扩容/收缩: 判断条件与页映射都在 memory 侧 (需要映射区的页计数与后备
 	// 块物理基址)。
-	if (flags & MREMAP_FIXED) == 0 && mem::grow_mmap_in_place(old_addr, old_size, new_size) {
+	if (flags & MREMAP_FIXED) == 0
+		&& mem::grow_mmap_in_place(old_addr, old_size, new_size)
+	{
 		return old_addr;
 	}
 
@@ -407,10 +430,11 @@ pub fn mremap_handler(
 
 	// 目的映射的标志位取源映射末页: mremap 不带 prot, 新映射的权限与共享属性都
 	// 只能沿用源映射。
-	let flags_from_src = match paging::leaf_pte_flags(old_addr + old_size - PAGE_SIZE) {
-		Some(f) => f,
-		None => PTE_U | PTE_V | PTE_R | PTE_W,
-	};
+	let flags_from_src =
+		match paging::leaf_pte_flags(old_addr + old_size - PAGE_SIZE) {
+			Some(f) => f,
+			None => PTE_U | PTE_V | PTE_R | PTE_W,
+		};
 	let is_shared = (flags_from_src & PTE_RSW_SHARED) != 0;
 	let pages = align_up(new_size, PAGE_SIZE) >> PAGE_SHIFT;
 	// 共享映射搬到固定地址时目的与源指向同一批物理页, 没有新建的映射区要封口。

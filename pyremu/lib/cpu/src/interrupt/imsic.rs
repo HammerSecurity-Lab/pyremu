@@ -23,6 +23,15 @@ use std::thread::Thread;
 pub(crate) const IID_S_IPI: u32 = 1; // OpenSBI 的 IPI 中断编号
 pub(crate) const IID_M_IPI: u32 = 3; // M 文件的 IPI 中断编号
 
+// 单元测试中 ``imsic_topei_peek`` 的调用次数; 线程局部使各用例互不影响.
+// 屏蔽状态下的线路同步只读摘要, 用例据此核对它不进入 eip 字扫描.
+#[cfg(test)]
+std::thread_local! {
+	pub(crate) static PEEK_CALLS: core::cell::Cell<u64> = const {
+		core::cell::Cell::new(0)
+	};
+}
+
 //  跨 hart 操作 IMSIC eip
 
 /// 置位目标 hart 的 IMSIC eip 位, 更新对应字的摘要, 并在该中断可投递时
@@ -61,10 +70,13 @@ pub(crate) fn imsic_eip_set(
 	// 与 imsic_update_eip_ext_any 的语义一致.
 	file.eip_ext_any.fetch_or(1, Ordering::Release);
 	imsic_refresh_word(file, word);
-	// 按 AIA 规范, 软件中断与外部中断都经 MEIP 与 SEIP 投递;
-	// IMSIC 的 IPI 不使用 MSIP 与 SSIP 机制.
-	target.mip.fetch_or(mip_bit, Ordering::AcqRel);
-	crate::shared::kick_hart(hart);
+	// 按 AIA 规范, 线路电平为 eip & eie: 该编号被 eie 屏蔽时不置位 mip, 也不
+	// 唤醒目标 hart, eie 使能时由 sync_imsic_one 按摘要重新送达. 软件中断号 1
+	// 与 3 不要求 eie, 由 imsic_line_asserted 的 IPI 分支计入.
+	if imsic_line_asserted(file) {
+		target.mip.fetch_or(mip_bit, Ordering::AcqRel);
+		crate::shared::kick_hart(hart);
+	}
 }
 
 /// 清除目标 hart 的 IMSIC eip 位.
@@ -96,11 +108,10 @@ pub(crate) fn imsic_eip_clear(
 	file.eip[word].fetch_and(!(1u32 << bit), Ordering::Release);
 	imsic_refresh_word(file, word);
 	imsic_refresh_any(file);
-	// 按 AIA 规范, 全部 IMSIC 中断都经 MEIP 与 SEIP 投递. 清除之后重新查询,
-	// 没有待处理中断时清除 mip 位.
-	// imsic_topei_peek 只接收共享引用并读取原子 eip 字段, 可从共享引用安全调用.
-	let (topei_val, _) = imsic_topei_peek(file);
-	if topei_val == 0 {
+	// 按 AIA 规范, 全部 IMSIC 中断都经 MEIP 与 SEIP 投递. 清除之后重新判定线路
+	// 电平, 没有可投递中断时清除 mip 位.
+	// imsic_line_asserted 只接收共享引用并读取原子字段, 可从共享引用安全调用.
+	if !imsic_line_asserted(file) {
 		target.mip.fetch_and(!mip_bit, Ordering::AcqRel);
 	}
 }
@@ -269,10 +280,13 @@ pub(crate) fn try_handle_imsic_read_concurrent(
 const IPI_MASK: u32 = (1 << IID_M_IPI) | (1 << IID_S_IPI);
 
 /// 第 ``word`` 个字中属于外部中断的位.
+///
+/// 中断编号 0 不是有效的中断标识, 不进入摘要: 摘要非 0 用于判定线路电平,
+/// 计入编号 0 会使线路置位而 topei 读不出任何标识.
 #[inline]
 fn ext_mask(word: usize) -> u32 {
 	if word == 0 {
-		!IPI_MASK
+		!(IPI_MASK | 1)
 	} else {
 		u32::MAX
 	}
@@ -336,43 +350,60 @@ pub(crate) fn imsic_consume_dirty(file: &ImsicFile) {
 	imsic_refresh_any(file);
 }
 
+/// 文件的线路是否为可投递的挂起状态: 有 IPI 挂起, 或 eidelivery 非 0 且外部
+/// 中断中存在同时满足 eip 与 eie 的编号.
+///
+/// eithreshold 为 0 时只读摘要; 非 0 时摘要非 0 也可能全部被阈值滤掉, 此时按
+/// topei 的判定取最高优先级中断. 摘要为 0 时不读取任何 eip 字, eie 屏蔽期间
+/// 因此不再出现按字扫描.
+pub(crate) fn imsic_line_asserted(file: &ImsicFile) -> bool {
+	// Python 侧注入 eip 时只写变化的字并置位待重算位图, 摘要须以本文件的 eie
+	// 重算: 加速执行期间的 eie 以本侧为准.
+	imsic_consume_dirty(file);
+	let ipi = (file.eip[0].load(Ordering::Acquire) & IPI_MASK) != 0;
+	if ipi {
+		return true;
+	}
+	if file.eidelivery == 0 || file.pending_words.load(Ordering::Acquire) == 0 {
+		return false;
+	}
+	file.eithreshold == 0 || imsic_topei_peek(file).0 != 0
+}
+
 /// 把 M 文件与 S 文件的状态同步到 hart 的 mip 位.
 ///
 /// M 文件驱动 MEIP (bit 11), S 文件驱动 SEIP (bit 9). eidelivery 非 0 时按
-/// imsic_topei_peek 的结果置位或清除; eidelivery 为 0 时只在 topei 非 0 时置位,
-/// 从不清除, 对应的中断线可能同时由 PLIC 驱动. 判定经 imsic_topei_peek, 使
+/// 线路电平置位或清除; eidelivery 为 0 时只在有 IPI 时置位, 从不清除, 对应的
+/// 中断线可能同时由 PLIC 驱动. 线路电平经 ``imsic_line_asserted`` 判定, 使
 /// eithreshold 与中断编号范围的过滤与 compute_stopi、compute_mtopi 一致.
 pub(crate) fn sync_imsic(state: &mut HartState) {
 	// ---- M 文件驱动 MEIP (bit 11) ----
 	if state.imsic_m.present != 0 {
-		imsic_consume_dirty(&state.imsic_m);
-		let (topei_val, _) = imsic_topei_peek(&state.imsic_m);
+		let line = imsic_line_asserted(&state.imsic_m);
 		if state.imsic_m.eidelivery != 0 {
-			// 完整 IMSIC 模式, 按 topei 驱动 MEIP.
-			if topei_val != 0 {
+			// 完整 IMSIC 模式, 按线路电平驱动 MEIP.
+			if line {
 				state.mip.fetch_or(1 << 11, Ordering::AcqRel);
 			} else {
 				state.mip.fetch_and(!(1 << 11), Ordering::AcqRel);
 			}
-		} else if topei_val != 0 {
-			// eidelivery 为 0 时 imsic_topei_peek 只返回 IPI 位. 有 IPI 时
-			// 置位 MEIP 使 hart 退出 WFI; 此处不清除 MEIP, PLIC 可能独立驱动
-			// 该位.
+		} else if line {
+			// eidelivery 为 0 时只有 IPI 计入线路电平. 有 IPI 时置位 MEIP 使
+			// hart 退出 WFI; 此处不清除 MEIP, PLIC 可能独立驱动该位.
 			state.mip.fetch_or(1 << 11, Ordering::AcqRel);
 		}
 	}
 
 	// ---- S 文件驱动 SEIP (bit 9) ----
 	if state.imsic_s.present != 0 {
-		imsic_consume_dirty(&state.imsic_s);
-		let (topei_val, _) = imsic_topei_peek(&state.imsic_s);
+		let line = imsic_line_asserted(&state.imsic_s);
 		if state.imsic_s.eidelivery != 0 {
-			if topei_val != 0 {
+			if line {
 				state.mip.fetch_or(1 << 9, Ordering::AcqRel);
 			} else {
 				state.mip.fetch_and(!(1 << 9), Ordering::AcqRel);
 			}
-		} else if topei_val != 0 {
+		} else if line {
 			state.mip.fetch_or(1 << 9, Ordering::AcqRel);
 		}
 	}
@@ -392,17 +423,16 @@ pub(crate) fn sync_imsic_one(state: &mut HartState, mfile: bool) {
 	if file.present == 0 {
 		return;
 	}
-	imsic_consume_dirty(file);
-	let (topei_val, _) = imsic_topei_peek(file);
+	let line = imsic_line_asserted(file);
 	if file.eidelivery != 0 {
-		// 完整 IMSIC 模式, 按 topei 驱动 mip 位.
-		if topei_val != 0 {
+		// 完整 IMSIC 模式, 按线路电平驱动 mip 位.
+		if line {
 			state.mip.fetch_or(mip_bit, Ordering::AcqRel);
 		} else {
 			state.mip.fetch_and(!mip_bit, Ordering::AcqRel);
 		}
-	} else if topei_val != 0 {
-		// eidelivery 为 0 时只有 IPI 位可见, 只置位不清除.
+	} else if line {
+		// eidelivery 为 0 时只有 IPI 计入线路电平, 只置位不清除.
 		state.mip.fetch_or(mip_bit, Ordering::AcqRel);
 	}
 }
@@ -543,6 +573,13 @@ pub(crate) fn imsic_reg_write(file: &mut ImsicFile, select: u32, val: u64) -> u8
 /// mtopei 的 CSR 读取使用. 软件中断在 eip 置位时即为待处理, 不要求 eie; eie 只
 /// 使能外部中断.
 pub(crate) fn imsic_topei_peek(file: &ImsicFile) -> (u64, u8) {
+	#[cfg(test)]
+	PEEK_CALLS.with(|calls| calls.set(calls.get() + 1));
+
+	// Python 侧注入 eip 时只写变化的字并置位待重算位图, 摘要须先按本文件的
+	// eie 重算, 否则下面的摘要判定看不到本次注入.
+	imsic_consume_dirty(file);
+
 	// eidelivery 只使能外部中断. 先查 IPI 使内核尚未写入 eidelivery 时
 	// stopi 与 mtopi 也能看到 IPI, 避免多核启动初期丢失 IPI.
 	let eip0 = file.eip[0].load(Ordering::Acquire);
@@ -556,17 +593,23 @@ pub(crate) fn imsic_topei_peek(file: &ImsicFile) -> (u64, u8) {
 	}
 
 	// 外部中断要求 eidelivery 非 0.
-	if file.eidelivery == 0 || file.eip_ext_any.load(Ordering::Acquire) == 0 {
+	if file.eidelivery == 0 {
 		return (0, 0);
 	}
-	let eie0 = file.eie[0].load(Ordering::Acquire);
-	// 外部中断掩码 IPI 位已在上方处理.
-	let ext_mask: u32 = !((1 << IID_M_IPI) | (1 << IID_S_IPI));
-	for i in (0.._EIP_WORDS).rev() {
+	// 摘要给出仍有同时满足 eip 与 eie 的字的集合; 只遍历其中非 0 的字.
+	// 摘要为 0 时没有可投递的外部中断, 不读取任何 eip 与 eie 字, eie 屏蔽期间
+	// 的逐指令同步因此是常数开销.
+	let mut words = file.pending_words.load(Ordering::Acquire);
+	if words == 0 {
+		return (0, 0);
+	}
+	while words != 0 {
+		let i = (63 - words.leading_zeros()) as usize;
+		words &= !(1u64 << i);
 		let eip_word = file.eip[i].load(Ordering::Acquire);
+		// 第 0 个字只取外部位; IPI 位已在上方处理.
 		let pending_enabled = if i == 0 {
-			// 第 0 个字取 eip 与 eie 的外部位, IPI 位已在上方处理.
-			eip_word & eie0 & ext_mask
+			eip_word & file.eie[0].load(Ordering::Acquire) & ext_mask(0)
 		} else {
 			eip_word & file.eie[i].load(Ordering::Acquire)
 		};
@@ -574,7 +617,7 @@ pub(crate) fn imsic_topei_peek(file: &ImsicFile) -> (u64, u8) {
 			continue;
 		}
 		let bit = 31 - pending_enabled.leading_zeros();
-		let iid = (i as u32 * 32) + bit;
+		let iid = ((i as u32) << 5) | bit;
 		if iid == 0 || iid >= _MAX_IID {
 			continue;
 		}
@@ -1202,9 +1245,9 @@ mod tests {
 	/// 跨 hart 置位外部中断编号时, 必须同时置位 eip_ext_any.
 	///
 	/// 设备 MSI 以 MMIO 写 ``seteipnum`` 进入目标 hart 的中断文件, 依次经
-	/// ``imsic_handle_seteipnum`` 与 ``imsic_eip_set``. ``imsic_topei_peek`` 以
-	/// ``eip_ext_any`` 作为外部中断的快速排除条件, 该标记未置位时即使 eip 与 eie
-	/// 都已就绪也返回 0, 于是出现 MEIP 或 SEIP 已置起而 ``mtopi`` 与 ``stopei`` 读出 0 的状态.
+	/// ``imsic_handle_seteipnum`` 与 ``imsic_eip_set``. 逐指令的宿主事件处理
+	/// ``apply_device_pending`` 以 ``eip_ext_any`` 作为是否需要同步线路的快速
+	/// 判断, 该标记未置位时即使 eip 与 eie 都已就绪也不会进入同步.
 	#[test]
 	fn eip_set_external_iid_marks_eip_ext_any() {
 		// 编号 9 属于外部中断, 且不是 IPI 使用的编号 1 与 3.
@@ -1232,7 +1275,10 @@ mod tests {
 		);
 	}
 
-	/// eie 屏蔽时注入外部 MSI 只更新 eip 与摘要, 不置位 SEIP.
+	/// eie 屏蔽时注入外部 MSI 只更新 eip 与摘要, 不置位 SEIP 与 MEIP.
+	///
+	/// 线路电平为 eip & eie; 注入时无条件置位 mip 会让 hart 进入一次不可投递的
+	/// SEI 陷态, 该陷态的 stopei 读出 0.
 	#[test]
 	fn masked_external_eip_keeps_line_clear() {
 		const IID_EXT: u32 = 9;
@@ -1251,6 +1297,87 @@ mod tests {
 			"eie 屏蔽时第 0 字的摘要必须为 0"
 		);
 		assert_eq!(imsic_topei_peek(&state.imsic_s).0, 0);
+		assert_eq!(
+			state.mip.load(Ordering::Acquire) & ((1 << 9) | (1 << 11)),
+			0,
+			"eie 屏蔽时不得置位 SEIP 或 MEIP"
+		);
+	}
+
+	/// 屏蔽状态下的线路同步只读摘要, 不进入 eip 字扫描.
+	///
+	/// 这是逐指令开销的回归用例: 修复前 ``clear_stale_files`` 经 topei 判定线路
+	/// 电平, eip 已置位而 eie 屏蔽时每条指令都要扫描 64 个字.
+	#[test]
+	fn masked_external_sync_does_not_scan_eip_words() {
+		const IID_EXT: u32 = 9;
+		let mut state = make_state();
+		imsic_eip_set(&state as *const HartState, 0, 0x1000, IID_EXT);
+		// 注入之后残留的挂起位, 由线路同步清除.
+		state.mip.fetch_or(1 << 9, Ordering::AcqRel);
+
+		let calls_before = PEEK_CALLS.with(|calls| calls.get());
+		sync_imsic_one(&mut state, false);
+
+		assert_eq!(
+			PEEK_CALLS.with(|calls| calls.get()),
+			calls_before,
+			"屏蔽状态下同步线路电平不得调用 imsic_topei_peek"
+		);
+		assert_eq!(
+			state.mip.load(Ordering::Acquire) & (1 << 9),
+			0,
+			"摘要为 0 时 SEIP 必须清除"
+		);
+	}
+
+	/// eie 使能之后, 屏蔽期间注入的外部 MSI 必须送达并读出其标识.
+	///
+	/// 注入时按线路电平跳过置位之后, 送达依赖 eie 写入之后的线路同步.
+	#[test]
+	fn masked_external_is_delivered_after_eie_enable() {
+		const IID_EXT: u32 = 9;
+		let mut state = make_state();
+		imsic_eip_set(&state as *const HartState, 0, 0x1000, IID_EXT);
+		assert_eq!(state.mip.load(Ordering::Acquire) & (1 << 9), 0);
+
+		imsic_reg_write(&mut state.imsic_s, _SEL_SETEIENUM, IID_EXT as u64);
+		sync_imsic_one(&mut state, false);
+
+		assert_ne!(
+			state.mip.load(Ordering::Acquire) & (1 << 9),
+			0,
+			"eie 使能之后挂起的 MSI 必须送达"
+		);
+		assert_eq!(
+			(imsic_topei_peek(&state.imsic_s).0 >> 16) & 0x7FF,
+			IID_EXT as u64,
+			"读出的标识应为注入的编号"
+		);
+	}
+
+	/// 中断编号 0 不是有效标识, 置位它既不改摘要也不置位线路.
+	///
+	/// 摘要非 0 用于判定线路电平; 计入编号 0 会让线路置位而 topei 读不出标识,
+	/// 陷态处理函数因此反复进入而没有中断可响应.
+	#[test]
+	fn identity_zero_never_asserts_the_line() {
+		let state = make_state();
+		state.imsic_s.eie[0].store(1, Ordering::Release);
+		imsic_eip_set(&state as *const HartState, 0, 0x1000, 0);
+
+		assert_eq!(
+			state.imsic_s.pending_words.load(Ordering::Acquire) & 1,
+			0,
+			"编号 0 不得进入摘要"
+		);
+		assert!(!imsic_line_asserted(&state.imsic_s));
+		assert_eq!(imsic_topei_peek(&state.imsic_s).0, 0);
+		assert_eq!(
+			state.mip.load(Ordering::Acquire) & ((1 << 9) | (1 << 11)),
+			0,
+			"编号 0 不得置位 SEIP 或 MEIP"
+		);
 	}
 
 	/// 摘要按字记录 eip 与 eie 的交集, 清除一个字内的最后一个位后归零.
@@ -1294,6 +1421,50 @@ mod tests {
 			0,
 			"待重算位图必须被消费"
 		);
+	}
+
+	/// Python 在加速执行期间注入 MSI 时只写变化的 eip 字与待重算位图, 最高
+	/// 优先级查询须先按本侧 eie 重算摘要, 否则该注入对查询不可见.
+	///
+	/// 这是摘要启用的回归用例: 查询若只读摘要, 设备线程注入的 MSI 要等到轮次
+	/// 边界编组之后才送达, 期间 hart 已进入等待或长时间执行.
+	#[test]
+	fn peek_consumes_dirty_words_published_by_python() {
+		let state = make_state();
+		state.imsic_s.eie[0].store(1 << 9, Ordering::Release);
+		// 模拟 Python 的写穿: 只写 eip 与待重算位图, 不重算摘要.
+		state.imsic_s.eip[0].store(1 << 9, Ordering::Release);
+		state.imsic_s.eip_dirty_words.store(1, Ordering::Release);
+
+		let (val, _) = imsic_topei_peek(&state.imsic_s);
+		assert_eq!((val >> 16) & 0x7FF, 9, "注入的编号必须对最高优先级查询可见");
+		assert_eq!(
+			state.imsic_s.eip_dirty_words.load(Ordering::Acquire),
+			0,
+			"查询必须消费待重算位图"
+		);
+		assert_eq!(state.imsic_s.pending_words.load(Ordering::Acquire) & 1, 1);
+	}
+
+	/// 线路电平判定同样消费 Python 写入的待重算位图, eie 屏蔽时不置位.
+	#[test]
+	fn line_asserted_consumes_dirty_words_published_by_python() {
+		let state = make_state();
+		// eie 未使能: 摘要须为 0, 线路不得置位.
+		state.imsic_s.eip[0].store(1 << 9, Ordering::Release);
+		state.imsic_s.eip_dirty_words.store(1, Ordering::Release);
+
+		assert!(!imsic_line_asserted(&state.imsic_s));
+		assert_eq!(
+			state.imsic_s.eip_dirty_words.load(Ordering::Acquire),
+			0,
+			"线路判定必须消费待重算位图"
+		);
+
+		// eie 使能之后同一注入即可投递.
+		state.imsic_s.eie[0].store(1 << 9, Ordering::Release);
+		state.imsic_s.eip_dirty_words.store(1, Ordering::Release);
+		assert!(imsic_line_asserted(&state.imsic_s));
 	}
 
 	#[test]

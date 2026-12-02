@@ -15,20 +15,12 @@ from pyremu import configs_gen
 from pyremu.basic_types import AddrRange
 from pyremu.debug.cli.context import BootContext
 from pyremu.debug.types import ImageKind, LoadedImage
+from pyremu.defaults.paths import DEFAULT_DISK_IMAGE
 from pyremu.emulator import Emulator
 from pyremu.platform import PlatformParams
 from pyremu.utils import dev_tree
 from pyremu.utils.parse_bin import FirmwareImage, parse_firmware
 from pyremu.utils.str_aux import fmt_size
-
-# 设备树未声明块设备时交给它的镜像, 相对仓库根目录解析, 不依赖当前工作目录.
-DEFAULT_DISK_IMAGE = (
-    Path(__file__).resolve().parent.parent.parent
-    / "bsp"
-    / "setup-rootfs"
-    / "debootstrap"
-    / "riscv-sd.ext4"
-)
 
 
 def image_in_rom(

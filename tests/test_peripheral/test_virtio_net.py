@@ -22,15 +22,17 @@ import struct
 
 import pytest
 
-from pyremu.interrupt.plic import (
-    PLIC,
+from pyremu.interrupt.consts import (
     PLIC_ENABLE_BASE,
     PLIC_ENABLE_STRIDE,
     PLIC_PENDING_BASE,
     PLIC_PRIORITY_BASE,
     PLIC_PRIORITY_STRIDE,
 )
-from pyremu.peripheral.virtio_mmio import (
+from pyremu.interrupt.plic import PLIC
+from pyremu.peripheral.consts import (
+    ETHERNET_FRAME_MAX,
+    ETHERNET_MTU,
     VIRTIO_F_RING_EVENT_IDX,
     VIRTIO_F_RING_INDIRECT_DESC,
     VIRTIO_F_VERSION_1,
@@ -55,18 +57,6 @@ from pyremu.peripheral.virtio_mmio import (
     VIRTIO_MMIO_STATUS,
     VIRTIO_MMIO_VENDOR_ID,
     VIRTIO_MMIO_VERSION,
-    VIRTIO_STATUS_ACKNOWLEDGE,
-    VIRTIO_STATUS_DRIVER,
-    VIRTIO_STATUS_DRIVER_OK,
-    VIRTIO_STATUS_FEATURES_OK,
-    VRING_DESC_F_NEXT,
-    VRING_DESC_F_WRITE,
-    VRING_DESC_SIZE,
-)
-from pyremu.peripheral.virtio_net import (
-    ETHERNET_FRAME_MAX,
-    ETHERNET_MTU,
-    NetBackend,
     VIRTIO_NET_CFG_MAC,
     VIRTIO_NET_CFG_MAX_VQ_PAIRS,
     VIRTIO_NET_CFG_MTU,
@@ -80,6 +70,16 @@ from pyremu.peripheral.virtio_net import (
     VIRTIO_NET_S_IRQ,
     VIRTIO_NET_S_LINK_UP,
     VIRTIO_NET_TX_QUEUE,
+    VIRTIO_STATUS_ACKNOWLEDGE,
+    VIRTIO_STATUS_DRIVER,
+    VIRTIO_STATUS_DRIVER_OK,
+    VIRTIO_STATUS_FEATURES_OK,
+    VRING_DESC_F_NEXT,
+    VRING_DESC_F_WRITE,
+    VRING_DESC_SIZE,
+)
+from pyremu.peripheral.virtio_net import (
+    NetBackend,
     VirtIONet,
 )
 from pyremu.utils.mask import mask32

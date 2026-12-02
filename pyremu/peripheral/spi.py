@@ -22,24 +22,21 @@ SPI 主模式控制器.
 """
 
 from pyremu.memory.bus import Device
+from pyremu.peripheral.consts import (
+    SPI_CTRL_EN,
+    SPI_REG_CTRL,
+    SPI_REG_DIV,
+    SPI_REG_RXDATA,
+    SPI_REG_STATUS,
+    SPI_REG_TXDATA,
+    SPI_STATUS_BUSY,
+    SPI_STATUS_RX_AVAIL,
+)
 from pyremu.utils.mask import mask64
 
 
 class SPI(Device):
     """SPI 主模式控制器."""
-
-    REG_CTRL = 0x00
-    REG_STATUS = 0x04
-    REG_TXDATA = 0x08
-    REG_RXDATA = 0x0C
-    REG_DIV = 0x10
-
-    CTRL_EN = 1 << 0
-    CTRL_CPOL = 1 << 1
-    CTRL_CPHA = 1 << 2
-
-    STATUS_BUSY = 1 << 0
-    STATUS_RX_AVAIL = 1 << 1
 
     def __init__(
         self,
@@ -72,30 +69,30 @@ class SPI(Device):
         self._write_reg(offset, val)
 
     def _read_reg(self, offset: int) -> int:
-        if offset == self.REG_CTRL:
+        if offset == SPI_REG_CTRL:
             return self._ctrl
-        if offset == self.REG_STATUS:
+        if offset == SPI_REG_STATUS:
             st = 0
             if self._busy:
-                st |= self.STATUS_BUSY
-            if (self._ctrl & self.CTRL_EN) and not self._busy:
-                st |= self.STATUS_RX_AVAIL
+                st |= SPI_STATUS_BUSY
+            if (self._ctrl & SPI_CTRL_EN) and not self._busy:
+                st |= SPI_STATUS_RX_AVAIL
             return st
-        if offset == self.REG_RXDATA:
+        if offset == SPI_REG_RXDATA:
             return mask64(self._rxdata)
-        if offset == self.REG_DIV:
+        if offset == SPI_REG_DIV:
             return self._div
         return 0
 
     def _write_reg(self, offset: int, val: int) -> None:
-        if offset == self.REG_CTRL:
+        if offset == SPI_REG_CTRL:
             self._ctrl = val
             return
-        if offset == self.REG_TXDATA:
+        if offset == SPI_REG_TXDATA:
             # 全双工: 同时写 TX 和捕获 RX (瞬时完成)
             self._rxdata = val
             self._busy = False  # 瞬时传输完毕
             return
-        if offset == self.REG_DIV:
+        if offset == SPI_REG_DIV:
             self._div = val & 0xFF
             return

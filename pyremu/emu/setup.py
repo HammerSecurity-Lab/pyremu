@@ -10,40 +10,21 @@ Emulator 的构造流程先声明共享字段, 再依次调用这里各步骤.
 
 import ctypes
 import sys
-from typing import Any, TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from pyremu.peripheral import (
-        BootAddrReg,
-        CRNG,
-        GPIO,
-        I2C,
-        PowerCtrl,
-        SPI,
-        UART,
-        VirtIOBlock,
-        VirtIONet,
-    )
-    from pyremu.peripheral.watchdog import HartWatchdog
+from typing import Any
 
 from pyremu.core.hart import RatifiedHartAttrs
 from pyremu.emu.hart import Hart
-from pyremu.interrupt.aplic import APLIC
-from pyremu.interrupt.imsic import IID_EXT_MIN, IMSIC
-from pyremu.interrupt.plic import PLIC
 from pyremu.memory.bus import Bus
 from pyremu.memory.l2cache import L2Cache
 from pyremu.nexus import (
-    AplicEoiTable,
     FfiUartCtx,
     HartState,
     InstrToBeExec,
-    kick_harts,
     native_available,
     termio_set_emu_kick,
     termio_set_emu_stop_flag,
 )
-from pyremu.platform import InterruptMode, PlatformConfig
+from pyremu.platform import PlatformConfig
 from pyremu.platform.devices import build_peripherals, DeviceBuildContext
 from pyremu.termio import TerminalIO
 
@@ -65,131 +46,44 @@ class SetupOps:
             bus.add_boot_rom(config.rom_base, config.rom_size)
         return bus
 
-    def _setup_interrupt_controllers(self, config: PlatformConfig) -> None:
-        """按 interrupt_mode 创建并注册中断控制器.
-
-        ``self.plic`` / ``self.imsic`` / ``self.aplic`` 由 Emulator 的
-        构造流程声明, 本函数仅填充当前模式对应的字段.
-
-        - legacy: PLIC, 承担外部中断与外设有线路由
-        - AIA:    IMSIC 承担 MSI 中断, APLIC S 域与 APLIC M 域把有线中断
-                  转成 MSI; M 域实例登记在设备中断投递目标的中断源表下
-        """
-        if config.interrupt_mode == InterruptMode.AIA:
-            p = config.periph
-            if not (p.imsic_m_base and p.imsic_s_base and p.aplic_s_base):
-                raise SystemExit(
-                    "AIA 模式需要非零的 IMSIC 与 APLIC 基址; 请设置 "
-                    "IMSIC_M_BASE, IMSIC_S_BASE 与 APLIC_S_BASE"
-                )
-            self.imsic = IMSIC(
-                harts_num=config.harts_num,
-                m_base_addr=p.imsic_m_base,
-                s_base_addr=p.imsic_s_base,
-                ipi_target=self.clint,  # 路由 IPI 到 CLINT MSIP
-                kick=kick_harts,
-                wake=self._wake_event.set,
-            )
-            self.bus.add_device(self.imsic.m_base_addr, self.imsic)
-
-            self.aplic = APLIC(
-                imsic=self.imsic,
-                base_addr=p.aplic_s_base,
-                irqs_num=128,
-            )
-            self.bus.add_device(self.aplic.base_addr, self.aplic)
-            self._irq_sink.set_fallback(self.aplic)
-
-            if p.aplic_m_base:
-                aplic_m = APLIC(
-                    imsic=self.imsic,
-                    base_addr=p.aplic_m_base,
-                    irqs_num=128,
-                    is_mmode=True,
-                )
-                self.bus.add_device(aplic_m.base_addr, aplic_m)
-                if p.virtio_net_m_base:
-                    aplic_m.bind_source(p.virtio_net_m_irq, 0, IID_EXT_MIN)
-                    self._irq_sink.bind(p.virtio_net_m_irq, aplic_m)
-            return
-        self.plic = PLIC(
-            base_addr=config.periph.plic_base,
-            irqs_num=128,
-            num_contexts=2 * config.harts_num,
-        )
-        self.bus.add_device(self.plic.base_addr, self.plic)
-        # legacy 模式下全部中断源交给 PLIC.
-        self._irq_sink.set_fallback(self.plic)
-
-    def _declare_device_slots(self) -> None:
-        """声明各外设, 由 ``_setup_peripherals`` 按配置填充.
-
-        基址取 0 的设备保持在 None
-        """
-        self.uart: UART | None = None
-        self.spi: SPI | None = None
-        self.i2c: I2C | None = None
-        self.gpio: GPIO | None = None
-        self.virtio_blk: VirtIOBlock | None = None
-        self.virtio_net_s: VirtIONet | None = None
-        self.virtio_net_m: VirtIONet | None = None
-        self.watchdog: HartWatchdog | None = None
-        self.crng: CRNG | None = None
-        self.power_ctrl: PowerCtrl | None = None
-        self.boot_addr_reg: BootAddrReg | None = None
-
     def _setup_peripherals(self, config: PlatformConfig) -> None:
         """按配置创建并注册外设与看门狗设备.
 
-        构造与注册由平台层完成; 本函数只把设备实例填入公开字段与设备表.
-        基址取 0 的设备不在返回的映射中, 对应字段保持 None.
+        构造与注册由平台层完成; 本函数只保存设备集合, 公开属性按名称从中读取.
+        基址取 0 的设备不在集合中.
         """
-        devices = build_peripherals(
+        self._peripherals = build_peripherals(
             DeviceBuildContext(
                 config=config,
                 bus=self.bus,
-                int_ctrl=self.plic if self.aplic is None else self.aplic,
+                int_ctrl=self._interrupts.wired_router,
                 irq_sink=self._irq_sink,
-                stop_flag=self._native_stop_flag,
+                stop_flag=self._exec.stop_flag,
                 wake_event=self._wake_event,
                 mem_read=self.bus.main_mem.read,
                 mem_write=self.bus.main_mem.write,
             )
         )
-        self._peripherals = devices
-        self.uart = devices.get("uart")
-        self.spi = devices.get("spi")
-        self.i2c = devices.get("i2c")
-        self.gpio = devices.get("gpio")
-        self.virtio_blk = devices.get("virtio_blk")
-        self.virtio_net_s = devices.get("virtio_net_s")
-        self.virtio_net_m = devices.get("virtio_net_m")
-        self.watchdog = devices.get("watchdog")
-        self.crng = devices.get("crng")
-        self.power_ctrl = devices.get("power_ctrl")
-        self.boot_addr_reg = devices.get("boot_addr")
 
     def _create_harts(self, config: PlatformConfig) -> None:
         """按配置创建全部 hart, 注入内存后端与中断控制器,
         并原地填入 ``self.harts``.
 
-        调用本步时 ``self.bus`` / ``self.clint`` / ``self.uart`` 与
-        ``_setup_interrupt_controllers`` 填充的控制器字段均已就绪;
+        调用本步时 ``self.bus``、设备集合与中断控制器装配均已就绪;
         ``self.harts`` 由构造流程置为空列表, 本函数只向其追加, 不另建列表.
         """
         attrs = RatifiedHartAttrs.from_platform(config.pmp_entries, config.isa)
+        console = self._peripherals.console
         for i in range(config.harts_num):
             h = Hart(id=i, ratified_hart_attrs=attrs)
             h.pc = config.prog_cnt
             h.mem_read_phy = self.bus.read
-            if self.uart is None:
+            if console is None:
                 h.mem_write_phy = self.bus.write
             else:
-                h.mem_write_phy = self.uart.wrap_phy_write(h.id, self.bus.write)
+                h.mem_write_phy = console.wrap_phy_write(h.id, self.bus.write)
             h.bus = self.bus
-            h.interrupt_ctrl = self.clint
-            h.plic = self.plic
-            h.imsic = self.imsic
+            self._interrupts.bind_hart(h)
             self.harts.append(h)
 
         # 互引用: 每个 hart 持有全 hart 列表, 供 mfence.did 等广播操作使用.
@@ -208,11 +102,11 @@ class SetupOps:
         self.harts = []
         self._create_harts(self._cfg)
         self._bind_pmp_buffers()
-        self._pmp_cfg_snapshot = bytes(self._pmp_cfg_buf)
-        self._pmp_addr_snapshot = bytes(self._pmp_addr_buf)
-        if self._speedup_hart_states is not None:
+        self._native.pmp_cfg_snapshot = bytes(self._native.pmp_cfg_buf)
+        self._native.pmp_addr_snapshot = bytes(self._native.pmp_addr_buf)
+        if self._native.hart_states is not None:
             for i, hart in enumerate(self.harts):
-                hart.marshall_isa_exts(self._speedup_hart_states[i])
+                hart.marshall_isa_exts(self._native.hart_states[i])
 
     def reset_internal_state(self) -> None:
         """清除上一轮运行留在模拟器内部的状态, 供调试器的 restart 使用.
@@ -225,20 +119,17 @@ class SetupOps:
             l2.invalidate_all()
         # 递增全局刷新计数, 使引擎在下一轮丢弃既有翻译条目.
         self.bus.note_tlb_flush()
-        for dev in (self.virtio_blk, self.virtio_net_s, self.virtio_net_m):
-            if dev is not None:
-                dev.reset()
+        for dev in self._peripherals.resettable:
+            dev.reset()
         # 设备重置可能拉低中断线, 故控制器放在其后清空.
-        for ctrl in (self.plic, self.imsic, self.aplic):
-            if ctrl is not None:
-                ctrl.reset()
+        self._interrupts.reset()
         # CLINT 边沿镜像只在启用加速执行时建立, 纯 Python 路径没有该数组.
-        for i, _ in enumerate(getattr(self, "_clint_msip_prev", [])):
-            self._clint_msip_prev[i] = 0
-            self._clint_msip_edge[i] = 0
-        self._prev_all_exec_cnt = 0
-        self._mtime_instr_frac = 0
-        self._native_stop_flag.value = 0
+        for i, _ in enumerate(self._native.clint_msip_prev):
+            self._native.clint_msip_prev[i] = 0
+            self._native.clint_msip_edge[i] = 0
+        self._exec.prev_all_exec_cnt = 0
+        self._exec.mtime_instr_frac = 0
+        self._exec.stop_flag.value = 0
 
     def _init_termio(self) -> None:
         """初始化终端 I/O 管理器.
@@ -247,7 +138,8 @@ class SetupOps:
         字节写入 UART 接收路径, 并把 UART 发送的字节输出到宿主标准输出. 调用本步
         时 UART 已构造完毕, 可安全注入.
         """
-        if self.uart is None or self._termio is not None:
+        console = self._peripherals.console
+        if console is None or self._termio is not None:
             return
         try:
             stdin_fd = sys.stdin.fileno()
@@ -255,14 +147,14 @@ class SetupOps:
         except OSError, ValueError:
             return
         self._termio = TerminalIO(
-            uart=self.uart,
+            uart=console,
             wake_event=self._wake_event,
             stdio_fds=(stdin_fd, stdout_fd),
             ext_irq=self._native_ext_irq,
             on_irq=self._irq_sink,
         )
-        self.uart.termio = self._termio
-        termio_set_emu_stop_flag(ctypes.addressof(self._native_stop_flag))
+        console.termio = self._termio
+        termio_set_emu_stop_flag(ctypes.addressof(self._exec.stop_flag))
         # 只置位停止标志不会唤醒停驻的看门狗、时钟线程与 WFI 中的 hart;
         # 注入引擎的唤醒函数, 使 Ctrl+Q 与设备中断走同一条唤醒路径.
         termio_set_emu_kick()
@@ -276,41 +168,39 @@ class SetupOps:
         """
         # 环境变量未显式设置且没有 TTY termio 时不启用加速执行, 避免后台线程
         # 泄漏与内存膨胀.
-        self._native_uart_ffi: Any = None
-        self._aplic_eoi: AplicEoiTable | None = None
+        self._native.uart_ffi: Any = None
         if self._termio is None or not native_available():
             return
 
-        self._speedup_instr_group = InstrToBeExec()
+        self._native.instr_group = InstrToBeExec()
 
         harts_num = len(self.harts)
-        self._speedup_hart_states = (HartState * harts_num)()
+        self._native.hart_states = (HartState * harts_num)()
         for i, hart in enumerate(self.harts):
-            hart.marshall_isa_exts(self._speedup_hart_states[i])
-        if self.imsic is not None:
-            self.imsic.bind_ffi_states(self._speedup_hart_states)
-        self._tlb_flush_cnt_per_hart = (ctypes.c_uint64 * harts_num)()
-        self._tlb_flush_cnt_before: int = self.bus.tlb_flush_cnt.value
+            hart.marshall_isa_exts(self._native.hart_states[i])
+        self._interrupts.bind_ffi_states(self._native.hart_states)
+        self._native.tlb_flush_cnt_per_hart = (ctypes.c_uint64 * harts_num)()
+        self._native.tlb_flush_cnt_before: int = self.bus.tlb_flush_cnt.value
 
-        self._clint_msip_edge: list[int] = [0] * harts_num
-        self._clint_msip_prev: list[int] = [0] * harts_num
-        self._clint_mtimecmp_arr = (ctypes.c_uint64 * 0)()
-        self._clint_msip_arr = (ctypes.c_uint8 * 0)()
+        self._native.clint_msip_edge: list[int] = [0] * harts_num
+        self._native.clint_msip_prev: list[int] = [0] * harts_num
+        self._native.clint_mtimecmp_arr = (ctypes.c_uint64 * 0)()
+        self._native.clint_msip_arr = (ctypes.c_uint8 * 0)()
 
-        self._native_ram_ptr = self.bus.ram_native_ptr
+        self._native.ram_ptr = self.bus.ram_native_ptr
 
-        self._pmp_num: int = 0
-        self._pmp_cfg_buf = (ctypes.c_uint8 * 0)()
-        self._pmp_addr_buf = (ctypes.c_uint64 * 0)()
-        self._pmp_cfg_snapshot: bytes = b""
-        self._pmp_addr_snapshot: bytes = b""
+        self._native.pmp_num: int = 0
+        self._native.pmp_cfg_buf = (ctypes.c_uint8 * 0)()
+        self._native.pmp_addr_buf = (ctypes.c_uint64 * 0)()
+        self._native.pmp_cfg_snapshot: bytes = b""
+        self._native.pmp_addr_snapshot: bytes = b""
         self._bind_pmp_buffers()
 
         if self.uart is None:
             return
-        self._native_uart_ffi = FfiUartCtx()
-        self._native_uart_ffi.tx_stdout_fd = -1
-        self.uart._ffi_ctx = self._native_uart_ffi
+        self._native.uart_ffi = FfiUartCtx()
+        self._native.uart_ffi.tx_stdout_fd = -1
+        self.uart._ffi_ctx = self._native.uart_ffi
 
     def _bind_pmp_buffers(self) -> None:
         """把全部 hart 的 PMP 条目数组指向同一份共享缓冲区中的各自切片.
@@ -321,18 +211,19 @@ class SetupOps:
         存储, 每轮不再复制条目.
         """
         total = len(self.harts)
-        self._pmp_num = self.harts[0].pmp.num_entries if total else 0
-        self._pmp_cfg_buf = (ctypes.c_uint8 * (self._pmp_num * total))()
-        self._pmp_addr_buf = (ctypes.c_uint64 * (self._pmp_num * total))()
-        if self._pmp_num == 0:
+        self._native.pmp_num = self.harts[0].pmp.num_entries if total else 0
+        n = self._native.pmp_num
+        self._native.pmp_cfg_buf = (ctypes.c_uint8 * (n * total))()
+        self._native.pmp_addr_buf = (ctypes.c_uint64 * (n * total))()
+        if self._native.pmp_num == 0:
             return
-        addr_stride = self._pmp_num * ctypes.sizeof(ctypes.c_uint64)
+        addr_stride = n * ctypes.sizeof(ctypes.c_uint64)
         for hid, hart in enumerate(self.harts):
             hart.pmp.bind_flat_buffers(
-                (ctypes.c_uint8 * self._pmp_num).from_buffer(
-                    self._pmp_cfg_buf, hid * self._pmp_num
+                (ctypes.c_uint8 * self._native.pmp_num).from_buffer(
+                    self._native.pmp_cfg_buf, hid * self._native.pmp_num
                 ),
-                (ctypes.c_uint64 * self._pmp_num).from_buffer(
-                    self._pmp_addr_buf, hid * addr_stride
+                (ctypes.c_uint64 * self._native.pmp_num).from_buffer(
+                    self._native.pmp_addr_buf, hid * addr_stride
                 ),
             )

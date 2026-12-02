@@ -8,7 +8,7 @@
 //! 两项, 归属只能按映像范围判定。
 
 use super::abi::{GetterFn, MAX_MODULES};
-use crate::sync_aux::SpinLock;
+use crate::prim::sync::SpinLock;
 
 /// 登记表的一个槽位。
 #[derive(Clone, Copy)]
@@ -57,7 +57,8 @@ enum Slot {
 }
 
 /// 模块登记表。
-static REGISTRY: SpinLock<[Slot; MAX_MODULES]> = SpinLock::new([Slot::Empty; MAX_MODULES]);
+static REGISTRY: SpinLock<[Slot; MAX_MODULES]> =
+	SpinLock::new([Slot::Empty; MAX_MODULES]);
 
 /// 取回已登记模块的取用器。
 ///
@@ -82,9 +83,8 @@ pub fn lookup(module_id: u32) -> Option<GetterFn> {
 pub fn image_window(module_id: u32) -> Option<(u64, u64)> {
 	let registry = REGISTRY.lock();
 	match registry.get(module_id as usize) {
-		Some(Slot::LoadedModule { va, win_size, .. }) | Some(Slot::Failed { va, win_size }) => {
-			Some((*va, *win_size))
-		}
+		Some(Slot::LoadedModule { va, win_size, .. })
+		| Some(Slot::Failed { va, win_size }) => Some((*va, *win_size)),
 		_ => None,
 	}
 }
@@ -188,9 +188,8 @@ pub fn mark_failed(module_id: u32) {
 	let mut registry = REGISTRY.lock();
 	if let Some(slot) = registry.get_mut(module_id as usize) {
 		*slot = match *slot {
-			Slot::LoadedModule { va, win_size, .. } | Slot::Failed { va, win_size } => {
-				Slot::Failed { va, win_size }
-			}
+			Slot::LoadedModule { va, win_size, .. }
+			| Slot::Failed { va, win_size } => Slot::Failed { va, win_size },
 			Slot::Loading { .. } | Slot::Empty => Slot::Empty,
 		};
 	}
@@ -199,7 +198,12 @@ pub fn mark_failed(module_id: u32) {
 /// 把取用器与其映像的窗口范围登入取入过程中占据的槽位。
 ///
 /// 返回该槽位先前是否处于取入状态; 该模块不在取入过程中时返回 false 且不登记。
-pub fn commit_load(module_id: u32, getter: GetterFn, va: u64, win_size: u64) -> bool {
+pub fn commit_load(
+	module_id: u32,
+	getter: GetterFn,
+	va: u64,
+	win_size: u64,
+) -> bool {
 	let mut registry = REGISTRY.lock();
 	match registry.get_mut(module_id as usize) {
 		Some(slot) if matches!(slot, Slot::Loading { .. }) => {
@@ -229,8 +233,8 @@ pub fn reset_slot(module_id: u32) {
 #[cfg(test)]
 mod tests {
 	use super::{
-		abort_load, begin_load, commit_load, image_window, lookup, mark_failed, module_of,
-		note_image_window, owner_of_address, reset_slot,
+		abort_load, begin_load, commit_load, image_window, lookup, mark_failed,
+		module_of, note_image_window, owner_of_address, reset_slot,
 	};
 	use crate::ext_mod::abi::{
 		GetterFn, MAX_MODULES, MODULE_NAME_LEN, ModuleDesc, ModuleInterface,

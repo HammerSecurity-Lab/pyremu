@@ -1,0 +1,26 @@
+/*
+    get_id.c — TEE_IOC_GET_ID 的实现
+
+    SPDX-License-Identifier: MIT
+*/
+
+#include <asm/sbi.h>
+#include <linux/kernel.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/vmalloc.h>
+
+#include "../drv_internal.h"
+#include "ioctl_ops.h"
+#include "tee_enclave_drv.h"
+
+long tee_ioctl_get_id(unsigned long arg) {
+	struct sbiret ret;
+
+	ret = sbi_enclave_ecall_0(SBI_ENCLAVE_GET_ID);
+	/* a0 = 当前mdid的取值 */
+	if (copy_to_user((void __user *)arg, &ret.error, sizeof(unsigned long long))) {
+		return -EFAULT;
+	}
+	return 0;
+}

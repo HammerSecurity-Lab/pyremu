@@ -268,7 +268,7 @@ fn watchdog_loop_pool(shared: Arc<Shared>) {
 		let bus = crate::peripheral::bus::BusCtx::new(
 			crate::peripheral::DevCtx {
 				addrs: batch.dev.addrs,
-				num: batch.dev.num,
+				num: batch.dev.addrs_num,
 			},
 			clint,
 			&batch.dev,

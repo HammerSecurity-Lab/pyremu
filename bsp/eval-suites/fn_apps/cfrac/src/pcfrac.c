@@ -12,6 +12,9 @@
 #ifdef __STDC__
 #include <stdlib.h>
 #endif
+/* pdefs.h 先于两个公开头文件: 它定义真的 precision 类型与 BASE,
+   缺了它时 pfactor.h 在 precision 尚未声明处即报错. */
+#include "pdefs.h"
 #include "pfactor.h"
 #include "precision.h"
 

@@ -174,8 +174,8 @@ class HartFfiOps:
         self._wfi_woken = state.wfi_woken != 0
         self._halted = state.halted != 0
 
-        self._mdid_val = state.mdid
-        self._pmpsplit_val = state.pmpsplit
+        self.mdid_val = state.mdid
+        self.pmpsplit_val = state.pmpsplit
 
         # TLB 计数只读出, 由引擎自身累加
         self._speedup_itlb_hits = state.itlb_hits

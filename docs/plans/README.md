@@ -16,14 +16,16 @@
 | 编号 | 计划 | 当前状态 |
 |------|------|---------|
 | 计划一 | 代码内使用者可见字符串的国际化 | 搁置, [01-internationalization.md](01-internationalization.md) |
-| 计划二 | `pyremu/_native` 内与项目规范相悖的注释重写 | 实现中, 第一批已改, [02-native-comment-rewrite.md](02-native-comment-rewrite.md) |
+| 计划二 | `pyremu/lib` 内与项目规范相悖的注释重写 | 实现中, 第一批已改, [02-native-comment-rewrite.md](02-native-comment-rewrite.md) |
 | 计划三 | 依芯片设备树配置模拟器、总线补充与客机输出串行化 | 实现中, 待手工复核, [03-chip-dts-platform.md](03-chip-dts-platform.md) |
 | 计划四 | H 扩展与两阶段地址翻译 | 待确认, [04-hypervisor-extension.md](04-hypervisor-extension.md) |
 | 计划五 | 远程调试 | 实现中, crypto 与 sock 帧/安全已实现, [05-remote-debugging.md](05-remote-debugging.md) |
 | 计划六 | 多串口支持 | 待确认, [06-multi-uart.md](06-multi-uart.md) |
 | 计划七 | 生物特征设备的驱动与用户态接口 | 待确认, [07-biometric-devices.md](07-biometric-devices.md) |
 | 计划八 | 人机交互设备的通用驱动 | 搁置, [08-hmi-devices.md](08-hmi-devices.md) |
-| 计划十 | AIA 中断线路的按字摘要与 APLIC 的 EOI 内联 | 已回退到基线, 待重新评估, [10-aia-line-state-cache.md](10-aia-line-state-cache.md) |
+| 计划九 | 飞地管理令牌的签发与校验 | 待确认, [09-attest-token.md](09-attest-token.md) |
+| 计划十 | 运行期内存占用的采样与统计 | 待确认, [10-runtime-memory-tracing.md](10-runtime-memory-tracing.md) |
 | 计划十一 | 扩展能力改为按 64 位分组的容量与载荷 | 待确认, [11-isa-ext-bitvector.md](11-isa-ext-bitvector.md) |
 | 计划十二 | 缓存侧信道载荷 | 待确认, [12-cache-side-channel-poc.md](12-cache-side-channel-poc.md) |
-| 计划九 | 平台装配对外设与中断控制器的导入屏蔽 | 待确认, [09-platform-assembly.md](09-platform-assembly.md) |
+| 计划十三 | 运行期间将内存数据流恢复为递归定义结构化表示 | 搁置, [13-mem-deserializer.md](13-mem-deserializer.md) |
+| 计划十四 | 跨操作系统的 termio | 搁置, [14-cross-os-termio.md](14-cross-os-termio.md) |

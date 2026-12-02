@@ -33,8 +33,13 @@ pub mod timer;
 #[path = "../src/syscall/concurrency/thread.rs"]
 pub mod thread;
 
-#[path = "../src/trap_frame.rs"]
+#[path = "../src/trap/frame.rs"]
 mod trap_frame;
+
+/// 源码以 `crate::trap::frame` 引用陷态栈帧; 本入口按根模块别名提供.
+mod trap {
+	pub(crate) use crate::trap_frame as frame;
+}
 
 /// 时钟源与 S 模式 CSR。本层只用到时钟源与 sepc/sstatus 四项, 前者可被用例设定,
 /// 后者只作记录。
@@ -262,6 +267,76 @@ mod tests {
 	}
 
 	const WAIT_ADDR: u64 = 0x1000;
+
+	/// 新建执行线程的首个现场: 线程就绪, 归属给定进程, 入口与 sstatus 照参数登记,
+	/// 陷态栈帧的通用寄存器全为零, 陷入前的用户 sp 取给定栈顶。
+	///
+	/// 槽位复用的回归用例: 复用槽位时帧内仍是上一个线程的通用寄存器与用户 sp。
+	/// 新线程若沿用这些取值, 进入 U 模式时寄存器带着无关线程的内容, 用户栈也不是
+	/// 给定的栈顶。
+	#[test]
+	fn test_spawn_exec_thread_writes_a_fresh_frame() {
+		use crate::trap_frame::A0;
+
+		let _guard = world();
+		const PROC: usize = 1;
+		const ENTRY: u64 = 0x1000;
+		const USP: u64 = 0x2_0000;
+		const SSTATUS: u64 = 0x4_0020;
+
+		let slot = thread::spawn_exec_thread(PROC, ENTRY, USP, SSTATUS).unwrap();
+		let ctl = thread::tests::ctl(slot);
+		assert_eq!(ctl.state, thread::ThreadState::Runnable);
+		assert_eq!(ctl.proc, PROC);
+		assert_eq!(ctl.sepc, ENTRY);
+		assert_eq!(ctl.sstatus, SSTATUS);
+		assert_eq!(thread::tests::trap_frame(slot).sp_before_trap, USP);
+		assert!(thread::tests::trap_frame(slot).regs.iter().all(|&r| r == 0));
+
+		// 复现槽位复用: 先把复用的帧写坏再释放, 新建的线程仍须得到全零的帧。
+		thread::tests::trap_frame_mut(slot).regs[A0] = 0xdead;
+		thread::tests::trap_frame_mut(slot).sp_before_trap = 0xbeef;
+		thread::tests::release(slot);
+
+		let again = thread::spawn_exec_thread(PROC, ENTRY, USP, SSTATUS).unwrap();
+		assert_eq!(again, slot);
+		assert_eq!(thread::tests::trap_frame(again).sp_before_trap, USP);
+		assert!(
+			thread::tests::trap_frame(again)
+				.regs
+				.iter()
+				.all(|&r| r == 0)
+		);
+	}
+
+	/// 当前线程已释放且没有可运行线程时, 仍持有尚未到期的等待截止时刻的线程构成
+	/// 唤醒来源: 等待到该时刻并切换到该线程, 不交还宿主。
+	///
+	/// 这是退出路径的回归用例: 退出时若只看可运行线程, 一个正在 nanosleep 的线程会
+	/// 使飞地被立即终止, 该线程的载荷在睡眠中被丢弃。
+	#[test]
+	fn test_wait_for_runnable_waits_for_a_blocked_threads_deadline() {
+		let _guard = world();
+		let peer = thread::spawn_exec_thread(1, 0x1000, 0x2000, 0).unwrap();
+		thread::tests::block_on(peer, WAIT_ADDR);
+		csr::set_time(0);
+		csr::set_time_step(1);
+		timer::set_wait_timer(peer, five_ms_ticks());
+
+		assert!(thread::wait_for_runnable());
+		assert!(thread::switch_pending());
+		// 截止时刻由本 hart 上的到期判定结束, 不交还宿主。
+		assert_eq!(ecall_aux::SUSPEND_COUNT.load(Ordering::SeqCst), 0);
+	}
+
+	/// 既无就绪线程也无尚未到期的截止时刻时报告没有可运行的线程。
+	#[test]
+	fn test_wait_for_runnable_reports_no_runnable_thread() {
+		let _guard = world();
+
+		assert!(!thread::wait_for_runnable());
+		assert!(!thread::switch_pending());
+	}
 
 	#[test]
 	fn test_block_current_returns_when_woken_with_no_other_runnable_thread() {

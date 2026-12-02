@@ -13,8 +13,8 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
+from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.debug.exception import UsageError
 from pyremu.debug.sym.cmd_files import parse_name_arg
 from pyremu.disk import DiskFormatError, DiskLayout, ext4, probe_image
 from pyremu.utils.str_aux import fmt_display_name, fmt_size

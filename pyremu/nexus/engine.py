@@ -57,6 +57,13 @@ class PmpInfo:
         return cls(cfg=cfg, addr=addr, num=num, pmpsplit=pmpsplit)
 
 
+# 引擎侧的设备类别, 与 Rust 的 FFI_DEV_KIND_* 一致.
+FFI_DEV_KIND_UART = 1
+FFI_DEV_KIND_VIRTIO = 2
+FFI_DEV_KIND_PLIC = 3
+FFI_DEV_KIND_WATCHDOG = 4
+
+
 @dataclass(slots=True)
 class ClintInfo:
     """CLINT state"""
@@ -69,31 +76,10 @@ class ClintInfo:
     frac: int = 0  # 指令计数换算 mtime 时无法整除时间单位所剩余下来的余数
 
 
-class AplicEoiTable:
-    """APLIC EOI 重投目标表 — ctypes 缓冲区与发布入口.
-
-    APLIC 在输入电平、使能、触发类型或投递目标变化时调用 :meth:`update`,
-    表项编码 ``(hart << 32) | (M 文件 << 31) | eiid``, 取 0 表示无需重投.
-    引擎读取同一份缓冲区内联处理 ``setipnum_le``.
-    """
-
-    def __init__(self, irqs_num: int) -> None:
-        self.irqs_num = irqs_num
-        self.table = (ctypes.c_uint64 * (irqs_num + 1))()
-
-    def update(self, source: int, encoded: int) -> None:
-        """发布源 ``source`` 的重投目标."""
-        if 0 < source <= self.irqs_num:
-            self.table[source] = encoded
-
-
 @dataclass(slots=True)
 class DevInfo:
     bases: Any = None  # ctypes array of uint64
     ends: Any = None  # ctypes array of uint64
-    aplic_base: int = 0
-    aplic_eoi: Any = None  # ctypes array of uint64
-    aplic_num: int = 0
     rom_base: int = 0
     rom_size: int = 0
     rom_data: Any = None
@@ -481,27 +467,51 @@ def _build_mem_ffi(mem: MemRunConfig) -> MemParts:
 
 
 def _build_dev_ffi(device: DeviceRunConfig) -> DeviceParts:
-    """构造设备分组: 设备窗口表、UART、virtio、PLIC 与看门狗超时."""
+    """构造设备分组: 设备窗口表与设备登记表.
+
+    每个设备登记为一项, 内容为类别、上下文地址与 MMIO 基址; 引擎按类别
+    构造对应的处理分支, 登记表的结构与设备种类无关.
+    """
     ctx = defs_gen.FfiDevicesCtx()
     windows = defs_gen.DevMMIOAddrInfo()
-    holds: tuple[Any, ...] = ()
+    holds: list[Any] = []
     if device.dev is not None:
         windows, keep = _build_device_windows(device.dev)
         if keep is not None:
-            holds = (keep,)
-        if device.dev.aplic_eoi is not None:
-            ctx.aplic_base = device.dev.aplic_base
-            ctx.aplic_eoi = ctypes.addressof(device.dev.aplic_eoi)
-            ctx.aplic_num = device.dev.aplic_num
+            holds.append(keep)
     ctx.dev = ctypes.addressof(windows)
+
     uart = _build_uart_ffi(device.uart)
-    ctx.uart = ctypes.addressof(uart.ctx)
     virtio = _build_virtio_ffi(device.virtio)
-    ctx.virtio = _addr_or_zero(virtio.ctx) if virtio.is_present else 0
-    watchdog_ffi, has_watchdog = _build_watchdog_ffi(device.watchdog_timeout_ns)
-    ctx.watchdog = _addr_or_zero(watchdog_ffi) if has_watchdog else 0
     plic = _build_plic_ffi(device.plic)
-    # 看门狗结构同样只被 FFI 结构引用, 与窗口表一并持有至调用返回.
+    watchdog_ffi, has_watchdog = _build_watchdog_ffi(device.watchdog_timeout_ns)
+
+    entries: list[tuple[int, int, int]] = []
+    if uart.is_present:
+        entries.append(
+            (ctypes.addressof(uart.ctx), uart.ctx.base, FFI_DEV_KIND_UART)
+        )
+    if virtio.is_present:
+        entries.append(
+            (ctypes.addressof(virtio.ctx), virtio.ctx.base, FFI_DEV_KIND_VIRTIO)
+        )
+    if plic.is_present:
+        entries.append((ctypes.addressof(plic.ctx), 0, FFI_DEV_KIND_PLIC))
+    if has_watchdog:
+        entries.append(
+            (ctypes.addressof(watchdog_ffi), 0, FFI_DEV_KIND_WATCHDOG)
+        )
+    if entries:
+        table = (defs_gen.FfiDeviceEntry * len(entries))()
+        for i, (ctx_addr, base, kind) in enumerate(entries):
+            table[i].ctx = ctx_addr
+            table[i].base = base
+            table[i].kind = kind
+        ctx.devices = ctypes.addressof(table)
+        holds.append(table)
+    ctx.num = len(entries)
+
+    # 窗口表、看门狗结构与其登记表只被 FFI 结构引用, 持有至调用返回.
     return DeviceParts(
         ctx=ctx,
         uart=uart,
@@ -537,11 +547,8 @@ def run_parallel(cfg: RunConfig) -> defs_gen.FfiVirtIoCtx | None:
     intr_parts = _build_intr_ffi(cfg.interrupt, cfg.hart.harts_num)
     bp_parts = _build_bp_ffi(cfg.hart.bp_addrs)
 
-    # ext_irq 与 PLIC 上下文在 FFI 结构中不属于对应的分组, 由装配方写入.
+    # ext_irq 在 FFI 结构中不属于中断分组, 由装配方写入.
     hart_ctx.ext_irq = intr_parts.ext_irq
-    intr_parts.ctx.plic = (
-        _addr_or_zero(dev_parts.plic.ctx) if dev_parts.plic.is_present else 0
-    )
 
     lib.run_parallel(
         ctypes.byref(hart_ctx),

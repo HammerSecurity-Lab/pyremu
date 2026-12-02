@@ -17,12 +17,9 @@ from pyremu.core.hart import RiscvMode
 from pyremu.core.registers import csr_addr_from_name, gpr_idx_from_name
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.types import Breakpoint
-from pyremu.debug.utils import (
-    check_rv64_addr,
-    INSTR_BP_NAMES,
-    KNOWN_OPCODES,
-)
+from pyremu.debug.utils import INSTR_BP_NAMES, KNOWN_OPCODES
 from pyremu.nexus import decode_fields
+from pyremu.utils.math import check_rv64_addr
 from pyremu.utils.str_aux import hex_addr
 from pyremu.utils.wrapper import seize_val_err
 

@@ -11,9 +11,7 @@
 from rich.table import Table
 
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.memory.mmu import pte_flags_str, sv39_decompose_va
-from pyremu.memory.pmp import (
-    decode_napot,
+from pyremu.memory.consts import (
     PMP_A_MASK,
     PMP_A_NA4,
     PMP_A_NAPOT,
@@ -23,6 +21,8 @@ from pyremu.memory.pmp import (
     PMP_W,
     PMP_X,
 )
+from pyremu.memory.mmu import pte_flags_str, sv39_decompose_va
+from pyremu.memory.pmp import decode_napot
 from pyremu.utils.mask import mask64
 from pyremu.utils.str_aux import fmt_size, hex_addr
 from pyremu.utils.wrapper import seize_val_err

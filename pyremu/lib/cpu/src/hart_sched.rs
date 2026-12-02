@@ -10,12 +10,12 @@ use crate::instr::decode::decode_fields;
 use crate::instr::exec::{
 	advance_pc, dispatch_concurrent, exec_compressed_concurrent, post_instr_checks,
 };
-use crate::instr::ExecCtx;
 use crate::instr::fetch::{
 	check_bp_hit, fetch_instr_word, request_not_mainram_exit,
 	translate_fetch_pc_concurrent, FetchWord,
 };
 use crate::instr::handlers::{pmp_ok, PmpAccess, PmpCtx, EXIT_SENTINEL};
+use crate::instr::ExecCtx;
 use crate::instr::Step;
 use crate::interrupt::{
 	check_and_deliver_interrupt_concurrent,
@@ -27,8 +27,7 @@ use crate::mem::translate::{tlb_flush_all, tlb_mark_all_dirty, WalkCtx};
 use crate::peripheral::bus::BusCtx;
 use crate::peripheral::DevCtx;
 use crate::shared::{
-	IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx,
-	StopInfo,
+	IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx, StopInfo,
 };
 use crate::state::{exit_reason, HartState};
 use crate::trap::{deliver_illegal_instruction, deliver_trap, exc_code, mcause_val};
@@ -49,7 +48,7 @@ fn make_contexts<'a>(
 	let bus = BusCtx::new(
 		DevCtx {
 			addrs: dev.addrs,
-			num: dev.num,
+			num: dev.addrs_num,
 		},
 		clint,
 		&dev,
@@ -171,27 +170,23 @@ fn step_fetch_instr(
 	let page_offset = pc_before & 0xfff;
 
 	// -- 虚拟地址翻译为物理地址 --
-	let fetch_pa: u64 = match translate_fetch_pc_concurrent(
-		state,
-		exec.walk,
-		pc_before,
-		exec.pmp,
-	) {
-		Some(pa) => pa,
-		None => {
-			let step = if post_instr_checks(
-				state,
-				exec.hart_id,
-				exec.module,
-				breakpoints,
-			) {
-				Step::Continue
-			} else {
-				Step::Exit
-			};
-			return Err(step);
-		}
-	};
+	let fetch_pa: u64 =
+		match translate_fetch_pc_concurrent(state, exec.walk, pc_before, exec.pmp) {
+			Some(pa) => pa,
+			None => {
+				let step = if post_instr_checks(
+					state,
+					exec.hart_id,
+					exec.module,
+					breakpoints,
+				) {
+					Step::Continue
+				} else {
+					Step::Exit
+				};
+				return Err(step);
+			}
+		};
 
 	// -- PMP 执行权限判定 --
 	if !pmp_ok(state, PmpAccess::fetch(fetch_pa, 4), exec.pmp) {
@@ -763,16 +758,10 @@ mod tests {
 		ram[(target_pa as usize) + 1] = 0x13;
 
 		let shared = SharedDevCtx {
-			virtio_base: 0,
-			virtio_raw: std::ptr::null_mut(),
-			plic: std::ptr::null_mut(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
+			devices: std::ptr::null(),
+			dev_num: 0,
 			addrs: std::ptr::null(),
-			num: 0,
-			uart: std::ptr::null(),
-			clint: &clint as *const IrqCtx,
+			addrs_num: 0,
 		};
 		let bus = BusCtx::new(
 			DevCtx {
@@ -876,16 +865,10 @@ mod tests {
 		let f = crate::instr::decode::decode_fields(instr);
 
 		let shared = SharedDevCtx {
-			virtio_base: 0,
-			virtio_raw: std::ptr::null_mut(),
-			plic: std::ptr::null_mut(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
+			devices: std::ptr::null(),
+			dev_num: 0,
 			addrs: std::ptr::null(),
-			num: 0,
-			uart: std::ptr::null(),
-			clint: &clint as *const IrqCtx,
+			addrs_num: 0,
 		};
 		let bus = BusCtx::new(
 			DevCtx {
@@ -1406,16 +1389,10 @@ mod tests {
 			Box::new([]),
 		)));
 		let shared = SharedDevCtx {
-			virtio_base: 0,
-			virtio_raw: std::ptr::null_mut(),
-			plic: std::ptr::null_mut(),
-			aplic_base: 0,
-			aplic_eoi: std::ptr::null(),
-			aplic_num: 0,
+			devices: std::ptr::null(),
+			dev_num: 0,
 			addrs: std::ptr::null(),
-			num: 0,
-			uart: std::ptr::null(),
-			clint: clint as *const IrqCtx,
+			addrs_num: 0,
 		};
 		let bus: &BusCtx<'_> = Box::leak(Box::new(BusCtx::new(
 			DevCtx {

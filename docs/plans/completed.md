@@ -3,6 +3,17 @@
 已完成的计划不再占用编号, 只按完成时间记一条结果; 细节见当年变更记录与提交。
 条目数量继续增长时, 可按 changelogs 与 known_issues 的方式按时间归档为多个文件。
 
+- AIA 中断线路的按字摘要 — 已完成 2026-11-28: `imsic_topei_peek` 与逐指令的
+  线路电平判定改读 `pending_words`, eie 屏蔽期间不再扫描 64 个字; `imsic_eip_set`
+  按 `eip & eie` 决定是否置位 mip, 屏蔽期间注入的 MSI 在 eie 使能后送达; 编号 0
+  不进入摘要. APLIC 的 EOI 内联与发送输出线程不单独实施: 前者在 AIA 与 legacy
+  已等速的测量下没有收益, 后者已由既有实现覆盖. AIA 与 legacy 启动到 shell 的
+  吞吐为 9.26M 与 9.15M 条/秒, 原有脚本与用例全部通过; 细节见
+  [2026-11 变更记录](../changelogs/2026-11.md). 用户于 2026-11-24 提出.
+- 平台装配对外设与中断控制器的导入屏蔽 — 已完成 2026-11-27: 中断控制器由
+  `InterruptFabric` 创建并接线, 外设按 `DeviceSet` 的能力视图访问,
+  `emulator.py` 不再导入具体设备; 执行与加速状态合并为 `ExecutionState` 与
+  `NativeState`; 3700 个用例通过, 用户于 2026-11-27 提出。
 - 中断路径与 WFI 等待的职责梳理 — 已完成 2026-11-27: 设备语义收敛到
   `MmioDevice` 与 `BusCtx`, 外部线路归属与 `mip.SEIP`/`mip.MEIP` 的写入集中到
   `interrupt::ext_line`, WFI 不再接收 UART 与 PLIC 指针; legacy 与 AIA 的空闲

@@ -25,14 +25,14 @@ import pytest
 from pyremu.emulator import Emulator
 from pyremu.interrupt.plic import PLIC
 from pyremu.lib import FfiUartCtx, native_available
-from pyremu.peripheral.uart import (
-    IP_RXWM,
-    IP_TXWM,
-    REG_RXDATA,
-    RX_FIFO_SIZE,
-    TX_RETRY_LIMIT,
-    UART,
+from pyremu.peripheral.consts import (
+    UART_IP_RXWM,
+    UART_IP_TXWM,
+    UART_REG_RXDATA,
+    UART_RX_FIFO_SIZE,
+    UART_TX_RETRY_LIMIT,
 )
+from pyremu.peripheral.uart import UART
 from pyremu.termio.bridge import RX_CAP, TX_CAP
 from tests.conftest import make_test_emu
 
@@ -197,7 +197,7 @@ class TestTxPendingQueue:
 
         monkeypatch.setattr("pyremu.peripheral.uart.os.write", _write)
         uart.write(TXDATA, b"X")
-        for _ in range(TX_RETRY_LIMIT - 1):
+        for _ in range(UART_TX_RETRY_LIMIT - 1):
             uart.flush_tx_pending()
         assert uart.tx_dropped_bytes == len(b"X")
 
@@ -752,7 +752,7 @@ class TestRxRoomRefill(_RxRingHarness):
         uart = _make_uart([])
         uart.set_rx_room_notifier(lambda: calls.append(1))
         uart.preload(b"a")
-        assert uart.read(REG_RXDATA, 1) == b"a"
+        assert uart.read(UART_REG_RXDATA, 1) == b"a"
         assert calls == [1]
 
     def test_read_rxdata_on_empty_fifo_keeps_quiet(self):
@@ -761,7 +761,7 @@ class TestRxRoomRefill(_RxRingHarness):
         uart = _make_uart([])
         uart.set_rx_room_notifier(lambda: calls.append(1))
         # 空 FIFO 返回 UART_RXFIFO_EMPTY (bit31=1), 低字节为 0
-        assert uart.read(REG_RXDATA, 1) == b"\x00"
+        assert uart.read(UART_REG_RXDATA, 1) == b"\x00"
         assert calls == []
 
     def test_ring_residue_enters_fifo_on_rxdata_read(self, tmp_path):
@@ -776,15 +776,15 @@ class TestRxRoomRefill(_RxRingHarness):
         assert termio and uart
         try:
             uart.set_rx_room_notifier(termio.drain_rx)
-            uart.preload(b"f" * RX_FIFO_SIZE)  # FIFO 填满
+            uart.preload(b"f" * UART_RX_FIFO_SIZE)  # FIFO 填满
             self._push_rx_ring(
                 emu, b"tail"
             )  # 4 字节留在接收环形缓冲区, 不增加通知 eventfd 的计数
-            assert len(uart._rx_fifo) == RX_FIFO_SIZE
-            assert uart.read(REG_RXDATA, 1) == b"f"
+            assert len(uart._rx_fifo) == UART_RX_FIFO_SIZE
+            assert uart.read(UART_REG_RXDATA, 1) == b"f"
             # 读出 1 个字节后立即由接收环形缓冲区续写 1 个字节,
             # FIFO 内的字节数不变
-            assert len(uart._rx_fifo) == RX_FIFO_SIZE
+            assert len(uart._rx_fifo) == UART_RX_FIFO_SIZE
             assert bytes(uart._rx_fifo[-1:]) == b"t"
             assert termio._rx_wr.value - termio._rx_rd.value == 3
         finally:
@@ -838,13 +838,13 @@ class TestTxWatermarkInterrupt:
         uart = _make_uart([])
         # Linux sifive 驱动 probe: txctrl = TXEN | (1 << TXCNT_SHIFT)
         uart.write(self.REG_TXCTRL, (0x1 | (1 << 16)).to_bytes(4, "little"))
-        assert self._read_ip(uart) & IP_TXWM
+        assert self._read_ip(uart) & UART_IP_TXWM
 
     def test_ip_txwm_clear_when_txcnt_zero(self):
         """txcnt=0 时比较条件永不成立, IP.txwm 读 0."""
         uart = _make_uart([])
         uart.write(self.REG_TXCTRL, (0x1).to_bytes(4, "little"))  # 仅 TXEN
-        assert not (self._read_ip(uart) & IP_TXWM)
+        assert not (self._read_ip(uart) & UART_IP_TXWM)
 
     def test_ie_txwm_raises_plic_line(self):
         """IE.txwm 使能且比较条件成立时, PLIC 中断线拉高; 旧行为是从不拉高."""
@@ -864,7 +864,7 @@ class TestTxWatermarkInterrupt:
         uart = _make_uart([])
         uart.write(self.REG_TXCTRL, (0x1 | (1 << 16)).to_bytes(4, "little"))
         uart.write(self.REG_IP, (0xFFFF_FFFF).to_bytes(4, "little"))
-        assert self._read_ip(uart) & IP_TXWM, "IP 写入不得改变 txwm 的电平"
+        assert self._read_ip(uart) & UART_IP_TXWM, "IP 写入不得改变 txwm 的电平"
 
     def test_ip_combines_tx_and_rx(self):
         """TX 比较条件成立且 RX 非空时, IP 两位均置位."""
@@ -872,7 +872,7 @@ class TestTxWatermarkInterrupt:
         uart.write(self.REG_TXCTRL, (0x1 | (1 << 16)).to_bytes(4, "little"))
         uart.preload(b"x")
         ip = self._read_ip(uart)
-        assert ip & IP_TXWM and ip & IP_RXWM
+        assert ip & UART_IP_TXWM and ip & UART_IP_RXWM
 
 
 class TestRxWatermarkInterrupt:
@@ -902,7 +902,7 @@ class TestRxWatermarkInterrupt:
         uart = _make_uart([])
         uart.write(self.REG_RXCTRL, self.RXEN.to_bytes(4, "little"))
         uart.preload(b"x")
-        assert self._read_ip(uart) & IP_RXWM
+        assert self._read_ip(uart) & UART_IP_RXWM
 
     def test_rxwm_single_byte_raises_plic_line(self):
         """rxctrl=RXEN + IE.rxwm 使能时, 单字节 preload 必须拉高 PLIC 线.
@@ -923,9 +923,9 @@ class TestRxWatermarkInterrupt:
             self.REG_RXCTRL, (self.RXEN | (1 << 16)).to_bytes(4, "little")
         )
         uart.preload(b"a")
-        assert not (self._read_ip(uart) & IP_RXWM)
+        assert not (self._read_ip(uart) & UART_IP_RXWM)
         uart.preload(b"b")
-        assert self._read_ip(uart) & IP_RXWM
+        assert self._read_ip(uart) & UART_IP_RXWM
 
     def test_rxctrl_write_reevaluates_plic_line(self):
         """降低 rxcnt 使既有 FIFO 内容满足触发条件后, 写 RXCTRL 立即拉高 PLIC.
