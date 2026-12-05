@@ -332,14 +332,14 @@ class TestWatchdogNoMsip:
         cfg = _emu_cfg(2, WDOG_BASE)
         emu = Emulator(cfg, bootargs="console=ttySIF0")
         try:
-            wdog = emu.watchdog
+            wdog = emu.peripherals.get("watchdog")
             assert wdog is not None
             wdog.stop()
             ipis: list[int] = []
             msip_writes: list[int] = []
-            monkeypatch.setattr(emu.clint, "send_ipi", ipis.append)
+            monkeypatch.setattr(emu.interrupts.clint, "send_ipi", ipis.append)
             monkeypatch.setattr(
-                emu.clint,
+                emu.interrupts.clint,
                 "write",
                 lambda offset, data: msip_writes.append(offset),
             )
@@ -349,7 +349,7 @@ class TestWatchdogNoMsip:
             assert ipis == []
             assert msip_writes == []
             for hart_id in range(cfg.harts_num):
-                msip = emu.clint.read(hart_id * MSIP_STRIDE, 4)
+                msip = emu.interrupts.clint.read(hart_id * MSIP_STRIDE, 4)
                 assert not int.from_bytes(msip, "little") & 1
             assert not hasattr(wdog, "_clint")
         finally:
@@ -374,12 +374,25 @@ class TestWatchdogThread:
         dev.stop()
         assert not dev.is_running
 
+    def test_thread_starts_on_first_enable(self):
+        """未使能时不创建守护线程; 首次使能后才启动."""
+        emu = Emulator(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
+        try:
+            wdog = emu.peripherals.get("watchdog")
+            assert wdog is not None
+            assert not wdog.is_running
+            emu.bus.write(WDOG_BASE + WDOG_CTRL, struct.pack("<I", CTRL_ENABLE))
+            assert wdog.is_running
+        finally:
+            emu.close()
+        assert not wdog.is_running
+
     def test_emulator_close_stops_thread(self):
         """Emulator.close 停止看门狗线程."""
         emu = Emulator(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
-        assert emu.watchdog is not None
+        assert emu.peripherals.get("watchdog") is not None
         emu.close()
-        assert not emu.watchdog.is_running
+        assert not emu.peripherals.get("watchdog").is_running
 
 
 class TestWatchdogAssembly:
@@ -389,7 +402,7 @@ class TestWatchdogAssembly:
         """基址非 0 时经 Bus 读写落到设备."""
         emu = Emulator(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
         try:
-            assert emu.watchdog is not None
+            assert emu.peripherals.get("watchdog") is not None
             assert emu.bus.is_device_addr(WDOG_BASE)
             emu.bus.write(WDOG_BASE + WDOG_TIMEOUT, struct.pack("<I", 12))
             assert emu.bus.read(WDOG_BASE + WDOG_TIMEOUT, 4) == struct.pack(
@@ -402,7 +415,7 @@ class TestWatchdogAssembly:
         """基址为 0 时不创建设备, 设备树中也没有对应节点."""
         emu = Emulator(_emu_cfg(1, 0), bootargs="console=ttySIF0")
         try:
-            assert emu.watchdog is None
+            assert emu.peripherals.get("watchdog") is None
             assert "watchdog" not in emu.peripherals
             assert not emu.bus.is_device_addr(0)
             fdt = libfdt.Fdt(emu.build_default_dtb())

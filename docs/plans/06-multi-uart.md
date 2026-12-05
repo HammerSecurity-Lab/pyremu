@@ -9,11 +9,11 @@
 
 - `PeripheralConfig` 只有单个 `uart_base` 与 `uart_irq`;
 - `ChipPeriph.uart` / `ChipIrq.uart` 只取树中第一个串口节点;
-- `SetupOps._setup_peripherals` 只创建一个 `self.uart` 并注册;
+- `SetupOps._setup_peripherals` 只创建一个 UART 并注册到设备表;
 - `generic_ops` 的 `RunConfig.uart` 与 Rust 侧 `FfiUartCtx` 各只有一个串口上下文,
   加速执行引擎只为该串口保留内联读写路径, 其余串口地址按设备区间退出到 Python;
 - 设备树生成只为第一个串口写 `serial@` 节点与 `serial0` 别名;
-- 终端桥接 (termio) 与 hart 日志都绑定到 `self.uart`.
+- 终端桥接 (termio) 与 hart 日志都绑定到 `peripherals.get("uart")` 取得的串口.
 
 `periph_from_chip` 目前把树中除第一个串口以外的串口节点列为「未提供模型」.
 
@@ -24,7 +24,8 @@
    语义的名称.
 3. 每个串口有自己的终端服务线程, 宿主标准输入输出绑定其中一路, 由其指定.
 4. 设备树为每个串口生成节点与 `serialN` 别名.
-5. 既有单串口用法 (读取 `emu.uart`、终端桥接、hart 日志) 保持可用.
+5. 既有单串口用法 (读取 `emu.peripherals.get("uart")`、终端桥接、hart 日志)
+   保持可用.
 6. hart 日志按 (hart, 串口) 分流: 单串口平台沿用 `hart<N>.log`; 存在多个串口时
    取 `hart<N>-uart<M>.log`, `N` 为 hart 编号, `M` 为串口序号; 日志目录仍由
    `--hart-logs` 给出, 与控制台绑定哪一路无关.
@@ -55,7 +56,8 @@
 
 ### 二. 装配与设备表
 
-- `SetupOps` 按列表创建并注册每个 `UART`, 保留 `self.uart` 指向第一个串口.
+- `SetupOps` 按列表创建并注册每个 `UART`, 首个串口以设备表中的 `"uart"` 名称
+  保留单串口语义.
 - 设备表与 `devices` 命令按区间列出全部串口.
 - 块设备补充、中断控制器补充等选区间逻辑避开全部串口区间.
 
@@ -85,7 +87,7 @@
 - 单串口平台的日志文件名保持 `hart<N>.log`; 两个串口时生成
   `hart<N>-uart0.log` 与 `hart<N>-uart1.log`, 内容互不混入.
 - 向第二个串口写入后经调试器读回, 且不经过第一个串口的发送缓冲.
-- 首串口缺失时列表与 `emu.uart` 的取值.
+- 首串口缺失时列表与 `peripherals.get("uart")` 的取值.
 - 加速执行: 第二个串口的 MMIO 访问退出到 Python 后结果正确.
 
 ## 验收

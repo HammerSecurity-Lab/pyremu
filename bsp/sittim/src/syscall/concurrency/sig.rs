@@ -174,8 +174,11 @@ fn default_action(sig: usize) -> DefaultAction {
 
 //  rt_sigaction (134) 与 rt_sigprocmask (135)
 
-/// rt_sigaction (134): 参数为 sig = a0, new_action = a1, old_action = a2,
-/// sigsetsize = a3。
+/// rt_sigaction (134), 参数:
+///   a0 = sig,
+///   a1 = new_action,
+///   a2 = old_action,
+///   a3 = sigsetsize.
 ///
 /// 只记录处理函数地址。new_action 与 old_action 指向 musl 的
 /// struct k_sigaction; 本运行时自有信号恢复路径, 既不读也不写该结构的 flags
@@ -209,7 +212,11 @@ pub fn action(st: &mut SigState, sig: u64, new_action: u64, old_action: u64) -> 
 	0
 }
 
-/// rt_sigprocmask (135): 参数为 how = a0, set = a1, oldset = a2, sigsetsize = a3。
+/// rt_sigprocmask (135), 参数:
+///   a0 = how,
+///   a1 = set,
+///   a2 = oldset,
+///   a3 = sigsetsize.
 ///
 /// how 的取值: 0 = SIG_BLOCK, 1 = SIG_UNBLOCK, 2 = SIG_SETMASK。集合按单字位图
 /// 解释, 位下标即信号编号; 集合宽度超出单字的部分本运行时不表示, 按未屏蔽处理。

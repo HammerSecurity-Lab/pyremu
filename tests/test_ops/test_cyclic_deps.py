@@ -20,6 +20,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _nexus_dir = _PROJECT_ROOT / "pyremu" / "nexus"
 _CRYPTO_DIR = _PROJECT_ROOT / "pyremu" / "crypto"
 _SOCK_DIR = _PROJECT_ROOT / "pyremu" / "sock"
+_DEBUG_DIR = _PROJECT_ROOT / "pyremu" / "debug"
+_DEBUG_LOCAL_DIR = _DEBUG_DIR / "local"
+_DEBUG_ENTRY = _DEBUG_DIR / "cli" / "__init__.py"
 _LOWER_LAYER_DIRS = (
     _PROJECT_ROOT / "pyremu" / "lib",
     _PROJECT_ROOT / "pyremu" / "core",
@@ -94,6 +97,28 @@ def test_sock_imports_only_crypto_and_helpers():
             lambda m: m.startswith(
                 ("pyremu.crypto", "pyremu.sock", "pyremu.utils"),
             ),
+        )
+    assert not bad, "\n".join(bad)
+
+
+def test_debug_backend_does_not_depend_on_local_mode():
+    """后端接口不依赖本地实现与执行引擎."""
+    path = _DEBUG_DIR / "backend.py"
+    bad = _violations(
+        path,
+        lambda m: not m.startswith(("pyremu.emulator", "pyremu.debug.local")),
+    )
+    assert not bad, "\n".join(bad)
+
+
+def test_debug_command_layer_does_not_import_local_mode():
+    """命令层不导入本地模式; 只有入口与本地包自身可以导入."""
+    bad: list[str] = []
+    for path in sorted(_DEBUG_DIR.rglob("*.py")):
+        if _DEBUG_LOCAL_DIR in path.parents or path == _DEBUG_ENTRY:
+            continue
+        bad += _violations(
+            path, lambda m: not m.startswith("pyremu.debug.local")
         )
     assert not bad, "\n".join(bad)
 

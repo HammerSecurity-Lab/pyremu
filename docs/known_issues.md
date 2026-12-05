@@ -9,7 +9,6 @@
 | 2026-11 | 4 | [known_issues/2026-11.md](known_issues/2026-11.md) |
 | 2026-09 | 1 | [known_issues/2026-09.md](known_issues/2026-09.md) |
 | 2026-08 | 1 | [known_issues/2026-08.md](known_issues/2026-08.md) |
-| 2026-07 | 1 | [known_issues/2026-07.md](known_issues/2026-07.md) |
 
 ## 当前状态
 
@@ -21,4 +20,3 @@
 | 2026-11-16 | 未修复 | [客机终端输入长行时整行被清空](known_issues/2026-11.md) |
 | 2026-09-14 | 待验证 | [AIA 模式: 空闲后首次输入的响应慢于连续输入](known_issues/2026-09.md) |
 | 2026-08-03 | 部分实现, 待验证 | [终端输入延迟 + Ctrl+C 不生效](known_issues/2026-08.md) |
-| 2026-07-31 | 已修复, 待验证 | [多 hart WFI / TLB-shootdown IPI 死锁](known_issues/2026-07.md) |

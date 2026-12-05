@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # 编译 bsp/linux 内核树 (riscv64), 产出 Image 与 vmlinux。
 #
-# bsp/linux 内核源码树未纳入 git (bsp/* 默认忽略), 本脚本是唯一可复现的构建入口:
-#   - 配置来源: bsp/.linux-config (git 跟踪的参考配置)
-#   - 产物:     arch/riscv/boot/Image  (模拟器 --kernel 加载)
-#               vmlinux                (模拟器 sym load 加载调试符号)
+#   - 配置来源: bsp/.linux-config
+#   - 产物:     arch/riscv/boot/Image
+#               vmlinux
 #
-# 工具链三种 (默认 gcc, 与 local-build.sh 的驱动编译对齐):
-#   gcc          标准 Debian 交叉 gcc (riscv64-linux-gnu-gcc 14)
-#   clang        标准 clang + lld (LLVM=1), 内核无厂商私有指令, 无需 custom-llvm
-#   custom-llvm  厂商定制 clang 22 + lld (LLVM=1 + LLVM_PREFIX), 见 .linux-config 头注释
+# 工具链三种
+#   gcc          标准 Debian 交叉 gcc
+#   clang        标准 clang + lld, 内核无厂商私有指令, 无需 custom-llvm
+#   custom-llvm  厂商定制 clang 22 + lld
 #
 set -euo pipefail
 
@@ -79,7 +78,7 @@ esac
 cd "$LINUX"
 
 # olddefconfig 重跑 Kconfig, 使编译器探测
-# 符号 (CONFIG_CC_IS_GCC / CONFIG_CC_IS_CLANG 等) 与所选工具链一致。
+# 符号如CONFIG_CC_IS_GCC / CONFIG_CC_IS_CLANG 等与所选工具链一致。
 cp "$CONFIG_REF" .config
 make "${MAKE_FLAGS[@]}" olddefconfig
 

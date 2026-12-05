@@ -24,7 +24,7 @@ uv sync && source .venv/bin/activate
 # 同时以交互式调试器加载固件
 python -m pyremu.debugger \
 --ram-base=0x80000000     \
---preload build/firm-bin/kei.sav \
+--preload build/firm-bin/kei.sav:0x40000000 \
 build/elf/custom_opensbi_fw_payload.elf # 这个需要自己建opensbi或者别的兼容sbi调用规范的elf文件。
 
 # 纯 Python API 示例
@@ -85,7 +85,12 @@ git config core.hooksPath tools/git-hooks
 pyremu/                       模拟器包
   emulator.py                 Emulator 的构造流程与公开接口
   debugger.py                 rvdbg 交互式调试器入口
-  platform.py                 PlatformConfig 平台配置, 支持 JSON、TOML 与 YAML 反序列化
+  platform/                   平台配置与设备定义
+    types.py                  中断模式、装配参数、外设配置与未支持的设备
+    specs.py                  设备窗口定义
+    chip_config.py            从芯片设备树派生或补充配置
+    config.py                 PlatformConfig 与校验、预设、反序列化
+    devices.py                设备集合、能力视图与 build_peripherals
   configs_aux.py              配置读取, 环境变量优先, 回退到 configs_gen
   configs_gen.py              由 mk/ 下配置自动生成的定义
   emu/                        执行循环、状态同步与装配的拆分实现
@@ -94,8 +99,10 @@ pyremu/                       模拟器包
     run.py                    执行循环、时钟推进与 WFI 休眠
     native.py                 加速执行引擎的状态同步与退出处理
   debug/                      调试器实现, 由多个操作类组合而成
+    backend.py                TargetBackend 接口与调试数据类型
+    local/                    LocalBackend: 本地模式直接访问 Emulator
     base.py                   共享状态、hart 访问与输出
-    cli.py                    命令行入口与参数解析
+    cli/                      命令行入口、参数解析与装配
     dispatch.py               REPL 命令分发与帮助
     exec.py                   指令执行、快照回滚与写监控
     breakpoint.py             断点的设置、命中检查与条件求值
@@ -106,22 +113,23 @@ pyremu/                       模拟器包
     tlb_cache.py              TLB 与 L2 缓存的视图
     mmu_view.py               PMP、SATP 与页表遍历的视图
     device_map.py             主存、存储区间与虚拟设备的总线区间列表
-    bins.py                   命令行传入的各映像所占的物理地址范围
+    bins.py                   已装入映像的物理地址范围
     disk.py                   磁盘映像的格式摘要与块布局
     sym/                      多来源符号的解析、加载与登记
   core/                       处理器核心
     priv_defs.py              特权级枚举与 mstatus 位常量
     hart.py                   寄存器文件与 mstatus 快捷属性
-    decoder/                  指令解码与执行
-      hart.py                 指令执行入口与 32 位指令处理函数
-      alu.py                  纯 Python 算术表与加速执行引擎的选择
-      compressed.py           CompressedInstrOps: 16 位压缩指令的三个象限
-      sys_ops.py              SysInstrOps: 特权指令与 CSR 指令
-      mem_ops.py              加载与原子操作的取值辅助
     trap_handler.py           TrapOps: 陷态投递、中断检查与陷态返回
-    mem_check_aux.py          MemoryAccessOps: 访存、CSR 校验与地址翻译
+    mem_check_aux.py          MemoryAccessOps: 数据访存与 PMP/PMA 检查
+    mmu_ops.py                MMUOps: 地址翻译与取指校验
+    csr_ops.py                CsrOps: CSR 校验、读取与写入
     registers.py              寄存器与 CSR 模型
     trap_def.py               陷态类型与 cause 编码的互查
+  decoder/                    纯 Python 解码定义
+    alu.py, compressed_imm.py, sys_instr.py, mem_instr.py
+  generic_ops/                后端无关的操作入口
+    decode.py, compressed.py, mmu.py, pmp.py, alu.py, fpu.py, mem.py,
+    ext_isa.py, engine.py, hart_ffi.py
   memory/                     内存子系统
     mmu.py                    Sv39 页表遍历
     tlb.py                    指令 TLB 与数据 TLB
@@ -146,7 +154,7 @@ pyremu/                       模拟器包
     virtio_mmio.py            virtio-mmio 传输层
     virtio_blk.py             virtio 块设备
     virtio_net.py             virtio 网卡
-    termio.py                 终端输入输出桥接
+  termio/                     终端输入输出: TerminalIO、环形缓冲区与 Python 回退
   disk/                       磁盘映像格式的只读解析, 每种文件系统格式一个模块
   utils/                      工具
     disasm/                    RV64 反汇编器 (按指令类别分模块)
@@ -158,9 +166,10 @@ pyremu/                       模拟器包
     tick.py                   时钟辅助
     counter.py                顺序编号计数器
     file_ops.py               文件路径操作
-  env_inject/                 运行时注入
-    preload.py                把预置代码片段写入 RAM
-  _native/                    Rust 加速执行引擎与终端守护线程, 产出 libdecode.so 与 libtermio.so
+  preload/                   运行时注入与已加载映像登记
+    preloader.py              把预置代码片段写入 RAM
+    binaries.py               登记各装载入口装入的映像
+  lib/                        Rust 加速执行引擎与终端守护线程, 产出 libdecode.so 与 libtermio.so
 
 bsp/                          板级支持包
   sittim/                     可嵌入 OpenSBI 的 S 模式运行时
@@ -199,6 +208,9 @@ vendor/                       第三方子模块, 如 musl
 build/                        构建产物
 ```
 
+各装载入口把装入的固件、预加载载荷、内核、initramfs 与设备树文件登记到
+`pyremu/preload/binaries.py`; 调试器的 `bins-info` 按物理起始地址列出全部登记项。
+
 
 ## 交互式调试器 (rvdbg)
 
@@ -207,9 +219,9 @@ build/                        构建产物
 依赖 `prompt_toolkit` 提供 Tab 补全与历史记录，历史记录写入 `PYREMU_HISTORY_FILE` 给出的路径，该路径在 `mk/emu-feats.mk` 中配置；未配置时写入 `~/.pyremu_history`。`rich` 提供彩色格式化的命令行输出。历史文件超过 10000 行时只保留最近 5000 行。
 
 
-## Rust Native 并发执行引擎
+## Rust 加速执行引擎
 
-`pyremu/_native/` 包含一个 Rust 编写的 **thread-per-hart 并发执行引擎** (`libdecode.so` +
+`pyremu/lib/` 包含一个 Rust 编写的 **thread-per-hart 并发执行引擎** (`libdecode.so` +
 `libtermio.so`)，将 fetch-decode-execute 循环从 Python 移入 Rust，以 OS 线程并发
 执行直至 MMIO 设备访问或外部中断退出。
 
@@ -226,15 +238,15 @@ Python 侧通过 `marshal_hart()` 将全部 hart 的寄存器文件序列化为 
 ### 构建
 
 ```bash
-make build-native # Release 构建 + 复制到 pyremu/_native/libdecode.so
+make build-native # Release 构建 + 复制到 pyremu/lib/libdecode.so
 ```
 也可手动构建:
 
 ```bash
-cargo build --release --manifest-path pyremu/_native/Cargo.toml
-cp pyremu/_native/target/release/libdecode.so pyremu/_native/libdecode.so
+cargo build --release --manifest-path pyremu/lib/Cargo.toml
+cp pyremu/lib/target/release/libdecode.so pyremu/lib/libdecode.so
 
-cargo test --manifest-path pyremu/_native/Cargo.toml   # Rust 侧单元测试
+cargo test --manifest-path pyremu/lib/Cargo.toml   # Rust 侧单元测试
 ```
 
 构建依赖: Rust 工具链 (edition 2021), 通过 CPython 内置 `ctypes` 加载。
@@ -249,13 +261,13 @@ cargo test --manifest-path pyremu/_native/Cargo.toml   # Rust 侧单元测试
 
 | 文件 | 作用 |
 |------|------|
-| [state.rs](pyremu/_native/cpu/src/state.rs) | Rust `#[repr(C)]` 结构体定义 |
+| [state.rs](pyremu/lib/cpu/src/state.rs) | Rust `#[repr(C)]` 结构体定义 |
 | [hart.py](pyremu/core/hart.py) | Python ctypes `_fields_` + `marshal_hart`/`unmarshal_hart` |
 
 验证命令:
 ```bash
-cargo test --manifest-path pyremu/_native/Cargo.toml   # sizeof/align
-uv run pytest tests/test_emulator.py::TestNativeBatchLayout   # Python 侧
+cargo test --manifest-path pyremu/lib/Cargo.toml   # sizeof/align
+uv run pytest tests/test_ops/test_ffi_layout.py::TestNativeBatchLayout   # Python 侧
 ```
 
 ## 运行模拟器期间可用的快捷键

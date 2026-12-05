@@ -8,8 +8,9 @@ import pytest
 
 from pyremu import configs_gen
 from pyremu.configs_aux import examed_elf_dir
+from pyremu.emulator import Emulator
 from pyremu.utils.parse_bin import parse_firmware
-from tests.conftest import make_test_emu
+from tests.conftest import make_test_config
 from tests.loader import MultiProgramLoader
 
 
@@ -19,10 +20,13 @@ def _make_kernel_emu(*procs: str):
 
     kernel = parse_firmware(str(examed_elf_dir("kernel.elf")))
     assert kernel is not None, "KERNEL_ELF 解析失败"
-    emu = make_test_emu(
+    # 测试内核的页表不置位 A/D, 故平台声明 Svadu 保留硬件更新.
+    config = make_test_config(
         harts_num=configs_gen.NUM_HARTS,
         ram_size=configs_gen.RAM_SIZE,
     )
+    config.isa = f"{config.isa}_svadu"
+    emu = Emulator(config)
     emu.load_firmware(kernel)
     emu.add_breakpoint(kernel.symbols["stop_machine_idle"])
     loader = MultiProgramLoader(emu, kernel)

@@ -30,7 +30,7 @@ Usage:
 from __future__ import annotations
 
 import threading
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 from pyremu.defaults.boot import DEFAULT_INITRAMFS_BOOTARGS
 from pyremu.emu.hart import Hart
@@ -38,24 +38,15 @@ from pyremu.emu.load import LoadOps
 from pyremu.emu.native import NativeOps
 from pyremu.emu.run import RunOps, RunStopReason, TimeoutError
 from pyremu.emu.setup import SetupOps
-from pyremu.emu.state import ExecutionState, NativeState
+from pyremu.emu.state import BootState, ExecutionState, NativeState
 from pyremu.emu.wfi import WfiOps
-from pyremu.interrupt.controller import InterruptController
 from pyremu.interrupt.fabric import InterruptFabric
 from pyremu.interrupt.irq_sink import DeviceIrqSink
 from pyremu.nexus import FfiExtIrqCtx, kick_harts
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from pyremu.platform.devices import DeviceSet
-from pyremu.utils import dev_tree
 from pyremu.utils.str_aux import fmt_hexdump
 from pyremu.utils.wrapper import silent_on_err
-
-if TYPE_CHECKING:
-    from pyremu.interrupt.aplic import APLIC
-    from pyremu.interrupt.clint import CLINT
-    from pyremu.interrupt.imsic import IMSIC
-    from pyremu.interrupt.plic import PLIC
-    from pyremu.memory.bus import Device
 
 __all__ = ["Emulator", "RunStopReason", "TimeoutError"]
 
@@ -98,32 +89,23 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
         config.validate()
         self._cfg = config
 
-        # 最近一次写入设备树的物理地址
-        self._dtb_addr: int | None = None
-        # 最近一次写入的设备树字节数
-        self._dtb_size: int = 0
-        # 最近一次写入的设备树内容
-        self._dtb_blob: bytes | None = None
-
-        self._bootargs = (
-            bootargs if bootargs is not None else DEFAULT_INITRAMFS_BOOTARGS
+        # 本次启动装载的设备树、initramfs 与命令行, 由 LoadOps 写入.
+        self._boot = BootState(
+            bootargs=(
+                bootargs if bootargs is not None else DEFAULT_INITRAMFS_BOOTARGS
+            )
         )
 
         # 时间源、执行计数与停止通道, 由各操作类共享.
         self._exec = ExecutionState()
 
-        # initramfs 的物理范围, 由 load_initrd 设置, 未加载时为 None;
-        # build_default_dtb 据此写入 /chosen 下的 linux,initrd-start 与
-        # linux,initrd-end.
-        self._initrd: dev_tree.Initrd | None = None
-
-        # 终端 I/O 管理器, 由 _init_termio 在 UART 就绪后创建; 后台线程管理标准
-        # 输入与标准输出.
+        # 终端 I/O 管理器, 由 _init_termio 在 UART 就绪后创建
+        # 后台线程管理标准输入与标准输出.
         self._termio = None
 
-        # 资源是否已释放, 供 close() 幂等使用. 生命周期结束时须显式关闭 termio
-        # 的管道与 UART 日志文件, 否则每个实例泄漏文件描述符; 进程内的
-        # 描述符编号达到 1024 之后 select() 无法监视.
+        # 资源是否已释放, 供 close() 幂等使用. 生命周期结束时须显式关闭
+        # termio 的管道与 UART 日志文件, 否则每个实例泄漏文件描述符;
+        # 进程内的描述符编号达到 1024 之后 select() 无法监视.
         self._closed = False
 
         # 外部中断共享上下文: 接收守护线程写入 UART 数据后置 pending 为 1,
@@ -184,159 +166,18 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
         return self._peripherals
 
     @property
-    def dtb_addr(self) -> int | None:
-        """最近一次写入设备树的物理地址; 未写入时为 None."""
-        return self._dtb_addr
-
-    @property
-    def dtb_size(self) -> int:
-        """最近一次写入的设备树字节数; 未写入时为 0."""
-        return self._dtb_size
-
-    @property
-    def dtb_blob(self) -> bytes | None:
-        """最近一次写入的设备树内容; 未写入时为 None."""
-        return self._dtb_blob
-
-    @property
-    def initrd(self) -> dev_tree.Initrd | None:
-        """initramfs 的物理范围; 未加载时为 None."""
-        return self._initrd
-
-    @property
-    def bootargs(self) -> str | None:
-        """写入 /chosen/bootargs 的命令行; 未给出时为 None."""
-        return self._bootargs
+    def boot_state(self) -> BootState:
+        """本次启动装载的设备树、initramfs 与命令行."""
+        return self._boot
 
     @property
     def harts_num(self) -> int:
         return self._cfg.harts_num
 
-    #  中断控制器与设备
-    #
-    # 实例由 InterruptFabric 与 DeviceSet 持有, 本类只做转发. 写入保留给调试
-    # 与用例替换实例使用: 替换控制器只改变装配对象中的引用, 已接线的 hart 仍
-    # 持有原实例.
-
     @property
-    def clint(self) -> CLINT:
-        return self._interrupts.clint
-
-    @clint.setter
-    def clint(self, value: CLINT) -> None:
-        self._interrupts.clint = value
-
-    @property
-    def plic(self) -> PLIC | None:
-        return self._interrupts.plic
-
-    @plic.setter
-    def plic(self, value: PLIC | None) -> None:
-        self._interrupts.plic = value
-
-    @property
-    def imsic(self) -> IMSIC | None:
-        return self._interrupts.imsic
-
-    @imsic.setter
-    def imsic(self, value: IMSIC | None) -> None:
-        self._interrupts.imsic = value
-
-    @property
-    def aplic(self) -> APLIC | None:
-        return self._interrupts.aplic
-
-    @aplic.setter
-    def aplic(self, value: APLIC | None) -> None:
-        self._interrupts.aplic = value
-
-    @property
-    def uart(self) -> Device | None:
-        return self._peripherals.get("uart")
-
-    @uart.setter
-    def uart(self, value: Device | None) -> None:
-        self._peripherals.set_device("uart", value)
-
-    @property
-    def spi(self) -> Device | None:
-        return self._peripherals.get("spi")
-
-    @spi.setter
-    def spi(self, value: Device | None) -> None:
-        self._peripherals.set_device("spi", value)
-
-    @property
-    def i2c(self) -> Device | None:
-        return self._peripherals.get("i2c")
-
-    @i2c.setter
-    def i2c(self, value: Device | None) -> None:
-        self._peripherals.set_device("i2c", value)
-
-    @property
-    def gpio(self) -> Device | None:
-        return self._peripherals.get("gpio")
-
-    @gpio.setter
-    def gpio(self, value: Device | None) -> None:
-        self._peripherals.set_device("gpio", value)
-
-    @property
-    def virtio_blk(self) -> Device | None:
-        return self._peripherals.get("virtio_blk")
-
-    @virtio_blk.setter
-    def virtio_blk(self, value: Device | None) -> None:
-        self._peripherals.set_device("virtio_blk", value)
-
-    @property
-    def virtio_net_s(self) -> Device | None:
-        return self._peripherals.get("virtio_net_s")
-
-    @virtio_net_s.setter
-    def virtio_net_s(self, value: Device | None) -> None:
-        self._peripherals.set_device("virtio_net_s", value)
-
-    @property
-    def virtio_net_m(self) -> Device | None:
-        return self._peripherals.get("virtio_net_m")
-
-    @virtio_net_m.setter
-    def virtio_net_m(self, value: Device | None) -> None:
-        self._peripherals.set_device("virtio_net_m", value)
-
-    @property
-    def watchdog(self) -> Device | None:
-        return self._peripherals.get("watchdog")
-
-    @watchdog.setter
-    def watchdog(self, value: Device | None) -> None:
-        self._peripherals.set_device("watchdog", value)
-
-    @property
-    def crng(self) -> Device | None:
-        return self._peripherals.get("crng")
-
-    @crng.setter
-    def crng(self, value: Device | None) -> None:
-        self._peripherals.set_device("crng", value)
-
-    @property
-    def power_ctrl(self) -> Device | None:
-        return self._peripherals.get("power_ctrl")
-
-    @power_ctrl.setter
-    def power_ctrl(self, value: Device | None) -> None:
-        self._peripherals.set_device("power_ctrl", value)
-
-    @property
-    def boot_addr_reg(self) -> Device | None:
-        return self._peripherals.get("boot_addr")
-
-    @boot_addr_reg.setter
-    def boot_addr_reg(self, value: Device | None) -> None:
-        self._peripherals.set_device("boot_addr", value)
+    def interrupts(self) -> InterruptFabric:
+        """当前平台的中断控制器组."""
+        return self._interrupts
 
     @property
     def cycle(self) -> int:
@@ -349,24 +190,6 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
     @property
     def prog_cnt(self) -> int:
         return self._cfg.prog_cnt
-
-    @property
-    def irq_route(self) -> dict[int, InterruptController]:
-        """中断源编号与中断控制器的对应关系.
-
-        由 _setup_interrupt_controllers 填充.
-        """
-        return self._irq_sink.irq_route
-
-    @property
-    def irq_sink(self) -> DeviceIrqSink:
-        """设备中断投递目标, 供 Emulator 之外的调用方修改中断线电平.
-
-        调用形式为 ``emu.irq_sink(source, pending)``: 按中断源编号选中处理该
-        中断源的控制器, 写入其挂起状态并置 ext_irq 通知位. 设备经构造参数
-        ``on_irq`` 持有同一对象, 理由见 DeviceIrqSink.
-        """
-        return self._irq_sink
 
     def notify_processor(self) -> None:
         """通知处理器暂停执行.
@@ -419,20 +242,18 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
     def close(self) -> None:
         """释放本 Emulator 占用的全部输入输出资源; 重复调用不产生效果.
 
-        调试器退出、测试清理与对象回收时调用. 先停止看门狗线程, 再停止
-        TerminalIO 并关闭 UART 的 hart 日志文件: 线程退出之后不会再触碰已经
-        停用的中断控制器与串口. TerminalIO.stop() 关闭 3 个管道, 共 6 个文件
-        描述符; 不释放时每个实例占用 6 个文件描述符, 进程内的描述符编号达到
-        1024 之后 select() 无法监视.
+        调试器退出、测试清理与对象回收时调用. 先停止 TerminalIO, 使残留的
+        发送数据在 UART 日志关闭之前完成归档; 再经 stoppable 能力视图停止
+        其余设备, 包括看门狗线程、UART 的 hart 日志文件与磁盘映像的文件
+        描述符. TerminalIO.stop() 关闭 6 个管道文件描述符; 不释放时每个实例
+        占用 6 个, 进程内的描述符编号达到 1024 之后 select() 无法监视.
         """
         if self._closed:
             return
-        if self.watchdog is not None:
-            self.watchdog.stop()
         if self._termio is not None:
             self._termio.stop()
-        if self.uart is not None:
-            self.uart.close_logs()
+        for dev in self.peripherals.stoppable:
+            dev.stop()
         self._closed = True
 
     @silent_on_err

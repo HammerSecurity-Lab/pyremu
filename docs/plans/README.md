@@ -25,7 +25,7 @@
 | 计划八 | 人机交互设备的通用驱动 | 搁置, [08-hmi-devices.md](08-hmi-devices.md) |
 | 计划九 | 飞地管理令牌的签发与校验 | 待确认, [09-attest-token.md](09-attest-token.md) |
 | 计划十 | 运行期内存占用的采样与统计 | 待确认, [10-runtime-memory-tracing.md](10-runtime-memory-tracing.md) |
-| 计划十一 | 扩展能力改为按 64 位分组的容量与载荷 | 待确认, [11-isa-ext-bitvector.md](11-isa-ext-bitvector.md) |
+| 计划十一 | Qt 图形界面 | 搁置, [11-qt-gui.md](11-qt-gui.md) |
 | 计划十二 | 缓存侧信道载荷 | 待确认, [12-cache-side-channel-poc.md](12-cache-side-channel-poc.md) |
 | 计划十三 | 运行期间将内存数据流恢复为递归定义结构化表示 | 搁置, [13-mem-deserializer.md](13-mem-deserializer.md) |
 | 计划十四 | 跨操作系统的 termio | 搁置, [14-cross-os-termio.md](14-cross-os-termio.md) |

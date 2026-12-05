@@ -12,7 +12,7 @@ from rich.console import Console
 from pyremu.debug.device_map import DeviceMapOps
 from pyremu.memory.bus import Bus
 from pyremu.peripheral.virtio_net import VirtIONet
-from pyremu.platform.specs import UnsupportedDevice
+from pyremu.platform.types import UnsupportedDevice
 from pyremu.utils.str_aux import hex_addr
 from tests.conftest import DbgTestBase, make_test_dbg_buffered, make_test_emu
 

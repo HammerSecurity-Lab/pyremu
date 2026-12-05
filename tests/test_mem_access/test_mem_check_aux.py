@@ -94,6 +94,8 @@ def _make_hart(
     bus: Bus, mode: RiscvMode = RiscvMode.S, pmpcfg: int = PMP_ALLOW_ALL
 ):
     hart = HartWithRegs(id=0)
+    # 本组用例校验硬件置位 A/D 与 PMP 拒绝, 故声明 Svadu.
+    hart.ratified_hart_attrs.isa_exts["svadu"] = True
     hart.mem_read_phy = bus.read
     hart.mem_write_phy = bus.write
     hart.bus = bus
@@ -102,6 +104,13 @@ def _make_hart(
     hart.csrs["mtvec"].val = MTVEC
     hart.csrs["pmpcfg0"].val = pmpcfg
     hart.csrs["pmpaddr0"].val = PMP_NAPOT_ALL
+    return hart
+
+
+def _make_hart_without_svadu(bus: Bus) -> HartWithRegs:
+    """未声明 Svadu 的 S 模式 hart."""
+    hart = _make_hart(bus)
+    hart.ratified_hart_attrs.isa_exts.pop("svadu", None)
     return hart
 
 
@@ -308,6 +317,61 @@ class TestAccessedDirtyBits:
         assert after & PTE_D, "写访问后叶子页表项应置位 D 位"
 
 
+class TestSvaduAbsent:
+    """未声明 Svadu 时 A/D 缺失按缺页处理, 硬件不写页表."""
+
+    def test_load_of_clean_page_reports_page_fault(self, bus):
+        hart = _make_hart_without_svadu(bus)
+        _install_tables(hart, _identity_leaves(1))
+        leaf_pa = RAM_BASE + 0x3000 + DATA_VPN0 * 8
+        raw = int.from_bytes(hart.mem_read_phy(leaf_pa, 8), "little")
+        hart.mem_write_phy(leaf_pa, (raw & ~PTE_A).to_bytes(8, "little"))
+
+        with pytest.raises(PageFaultError):
+            hart.mem_read(DATA_VA, 8)
+
+        assert hart.mcause_val == 13
+        assert hart.mtval_val == DATA_VA
+        after = int.from_bytes(hart.mem_read_phy(leaf_pa, 8), "little")
+        assert not after & PTE_A, "缺页期间不得由硬件置位 A"
+
+    def test_store_without_dirty_reports_page_fault(self, bus):
+        hart = _make_hart_without_svadu(bus)
+        _install_tables(hart, _identity_leaves(1))
+        leaf_pa = RAM_BASE + 0x3000 + DATA_VPN0 * 8
+        raw = int.from_bytes(hart.mem_read_phy(leaf_pa, 8), "little")
+        hart.mem_write_phy(leaf_pa, (raw & ~PTE_D).to_bytes(8, "little"))
+
+        with pytest.raises(PageFaultError):
+            hart.mem_write(DATA_VA, bytes(8))
+
+        assert hart.mcause_val == 15
+        assert hart.mtval_val == DATA_VA
+        after = int.from_bytes(hart.mem_read_phy(leaf_pa, 8), "little")
+        assert not after & PTE_D, "缺页期间不得由硬件置位 D"
+
+    def test_tlb_hit_store_without_dirty_reports_page_fault(self, bus):
+        """读访问建立的 TLB 条目未置位 D, 命中写访问仍按缺页处理."""
+        hart = _make_hart_without_svadu(bus)
+        _install_tables(hart, _identity_leaves(1))
+        leaf_pa = RAM_BASE + 0x3000 + DATA_VPN0 * 8
+        raw = int.from_bytes(hart.mem_read_phy(leaf_pa, 8), "little")
+        hart.mem_write_phy(leaf_pa, (raw & ~PTE_D).to_bytes(8, "little"))
+        # 读访问成功并建立只带 A 的条目.
+        hart.mem_read(DATA_VA, 8)
+        # 缺页处理置位 D 但尚未刷新翻译.
+        raw = int.from_bytes(hart.mem_read_phy(leaf_pa, 8), "little")
+        hart.mem_write_phy(leaf_pa, (raw | PTE_D).to_bytes(8, "little"))
+
+        with pytest.raises(PageFaultError):
+            hart.mem_write(DATA_VA, bytes(8))
+        assert hart.mcause_val == 15
+
+        # 刷新翻译之后按页表项重新遍历, 写访问成功.
+        hart.dtlb.flush_all()
+        hart.mem_write(DATA_VA, bytes(8))
+
+
 # ============================================================
 #  TLB 命中与缺少物理内存后端
 # ============================================================
@@ -398,6 +462,20 @@ class TestCrossPage:
             hart.mem_write(DATA_VA, bytes(0x2000))
         assert hart.mcause_val == 7
         assert hart.mtval_val == DATA_VA
+
+    def test_store_across_read_only_second_page_writes_nothing(self, bus, hart):
+        """第二页只读时整个存储按缺页终止, 第一页不得被部分写入."""
+        leaves = _identity_leaves(2)
+        leaves[DATA_VPN0 + 1] = (DATA_VA + 0x1000, PTE_R)
+        _install_tables(hart, leaves)
+        before = bus.try_read(DATA_VA, 0x1000)
+
+        with pytest.raises(PageFaultError):
+            hart.mem_write(DATA_VA, bytes(0x2000))
+
+        assert hart.mcause_val == 15
+        assert hart.mtval_val == DATA_VA + 0x1000
+        assert bus.try_read(DATA_VA, 0x1000) == before, "第一页不得被部分写入"
 
     def test_second_page_outside_ram_reports_access_fault(self, bus, hart):
         leaves = _identity_leaves(2)

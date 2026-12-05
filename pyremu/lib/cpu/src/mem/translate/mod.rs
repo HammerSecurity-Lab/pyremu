@@ -14,7 +14,9 @@
 use crate::mem::access;
 use crate::mem::mmu::{pte_assemble_pa, pte_parse, sv39_decompose_va};
 use crate::mem::pmp::{pmp_ok, PmpAccess, PmpCtx};
-use crate::state::{riscv_mode, HartState, TlbEntry, CFG_NO_TLB, TLB_ENTRIES};
+use crate::state::{
+	riscv_mode, HartState, IsaExt, TlbEntry, CFG_NO_TLB, TLB_ENTRIES,
+};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 //  页表遍历的上下文
@@ -24,6 +26,7 @@ mod ram;
 mod sv39;
 mod tlb;
 
+pub(crate) use self::sv39::ad_satisfied;
 #[cfg(test)]
 pub(crate) use self::sv39::{PTE_A, PTE_D, PTE_V};
 pub(crate) use self::sv39::{PTE_R, PTE_U, PTE_W, PTE_X};
@@ -241,7 +244,7 @@ fn check_pte_perm(
 		// SUM=1 允许 S 模式数据访问 U=1 的页, 但取指永不放行: RISC-V §4.3.2
 		// 规定 S 模式不能从 U 页取指, 与 SUM 无关.
 		// 早期实现遗漏 is_execute 分支, 使 SUM 放行了 S 模式对 U 页的取指,
-		// 与 Python mem_check_aux._check_pte_perm 分歧.
+		// 与 Python mmu_ops._check_pte_perm 分歧.
 		if pte_u && (is_execute || (mstatus & (1 << 18)) == 0) {
 			return false;
 		}
@@ -403,7 +406,18 @@ pub fn translate_va(
 	let reuse_idx = match tlb_probe_counted(
 		state, ctx, va, vpn, asid, eff_mode, is_write, is_execute,
 	) {
-		TlbProbeResult::Hit(result) => return Ok(result),
+		TlbProbeResult::Hit(result) => {
+			// 未声明 Svadu 时, 缓存下来的翻译也须按 A/D 复核: 读访问建立的
+			// 条目可能尚未置位 D 位, 写访问据此按缺页处理.
+			if !state.isa_exts.has(IsaExt::Svadu)
+				&& !ad_satisfied(result.perm, is_write)
+			{
+				return Err(TranslateFault::PageFault(fault_code(
+					is_execute, is_write,
+				)));
+			}
+			return Ok(result);
+		}
 		TlbProbeResult::Fault(fault) => return Err(fault),
 		TlbProbeResult::Walk(reuse) => reuse,
 	};

@@ -11,6 +11,7 @@ RISC-V 内存管理单元 (MMU): 页表项 (PTE) 定义与 Sv39 页表遍历。
 参考: RISC-V Privileged Specification §4.3-§4.5
 """
 
+from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
@@ -245,38 +246,88 @@ def _sv48_vpn(va: int) -> tuple:
     return vpn3, vpn2, vpn1, vpn0
 
 
-#  Sv39 页表遍历
-
-# 根页表物理基址 = satp.PPN << PAGE_SHIFT (4 KiB 对齐)
-# 每一级页表有 512 个 8 字节 PTE
-# 索引 = 对应级的 VPN, PTE 地址 = base + vpn * 8
-
-
 def _read_pte(pa: int, mem_read_phy: Callable[[int, int], bytes]) -> int:
     """Read a 64-bit PTE from physical memory, return raw int."""
     return int.from_bytes(mem_read_phy(pa, 8), "little", signed=False)
 
 
-def _mark_accessed(
+# 缺 A/D 时的处置: 入参为页表项地址、页表项原值与是否写访问, 返回生效的页表项
+# 原值; 返回 None 表示本次访问按缺页处理, 页表项保持不变.
+AdUpdate = Callable[[int, int, bool], int | None]
+
+
+@dataclass(frozen=True)
+class PageWalkAccess:
+    """一次页表访问的属性.
+
+    is_write 为写访问. ad_update 在叶子页表项缺少本次访问要求的 A/D 位时调用,
+    由平台的策略决定置位或按缺页处理; 取 None 时按硬件更新处理: 提供写回调时
+    置位缺失的位, 未提供时只读取不写入.
+    """
+
+    is_write: bool = False
+    ad_update: AdUpdate | None = None
+
+
+def reject_ad_update(
+    pte_addr: int,
+    raw: int,
+    is_write: bool,
+) -> None:
+    """缺 A/D 时按缺页处理, 供未声明 Svadu 的平台使用."""
+    return None
+
+
+def _apply_ad(
     mem_write_phy: Callable[[int, bytes], None] | None,
     pte_addr: int,
     raw: int,
-    *,
-    is_write: bool = False,
-) -> int:
-    """置位页表项的 A 位, 写访问另置位 D 位, 返回更新后的页表项.
+    access: PageWalkAccess,
+) -> int | None:
+    """校验本次访问的 A/D 要求, 返回本次生效的页表项原值.
 
-    mem_write_phy 为 None 时只读取不写入, 供调试器的只读查询使用.
+    要求不满足且 access.ad_update 给出 None 时返回 None, 由调用方按缺页处理.
+    未给出 ad_update 时按硬件更新处理; 此时 mem_write_phy 为 None 表示只读取
+    不写入, 供调试器的只读查询使用.
     """
-    if mem_write_phy is None or not (raw & PTE_V):
+    if not (raw & PTE_V):
+        return raw
+    need_a = (raw & PTE_A) == 0
+    need_d = access.is_write and (raw & PTE_D) == 0
+    if not need_a and not need_d:
+        return raw
+    if access.ad_update is not None:
+        return access.ad_update(pte_addr, raw, access.is_write)
+    if mem_write_phy is None:
         return raw
     new_raw = raw | PTE_A
-    if is_write:
+    if need_d:
         new_raw |= PTE_D
-    if new_raw == raw:
-        return raw
     mem_write_phy(pte_addr, new_raw.to_bytes(8, "little"))
     return new_raw
+
+
+@dataclass(frozen=True)
+class _WalkContext:
+    """一次遍历中叶子页表项共用的处置参数."""
+
+    mem_write_phy: Callable[[int, bytes], None] | None
+    access: PageWalkAccess
+
+
+def _leaf_translation(
+    ctx: _WalkContext,
+    pte_addr: int,
+    raw: int,
+    leaf: tuple[int, int],
+    page_size: int,
+) -> tuple:
+    """叶子页表项的 A/D 处置与翻译结果; A/D 要求不满足时给出失败."""
+    effective = _apply_ad(ctx.mem_write_phy, pte_addr, raw, ctx.access)
+    if effective is None:
+        return False, 0, 0, 0
+    perm = leaf[1] | (effective & (PTE_A | PTE_D))
+    return True, leaf[0], perm, page_size
 
 
 def sv39_walk(
@@ -284,8 +335,7 @@ def sv39_walk(
     va: int,
     mem_read_phy: Callable[[int, int], bytes],
     mem_write_phy: Callable[[int, bytes], None] | None = None,
-    *,
-    is_write: bool = False,
+    access: PageWalkAccess = PageWalkAccess(),
 ) -> tuple:
     """Sv39 三级页表遍历.
 
@@ -293,13 +343,15 @@ def sv39_walk(
         root_ppn: satp.PPN 字段 (根页表物理页号).
         va: 39 位虚拟地址.
         mem_read_phy: 物理内存读取回调, 签名 (addr: int, size: int) -> bytes.
-        mem_write_phy: 物理内存写入回调, 用于置位 A 位与 D 位; 取 None 时不写入.
-        is_write: 本次访问是否为写访问. 为真时在叶子页表项上置位 D 位.
+        mem_write_phy: 物理内存写入回调, 用于按默认策略置位 A 位与 D 位;
+            取 None 时不写入.
+        access: 本次访问的属性, 含是否写访问与缺 A/D 时的平台处置.
 
     Returns:
         (success: bool, ppn: int, perm_flags: int, page_size: int)
     """
     vpn = sv39_vpn(va)  # (vpn2, vpn1, vpn0)
+    ctx = _WalkContext(mem_write_phy, access)
 
     # 一级页表: 基址 = root_ppn << PAGE_SHIFT, 索引 vpn[2]
     table_addr = mask64(root_ppn << PAGE_SHIFT)
@@ -307,8 +359,7 @@ def sv39_walk(
     raw = _read_pte(pte_addr, mem_read_phy)
     leaf = _level1_leaf(raw, va)
     if leaf is not None:
-        _mark_accessed(mem_write_phy, pte_addr, raw, is_write=is_write)
-        return True, leaf[0], leaf[1], 1 << 30
+        return _leaf_translation(ctx, pte_addr, raw, leaf, 1 << 30)
     l1_ppn = _level1_next_ppn(raw)
     if l1_ppn is None:
         return False, 0, 0, 0
@@ -319,8 +370,7 @@ def sv39_walk(
     raw = _read_pte(pte_addr, mem_read_phy)
     leaf = _level2_leaf(raw, va)
     if leaf is not None:
-        _mark_accessed(mem_write_phy, pte_addr, raw, is_write=is_write)
-        return True, leaf[0], leaf[1], 2 * 1024 * 1024
+        return _leaf_translation(ctx, pte_addr, raw, leaf, 2 * 1024 * 1024)
     l2_ppn = _level2_next_ppn(raw)
     if l2_ppn is None:
         return False, 0, 0, 0
@@ -332,8 +382,7 @@ def sv39_walk(
     leaf = _level3_leaf(raw)
     if leaf is None:
         return False, 0, 0, 0
-    _mark_accessed(mem_write_phy, pte_addr, raw, is_write=is_write)
-    return True, leaf[0], leaf[1], PAGE_SIZE
+    return _leaf_translation(ctx, pte_addr, raw, leaf, PAGE_SIZE)
 
 
 def _pte_reserved_violated(raw: int) -> bool:
@@ -422,16 +471,12 @@ def _pte_perm_flags(pte: PTE) -> int:
     return pte.raw & (PTE_R | PTE_W | PTE_X | PTE_U)
 
 
-#  通用地址翻译入口
-
-
 def translate_va(
     va: int,
     satp_val: int,
     mem_read_phy: Callable[[int, int], bytes],
     mem_write_phy: Callable[[int, bytes], None] | None = None,
-    *,
-    is_write: bool = False,
+    access: PageWalkAccess = PageWalkAccess(),
 ) -> tuple:
     """根据 satp 配置把虚拟地址翻译为物理地址.
 
@@ -441,13 +486,13 @@ def translate_va(
         va: 虚拟地址.
         satp_val: satp CSR 的原始值.
         mem_read_phy: 物理内存读取回调.
-        mem_write_phy: 物理内存写入回调, 用于置位页表项的 A 位与 D 位;
-            取 None 时不写入.
-        is_write: 本次访问是否为写访问. 为真时在叶子页表项上置位 D 位.
+        mem_write_phy: 物理内存写入回调, 用于按默认策略置位页表项的 A 位与
+            D 位; 取 None 时不写入.
+        access: 本次访问的属性, 含是否写访问与缺 A/D 时的平台处置.
 
     Returns:
         (success: bool, pa: int, perm: int)
-        perm 为 PTE 权限位 (R|W|X|U), Bare 模式下固定返回 0xF (全权限).
+        perm 为 PTE 权限位 (R|W|X|U) 与 A/D 位, Bare 模式下固定返回 0xF.
     """
     mode = satp_val >> 60
 
@@ -458,7 +503,11 @@ def translate_va(
     if mode == SATP_MODE_SV39:
         root_ppn = satp_val & ((1 << 44) - 1)
         ok, ppn, perm, _ = sv39_walk(
-            root_ppn, va, mem_read_phy, mem_write_phy, is_write=is_write
+            root_ppn,
+            va,
+            mem_read_phy,
+            mem_write_phy,
+            access,
         )
         if not ok:
             return False, 0, 0
@@ -516,9 +565,6 @@ def sv39_decompose_va(va: int) -> tuple[int, int, int, int]:
     vpn0 = (va >> 12) & 0x1FF
     offset = va & 0xFFF
     return vpn2, vpn1, vpn0, offset
-
-
-#  satp / VA 辅助
 
 
 def satp_root_ppn(satp_val: int) -> int:

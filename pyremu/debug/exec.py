@@ -19,7 +19,6 @@ if TYPE_CHECKING:
 
     from pyremu.debug.types import (
         Breakpoint,
-        LoadedImage,
         MemoryChange,
         StackFrame,
     )
@@ -29,13 +28,18 @@ from pyremu.configs_aux import cfg_float
 from pyremu.core.hart import RiscvMode
 from pyremu.core.trap_def import TrapType
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.debug.types import HartSnapshot, ImageKind, MemWriteTracker
+from pyremu.debug.types import HartSnapshot, MemWriteTracker
 from pyremu.debug.utils import read_va_bytes
 from pyremu.emulator import Emulator, RunStopReason, TimeoutError
-from pyremu.env_inject import Preloader
 from pyremu.nexus import decode_fields
 from pyremu.peripheral.power_ctrl import PowerRequest
 from pyremu.platform.devices import stop_request
+from pyremu.preload import (
+    get_image,
+    ImageKind,
+    list_images_of_kind,
+    Preloader,
+)
 from pyremu.utils.mask import mask64
 from pyremu.utils.parse_bin import FirmwareImage
 from pyremu.utils.str_aux import hex_addr
@@ -72,7 +76,6 @@ class ExecutionOps(SharedAttrs):
     _stack_frames: list[StackFrame]
     _current_frame_idx: int
     _last_command: str | None
-    _bins_images: dict[ImageKind, LoadedImage]
 
     def _save_snapshot(self) -> HartSnapshot:
         h = self.hart
@@ -258,9 +261,6 @@ class ExecutionOps(SharedAttrs):
             except TimeoutError:
                 timed_out = True
                 break
-            finally:
-                # 引擎可能在无退出事件时长时间运行; 一轮结束刷新 UART 输出.
-                self._flush_uart_if_present()
 
             if not self._handle_run_stop():
                 break
@@ -438,13 +438,13 @@ class ExecutionOps(SharedAttrs):
         emu = self._emu
         cfg = emu.config
 
-        emu.clint._mtime = 0
+        emu.interrupts.clint._mtime = 0
         for i in range(cfg.harts_num):
-            emu.clint._mtimecmp[i] = 0
-            emu.clint._msip[i] = 0
+            emu.interrupts.clint._mtimecmp[i] = 0
+            emu.interrupts.clint._msip[i] = 0
         # 撤销关机或复位请求, 否则新一轮运行在第一条指令之前就停止.
-        if emu.power_ctrl is not None:
-            emu.power_ctrl.clear_request()
+        if emu.peripherals.get("power_ctrl") is not None:
+            emu.peripherals.get("power_ctrl").clear_request()
 
         # 清空 L2、Virtqueue 与引擎镜像, 再按配置重建 hart.
         # 重建走与构造相同的接线, imsic 引用与 UART 写包装随之恢复.
@@ -464,26 +464,22 @@ class ExecutionOps(SharedAttrs):
 
         # 重建 DTB: 按装载时的内容与地址原样重写, 固件 ELF 可能已覆写该区域.
         # 判定用 None 比较: 设备树可以落在地址 0 (ram_base 为 0 的固件).
-        if emu.dtb_addr is not None and emu.dtb_blob is not None:
-            emu.load_dtb_blob(emu.dtb_addr, emu.dtb_blob)
+        boot = emu.boot_state
+        if boot.dtb_addr is not None and boot.dtb_blob is not None:
+            emu.load_dtb_blob(boot.dtb_addr, boot.dtb_blob)
 
-        kernel_image = self._bins_images.get(ImageKind.KERNEL)
+        kernel_image = get_image(emu, ImageKind.KERNEL)
         if kernel_image is not None:
             kernel_data = Path(kernel_image.path).read_bytes()
             emu.bus.write_ram_direct(kernel_image.start, kernel_data)
 
-        preload_image = self._bins_images.get(ImageKind.PRELOAD)
-        if preload_image is not None:
-            preload_entry = Preloader(emu).inject_file(
-                preload_image.path, addr=preload_image.start
-            )
+        preload_images = list_images_of_kind(emu, ImageKind.PRELOAD)
+        if preload_images:
+            preloader = Preloader(emu)
+            for image in preload_images:
+                preloader.inject_file(image.path, image.start, size=image.size)
             for h in emu.harts:
-                h.csrs["misa"].val = (
-                    (2 << 62) | (1 << 18) | (1 << 20)
-                )  # MXL=RV64 + S + U
-                h.csrs["mscratch"].val = cfg.ram_base + cfg.ram_size - 0x100000
-            for h in emu.harts:
-                h.pc = preload_entry
+                h.pc = preload_images[0].start
 
         self.__reset_inner_state()
         self._console.print(

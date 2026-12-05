@@ -51,6 +51,7 @@ from pyremu.peripheral.consts import (
     UART_TX_LOG_LIMIT,
     UART_TX_RETRY_LIMIT,
 )
+from pyremu.utils.wrapper import weak_callback
 
 # 只读寄存器偏移到取值函数的映射; IP 在读取时计算, 不在写入时置位.
 _READ_REG_FIELDS = {
@@ -78,7 +79,7 @@ class UART(Device):
     ) -> None:
         self.base_addr = base
         self.size = size
-        self._tx_callback = tx_callback
+        self._tx_callback = weak_callback(tx_callback)
         self._plic = plic
         self._irq = irq
 
@@ -100,10 +101,6 @@ class UART(Device):
         # 当前 MMIO 写者 hart ID — 由 wrap_phy_write 返回的写入口在 hart
         # 写 UART MMIO 地址时标记, 仅用于 hart 日志文件分流归档.
         self._current_writer: int | None = None
-
-        # 终端 I/O 反向引用 — 由 Emulator._init_for_speedup_lib 注入,
-        # 用于调试器与模拟器直连路径管理终端所有权.
-        self.termio: object | None = None
 
         # 加速执行的寄存器上下文 FfiUartCtx, 由 Emulator 注入. 加速执行期间
         # 受调试程序经偏移 0x14 读 IP 寄存器时由 Rust 内联应答, 数据源即本对象,
@@ -133,6 +130,10 @@ class UART(Device):
         # hart<N>.log
         self._hart_log_dir: str | None = None
         self._hart_log_files: dict[int, IO] = {}
+
+    def set_tx_callback(self, callback: Callable[[str], None] | None) -> None:
+        """设置控制台回显回调; 终端会话接管 stdout 期间不会调用."""
+        self._tx_callback = weak_callback(callback)
 
     def set_console_submit(self, enabled: bool) -> None:
         """环形缓冲区字节的控制台提交开关.
@@ -231,6 +232,10 @@ class UART(Device):
                 f.close()
         self._hart_log_files.clear()
 
+    def stop(self) -> None:
+        """释放本设备占用的文件资源; 供 stoppable 能力视图调用."""
+        self.close_logs()
+
     def _hart_log_file(self, hart_id: int) -> IO | None:
         """返回 hart_id 的日志文件句柄 (惰性打开); 未启用日志目录时返回 None."""
         if self._hart_log_dir is None:
@@ -275,7 +280,7 @@ class UART(Device):
         由 TermIO 绑定 ``drain_rx``: 从 RXDATA 读出一个字节后 FIFO 出现空位,
         接收环形缓冲区中剩余的字节可以继续写入.
         """
-        self._on_rx_room = notifier
+        self._on_rx_room = weak_callback(notifier)
 
     def _accept_input(self) -> None:
         """RXDATA 读取后调用: 通知上层 FIFO 已空出一个槽位, 可继续写入数据.

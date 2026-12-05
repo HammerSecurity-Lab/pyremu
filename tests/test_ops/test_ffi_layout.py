@@ -25,11 +25,13 @@ from pyremu.lib import (
     defs_gen,
     HartState,
     InstrToBeExec,
-    IsaExts,
+    IsaExtBits,
+    loaded_lib,
     TlbEntry,
 )
 from pyremu.nexus.decode import decode_compressed, decode_fields
 from pyremu.nexus.engine import ClintInfo, ClintMarshal
+from pyremu.utils.isa import ISA_EXT_IDS, isa_ext_list
 from pyremu.utils.mask import mask64
 
 
@@ -94,56 +96,70 @@ class TestNativeBatchLayout:
         assert hasattr(hs.dtlb[0], "ppn")
         assert hasattr(hs.dtlb[0], "valid")
 
-    def test_isa_exts_layout(self) -> None:
-        """IsaExts 每项占 1 字节, 字段偏移与 Rust ``state::IsaExts`` 相同.
+    def test_isa_ext_bits_layout(self) -> None:
+        """扩展能力载荷与组数的布局与 Rust ``state::IsaExtBits`` 相同.
 
-        两侧的字段总数、每项宽度与字段顺序任一不符, 引擎读到的开关就会落到
-        其他扩展上. 此处锁死的偏移与 Rust 侧 ``isa_exts_offsets`` 用例相同.
+        两侧的组数、载荷宽度与位序任一不符, 引擎读到的开关就会落到其他扩展上.
+        此处锁死的偏移与 Rust 侧 ``isa_ext_bits_layout`` 用例相同.
         """
-        assert ctypes.sizeof(IsaExts) == 21
-        assert IsaExts.is_i.offset == 0
-        assert IsaExts.is_zicsr.offset == 9
-        assert IsaExts.is_sstc.offset == 17
-        assert IsaExts.is_smepmp.offset == 20
-        for name, val in IsaExts._fields_:
-            assert val is ctypes.c_bool, f"{name} 应为布尔字段"
-        # 追加在 HartState 末尾: 其后只有对齐填充, 不挤占已有字段
-        extent = HartState.isa_exts.offset + ctypes.sizeof(IsaExts)
-        assert extent <= ctypes.sizeof(HartState) < extent + 8
+        assert ctypes.sizeof(IsaExtBits) == 40
+        assert IsaExtBits.words.offset == 0
+        assert IsaExtBits.len.offset == 32
+        fields = dict(IsaExtBits._fields_)
+        assert ctypes.sizeof(fields["words"]) == 32
+        assert fields["len"] is ctypes.c_uint32
+        # isa_exts 之后为 software_seip 与结尾对齐填充
+        extent = HartState.isa_exts.offset + ctypes.sizeof(IsaExtBits)
+        assert extent <= ctypes.sizeof(HartState) <= extent + 8
 
-    def test_marshall_isa_exts_writes_switches(self) -> None:
-        """平台声明决定各开关, 未声明的扩展保持关闭."""
+    def test_marshall_isa_exts_writes_bits(self) -> None:
+        """平台声明决定载荷中的位, 未声明的扩展保持为 0."""
+        declared = "rv64imac_zicsr_zifencei"
+        h = Hart(
+            id=0,
+            ratified_hart_attrs=RatifiedHartAttrs.from_platform(16, declared),
+        )
+        state = HartState()
+        h.marshall_isa_exts(state)
+        assert state.isa_exts.len == 1
+        present = set(isa_ext_list(declared))
+        for name, index in ISA_EXT_IDS.items():
+            got = bool(state.isa_exts.words[0] >> index & 1)
+            assert got == (name in present)
+
+    def test_marshalled_bits_match_engine(self) -> None:
+        """Python 编组出的载荷与加速执行引擎读到的位逐一一致."""
         h = Hart(
             id=0,
             ratified_hart_attrs=RatifiedHartAttrs.from_platform(
-                16, "rv64imac_zicsr_zifencei"
+                16, "rv64imac_zicsr_zifencei_svadu"
             ),
         )
         state = HartState()
         h.marshall_isa_exts(state)
-        assert (
-            state.isa_exts.is_i and state.isa_exts.is_m and state.isa_exts.is_c
-        )
-        assert state.isa_exts.is_zicsr and state.isa_exts.is_zifencei
-        assert not state.isa_exts.is_sstc
-        assert not state.isa_exts.is_f and not state.isa_exts.is_d
-        assert not state.isa_exts.is_b and not state.isa_exts.is_smaia
+        has_ext = loaded_lib().isa_ext_bits_has
+        addr = ctypes.addressof(state.isa_exts)
+        for name, index in ISA_EXT_IDS.items():
+            got = bool(has_ext(addr, index))
+            assert got == h.ratified_hart_attrs.has_ext(name)
 
     def test_marshall_to_leaves_isa_exts_untouched(self) -> None:
-        """逐轮编组与解组都不写扩展开关.
+        """逐轮编组与解组都不写扩展能力.
 
-        扩展开关是平台的静态属性, 只在状态数组分配时写入一次. 若 marshall_to
-        恢复为逐轮写入, 该用例中预先置位的开关会被平台的取值覆盖.
+        扩展能力是平台的静态属性, 只在状态数组分配时写入一次. 若 marshall_to
+        恢复为逐轮写入, 该用例中预先置位的位会被平台的取值覆盖.
         """
         h = Hart(
             id=0,
             ratified_hart_attrs=RatifiedHartAttrs.from_platform(16, "rv64i"),
         )
         state = HartState()
-        state.isa_exts.is_sstc = True
+        state.isa_exts.words[0] = 1 << ISA_EXT_IDS["sstc"]
+        state.isa_exts.len = 1
         h.marshall_to(state)
         h.unmarshall_from(state)
-        assert state.isa_exts.is_sstc is True
+        assert state.isa_exts.words[0] == 1 << ISA_EXT_IDS["sstc"]
+        assert state.isa_exts.len == 1
 
 
 class TestNativePmpSlice:
@@ -194,7 +210,7 @@ class TestPlicNativeInline:
     def test_marshall_plic_shares_plic_arrays(self):
         """marshall 返回的数组就是 PLIC 持有的数组, 不做复制."""
         emu = Emulator(harts_num=2)
-        plic = emu.plic
+        plic = emu.interrupts.plic
         assert plic is not None
         plic.priority[10] = 5
         plic.enable[0 * plic.num_enable_words + 0] = 1 << 10
@@ -224,7 +240,7 @@ class TestPlicNativeInline:
     def test_claim_and_complete_use_shared_arrays(self):
         """引擎内联 claim/complete 改写的数组就是 PLIC 仲裁读取的数组."""
         emu = Emulator(harts_num=2)
-        plic = emu.plic
+        plic = emu.interrupts.plic
         assert plic is not None
         plic.priority[10] = 5
         plic.enable[0] = 1 << 10
@@ -248,17 +264,17 @@ class TestPlicNativeInline:
         """设备线程经 irq_sink 写入 PLIC 持有的数组,
         使加速执行期间对 Rust 可见."""
         emu = Emulator(harts_num=2)
-        emu.irq_sink(25, True)
-        assert emu.plic.pending[25] == 1
-        assert emu.plic.level[25] == 1
-        emu.irq_sink(25, False)
-        assert emu.plic.pending[25] == 0
-        assert emu.plic.level[25] == 0
+        emu.interrupts.sink(25, True)
+        assert emu.interrupts.plic.pending[25] == 1
+        assert emu.interrupts.plic.level[25] == 1
+        emu.interrupts.sink(25, False)
+        assert emu.interrupts.plic.pending[25] == 0
+        assert emu.interrupts.plic.level[25] == 0
 
     def test_marshall_plic_none_when_no_plic(self):
         """无 PLIC 时 marshall 返回 None (native 侧回落 MMIO)."""
         emu = Emulator(harts_num=1)
-        emu.plic = None
+        emu.interrupts.plic = None
         assert emu._native_marshall_plic() is None
 
 
@@ -285,10 +301,10 @@ class TestClockDecoupling:
         """mtime 按指令计数推进: 100 条指令 = 20 tick
         (10 MHz × NS_PER_INSTR=20ns)."""
         emu = nop_emu
-        mtime_before = emu.clint.get_mtime()
+        mtime_before = emu.interrupts.clint.get_mtime()
         for _ in range(100):
             emu.step()
-        assert emu.clint.get_mtime() - mtime_before == 20, (
+        assert emu.interrupts.clint.get_mtime() - mtime_before == 20, (
             "100 条指令应推进 mtime 恰好 20 tick (5 指令/tick)"
         )
 
@@ -296,17 +312,17 @@ class TestClockDecoupling:
         """_advance_mtime_instr 按 timebase_freq*NS_PER_INSTR 换算,
         余数跨调用累积."""
         emu = nop_emu
-        mtime_before = emu.clint.get_mtime()
+        mtime_before = emu.interrupts.clint.get_mtime()
 
         # 5 指令 -> 恰好 1 tick (10 MHz × 20ns/instr)
         emu._advance_mtime_instr(5)
-        assert emu.clint.get_mtime() - mtime_before == 1
+        assert emu.interrupts.clint.get_mtime() - mtime_before == 1
 
         # 4 指令 -> 0 tick (余数累积 0.8); 再 1 指令 -> 满 1 tick
         emu._advance_mtime_instr(4)
-        assert emu.clint.get_mtime() - mtime_before == 1
+        assert emu.interrupts.clint.get_mtime() - mtime_before == 1
         emu._advance_mtime_instr(1)
-        assert emu.clint.get_mtime() - mtime_before == 2
+        assert emu.interrupts.clint.get_mtime() - mtime_before == 2
 
     def test_advance_mcycle_clock_source(self, nop_emu, monkeypatch):
         """_advance_mcycle 按时钟源推进 mcycle, 不动 mtime."""
@@ -315,12 +331,12 @@ class TestClockDecoupling:
         emu = nop_emu
         emu._exec.last_clock_sync = 100.0
         cyc_before = emu._exec.cycles
-        mtime_before = emu.clint.get_mtime()
+        mtime_before = emu.interrupts.clint.get_mtime()
 
         now_holder["t"] = 101.0
         emu._advance_mcycle()
         assert emu._exec.cycles - cyc_before == CPU_FREQ_HZ
-        assert emu.clint.get_mtime() == mtime_before
+        assert emu.interrupts.clint.get_mtime() == mtime_before
 
     def test_marshall_clint_no_mtime_advance(self, nop_emu, monkeypatch):
         """_native_marshall_clint 不按时钟源推进 mtime, 两者解耦."""
@@ -328,11 +344,11 @@ class TestClockDecoupling:
         monkeypatch.setattr(time, "monotonic", lambda: now_holder["t"])
         emu = nop_emu
         emu._exec.last_clock_sync = 300.0
-        mtime_before = emu.clint.get_mtime()
+        mtime_before = emu.interrupts.clint.get_mtime()
 
         now_holder["t"] = 300.5
         info = emu._native_marshall_clint()
-        assert emu.clint.get_mtime() == mtime_before, (
+        assert emu.interrupts.clint.get_mtime() == mtime_before, (
             "marshall_clint 不得再按时钟源推进 mtime"
         )
         assert info.mtime == mtime_before
@@ -376,7 +392,7 @@ class TestClockDecoupling:
         assert emu._exec.total_instrs == 2000, (
             f"应恰好执行 2000 条 NOP, 实际 {emu._exec.total_instrs}"
         )
-        mtime = emu.clint.get_mtime()
+        mtime = emu.interrupts.clint.get_mtime()
         expected = int(elapsed * 10_000_000)
         assert mtime <= expected + 1000, (
             f"mtime 应不超过宿主流逝对应的 {expected + 1000} tick, 实际 {mtime}"
@@ -395,9 +411,9 @@ class TestClockDecoupling:
         emu._bp_addrs = [0x8000_0000 + 2000 * 4]
         emu.run(timeout=15)
         assert emu._exec.stop_reason == RunStopReason.BREAKPOINT
-        mtime_before = emu.clint.get_mtime()
+        mtime_before = emu.interrupts.clint.get_mtime()
         time.sleep(0.3)  # 无指令执行, 流逝 300ms
-        assert emu.clint.get_mtime() == mtime_before, (
+        assert emu.interrupts.clint.get_mtime() == mtime_before, (
             "空闲期 mtime 不得随流逝时间推进 (实时泄漏)"
         )
         emu.close()

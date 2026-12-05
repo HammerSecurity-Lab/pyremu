@@ -22,6 +22,7 @@
 """
 
 from pyremu.configs_aux import elf_dir, path_join
+from pyremu.debug.local.backend import LocalBackend
 from pyremu.debugger import Debugger
 from pyremu.emulator import Emulator
 from pyremu.platform import PlatformConfig
@@ -31,7 +32,9 @@ from pyremu.utils.parse_bin import parse_firmware
 def demo_well_behaved(emu: Emulator, fw) -> None:
     """Well-behaved U 模式: 从 UART 读取, 约束输入, 计算 fib."""
     h = emu.harts[0]
-    dbg = Debugger(emulator=emu, hart_id=0, image=fw)
+    dbg = Debugger(
+        emulator=emu, hart_id=0, image=fw, backend=LocalBackend(emu)
+    )
     uart = emu.bus.devices[0x10000000]
     fib_addr = fw.symbols.get("fib")
 

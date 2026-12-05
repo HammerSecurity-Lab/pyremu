@@ -44,7 +44,7 @@
   `PeripheralConfig` 的覆盖值.
 - `.dts` 先经 `dtc -I dts -O dtb` 转换; 解析在构造 `PlatformConfig` 与 `Emulator` 之前完成,
   因为外设在 `Emulator.__init__` 中注册, RAM 区间还影响固件装载与 ROM 启动判定.
-- 命令行显式给出的 `--ram`、`--ram-base`、`--harts`、`--rom-base`、`--rom-size` 优先, 默认值
+- 命令行显式给出的 `--ram-size`、`--ram-base`、`--harts`、`--rom-base`、`--rom-size` 优先, 默认值
   改为 None 哨兵; 未给出时取文件中的值.
 - 交给客机的设备树即该文件的 blob, 不再经 `dtb.py` 生成.
 - 树中未建模的节点忽略: `debug-controller@0`、`error-device@3000`、`clock-gater@100000`、
@@ -83,7 +83,7 @@
   两个 hart 交替写同一串口时字节按写入顺序到达; 启动地址寄存器的读写与越界;
   设备树取值覆盖与命令行优先; 参数冲突与地址窗口冲突各一条.
 - 既有相关用例: `tests/test_peripheral/test_uart.py`、`tests/test_dbg/test_cli.py`、
-  `tests/test_emulator.py`、`tests/test_dev_tree/test_dtb.py`.
+  `tests/test_emu/`、`tests/test_dev_tree/test_dtb.py`.
 - 静态检查: `uv run ruff check .` 与 `uv run ruff format --check .`.
 - 手工: 以 chip.dts 启动, 控制台按整行输出, hart 日志与原顺序一致.
 

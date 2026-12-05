@@ -17,11 +17,10 @@ from tools.perf_profile import measure, ProfileConfig
 # 与调试器启动 Linux 到 zsh 相同的参数.
 DEBUGGER_ARGS = [
     "--ram-base=0x80000000",
-    "--ram=3G",
+    "--ram-size=3G",
     "--rom-base=0x40000000",
     "--rom-size=0x20000",
-    "--preload=build/firm-bin/kei.sav",
-    "--preload-addr=0x40000000",
+    "--preload=build/firm-bin/kei.sav:0x40000000",
     "--kernel=bsp/linux/arch/riscv/boot/Image",
     "--fdt=-1",
     "--disk=bsp/setup-rootfs/debootstrap/riscv-sd.ext4",

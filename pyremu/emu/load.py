@@ -12,8 +12,14 @@
 from pathlib import Path
 
 from pyremu import configs_gen
+from pyremu.basic_types import AddrRange
 from pyremu.configs_aux import cfg_int
-from pyremu.memory.bus import ranges_overlap
+from pyremu.preload.binaries import (
+    firmware_span,
+    get_image,
+    ImageKind,
+    register_image,
+)
 from pyremu.utils import dev_tree
 from pyremu.utils.parse_bin import FirmwareImage
 
@@ -31,24 +37,24 @@ class LoadOps:
         固件可将此 blob 加载到物理内存并通过 a1 寄存器接收其地址.
         """
         devices = dev_tree.DefaultDtbDev(
-            uart=self.uart,
-            spi=self.spi,
-            i2c_gen=self.i2c,
-            gpio=self.gpio,
-            virtio_blk=self.virtio_blk,
-            virtio_net_s=self.virtio_net_s,
-            watchdog=self.watchdog,
-            crng=self.crng,
-            power_ctrl=self.power_ctrl,
-            plic=self.plic,
-            imsic=self.imsic,
-            aplic_s=self.aplic,
+            uart=self.peripherals.get("uart"),
+            spi=self.peripherals.get("spi"),
+            i2c_gen=self.peripherals.get("i2c"),
+            gpio=self.peripherals.get("gpio"),
+            virtio_blk=self.peripherals.get("virtio_blk"),
+            virtio_net_s=self.peripherals.get("virtio_net_s"),
+            watchdog=self.peripherals.get("watchdog"),
+            crng=self.peripherals.get("crng"),
+            power_ctrl=self.peripherals.get("power_ctrl"),
+            plic=self.interrupts.plic,
+            imsic=self.interrupts.imsic,
+            aplic_s=self.interrupts.aplic,
         )
         return dev_tree.build_default_dtb(
             self._cfg,
             devices=devices,
-            bootargs=self._bootargs,
-            initrd=self._initrd,
+            bootargs=self._boot.bootargs,
+            initrd=self._boot.initrd,
             reserved_ranges=self._cfg.reserved_memory_ranges,
         )
 
@@ -79,6 +85,7 @@ class LoadOps:
             )
         dtb = Path(path).read_bytes()
         self.load_dtb_blob(addr, dtb)
+        register_image(self, ImageKind.FDT, path, addr, len(dtb))
 
     def load_dtb_blob(
         self,
@@ -102,18 +109,18 @@ class LoadOps:
                 f" [0x{bus.ram_base:x}, 0x{bus.ram_base + bus.ram_size:x}) 或"
                 f"引导只读存储器内"
             )
-        initrd = self._initrd
-        if initrd is not None and ranges_overlap(
-            start, end, initrd.start, initrd.end
+        if self._boot.initrd is not None and AddrRange(addr, len(dtb)).overlaps(
+            AddrRange(self._boot.initrd.start, self._boot.initrd.size)
         ):
             raise ValueError(
                 f"设备树的区间范围 [0x{start:x}, 0x{end:x}) 与"
                 " initramfs 的区间范围"
-                f" [0x{initrd.start:x}, 0x{initrd.end:x}) 重叠"
+                f" [0x{self._boot.initrd.start:x}, "
+                f"0x{self._boot.initrd.end:x}) 重叠"
             )
-        self._dtb_addr = addr
-        self._dtb_size = len(dtb)
-        self._dtb_blob = dtb
+        self._boot.dtb_addr = addr
+        self._boot.dtb_size = len(dtb)
+        self._boot.dtb_blob = dtb
         self.load_code(addr, dtb)
         for hart in self.harts:
             hart.write_gpr(11, addr)
@@ -142,8 +149,9 @@ class LoadOps:
                 f" RAM的范围 [0x{bus.ram_base:x}, 0x{ram_end:x}) 内"
             )
         self.load_code(addr, data)
-        self._initrd = dev_tree.Initrd(start=addr, end=addr + len(data))
-        return self._initrd
+        self._boot.initrd = dev_tree.Initrd(start=addr, end=addr + len(data))
+        register_image(self, ImageKind.INITRD, path, addr, len(data))
+        return self._boot.initrd
 
     def load_code(
         self,
@@ -203,7 +211,7 @@ class LoadOps:
         引导只读存储器内的代码经该寄存器取得下一级程序的入口地址, 故落定各 hart
         的 PC 之后调用.
         """
-        reg = self.boot_addr_reg
+        reg = self.peripherals.get("boot_addr")
         if reg is None:
             return
         for hart in self.harts:
@@ -213,6 +221,7 @@ class LoadOps:
         self,
         image: FirmwareImage | None,
         load_offset: int = 0,
+        source: str | None = None,
     ) -> None:
         """加载由 parse_firmware() 解析得到的固件镜像.
 
@@ -221,6 +230,9 @@ class LoadOps:
 
         load_offset 用于 PIE 固件搬迁: ELF 段链接在地址 0 而 RAM 从
         ram_base 开始时, 传入 load_offset=ram_base 即可把各段上移.
+
+        source 提供登记表中的来源路径; 未给出时沿用已登记路径, 无已登记项时
+        为空串. 本函数始终把固件登记到已加载映像表.
         """
         if image is None:
             raise ValueError("载入了无效的镜像")
@@ -248,3 +260,13 @@ class LoadOps:
             hart.itlb.flush_all()
             hart.dtlb.flush_all()
         self.bus.note_tlb_flush()
+
+        if source is not None:
+            firmware_path = source
+        else:
+            existing = get_image(self, ImageKind.FIRMWARE)
+            firmware_path = "" if existing is None else existing.path
+        start, end = firmware_span(image, load_offset)
+        register_image(
+            self, ImageKind.FIRMWARE, firmware_path, start, end - start
+        )

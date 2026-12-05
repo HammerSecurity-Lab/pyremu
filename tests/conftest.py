@@ -8,6 +8,7 @@ from rich.console import Console
 
 from pyremu.configs_aux import force_config
 from pyremu.debug import Debugger
+from pyremu.debug.local.backend import LocalBackend
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.platform import PeripheralConfig, PlatformConfig
@@ -155,11 +156,13 @@ def make_test_image() -> FirmwareImage:
 class DbgTestBase:
     """调试器操作类单元测试的通用基类.
 
-    提供 _emu、_hart_id、_console 与 hart 属性; 子类把被测操作类放在本类之后.
+    提供 _emu、_backend、_hart_id、_console 与 hart 属性; 子类把被测操作类放在
+    本类之后.
     """
 
     def __init__(self, emu: Emulator, hart_id: int = 0) -> None:
         self._emu = emu
+        self._backend = LocalBackend(emu)
         self._hart_id = hart_id
         self._console = Console(highlight=False)
 
@@ -196,7 +199,9 @@ def make_test_dbg(
     )
     if is_code_loaded:
         emu.load_code(prog_cnt, b"\x13\x00\x00\x00")
-    return Debugger(emulator=emu, hart_id=0, image=image)
+    return Debugger(
+        emulator=emu, hart_id=0, image=image, backend=LocalBackend(emu)
+    )
 
 
 def make_test_dbg_buffered(**kwargs) -> tuple[Debugger, Emulator, io.StringIO]:

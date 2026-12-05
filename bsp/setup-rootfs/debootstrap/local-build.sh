@@ -668,10 +668,10 @@ stage_payloads() {
 
     move_will_not_test_payloads
 
-    # Batch sizes 3, 10, 100 and 1000 start from the fixed manifests installed by
+    # Batch sizes 3, 10, 100, 256 and 1000 start from the fixed manifests installed by
     # the tools stage. Drop item lists and manifests left by earlier builds; the
-    # random step below then replaces size 3 with the selected fn_apps payloads.
-    for n in 3 10 100 1000; do
+    # random step below replaces every size with cycled fn_apps items.
+    for n in 3 10 100 256 1000; do
         rm -f "${BASIC_DEST}/tee_batch_enclaves_${n}.items"
         if [ -f "${BASIC_SRC}/bin/tee_batch_enclaves_${n}.manifest" ]; then
             install -m644 "${BASIC_SRC}/bin/tee_batch_enclaves_${n}.manifest" \

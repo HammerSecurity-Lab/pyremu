@@ -21,17 +21,13 @@ from pyremu.debug import Debugger
 from pyremu.debug.cli.args import build_arg_parser, setup_logger
 from pyremu.debug.cli.boot import apply_entry, load_boot_images
 from pyremu.debug.cli.context import BootContext
-from pyremu.debug.cli.images import (
-    load_kernel_image,
-    prepare_firmware,
-    record_loaded_images,
-)
+from pyremu.debug.cli.images import load_kernel_image, prepare_firmware
 from pyremu.debug.cli.platform import (
     platform_config,
     prepare_peripherals,
     prepare_platform,
 )
-from pyremu.debug.types import ImageKind, LoadedImage
+from pyremu.debug.local.backend import LocalBackend
 from pyremu.emulator import Emulator
 
 
@@ -50,9 +46,11 @@ def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
     prepare_peripherals(ctx)
 
     emu = Emulator(platform_config(ctx), bootargs=ctx.bootargs)
-    emu.load_firmware(ctx.image, load_offset=ctx.load_offset)
-    if ns.hart_logs and emu.uart:
-        emu.uart.set_hart_log_dir(ns.hart_logs)
+    emu.load_firmware(
+        ctx.image, load_offset=ctx.load_offset, source=ns.firmware
+    )
+    if ns.hart_logs and emu.peripherals.get("uart"):
+        emu.peripherals.get("uart").set_hart_log_dir(ns.hart_logs)
         logger.info(f"各 hart 串口输出另存至: {ns.hart_logs}hart<N>.log")
     for h in emu.harts:
         h.pc = ctx.prog_cnt
@@ -60,23 +58,22 @@ def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
     load_boot_images(ctx, emu)
     apply_entry(ctx, emu)
 
-    dbg = Debugger(emulator=emu, hart_id=0, image=ctx.image)
+    dbg = Debugger(
+        emulator=emu,
+        hart_id=0,
+        image=ctx.image,
+        backend=LocalBackend(emu),
+    )
     dbg._fdt_addr = ctx.fdt_addr
     dbg._load_offset = ctx.load_offset
-    record_loaded_images(dbg, ctx)
 
-    kernel_info = load_kernel_image(
+    load_kernel_image(
         emu,
         ns.kernel,
         ns.kernel_addr,
         default_addr=ctx.platform.ram.base_addr
         + configs_gen.FW_RESERVED_MEM_SIZE,
     )
-    if kernel_info:
-        kernel_path, kernel_addr, kernel_size = kernel_info
-        dbg._bins_images[ImageKind.KERNEL] = LoadedImage(
-            kernel_path, kernel_addr, kernel_size
-        )
 
     if ns.sym_dir:
         dbg._sym_mod_dir = str(Path(ns.sym_dir).expanduser().resolve())
@@ -88,10 +85,11 @@ def debugger(args: list[str] | None = None) -> None:
     """命令行入口: 加载固件并启动交互调试器."""
     dbg, emu = build_debugger(args)
     dbg.repl()
-    if emu.uart is None or emu.uart.tx_dropped_bytes == 0:
+    uart = emu.peripherals.get("uart")
+    if uart is None or uart.tx_dropped_bytes == 0:
         return
     logger.warning(
-        f"UART: dropped {emu.uart.tx_dropped_bytes} bytes of console output",
+        f"UART: dropped {uart.tx_dropped_bytes} bytes of console output",
         file=sys.stderr,
     )
 

@@ -28,7 +28,7 @@ class InterruptFabric:
     ``aplic_m`` 只在 AIA 且配置了 M 域基址时创建.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 — 中断控制器的装配参数
         self,
         *,
         clint: CLINT,
@@ -36,12 +36,14 @@ class InterruptFabric:
         imsic: IMSIC | None,
         aplic: APLIC | None,
         aplic_m: APLIC | None,
+        sink: DeviceIrqSink,
     ) -> None:
         self.clint = clint
         self.plic = plic
         self.imsic = imsic
         self.aplic = aplic
         self.aplic_m = aplic_m
+        self.sink = sink
 
     @classmethod
     def create(
@@ -90,6 +92,7 @@ class InterruptFabric:
                 imsic=imsic,
                 aplic=aplic,
                 aplic_m=aplic_m,
+                sink=sink,
             )
         plic = PLIC(
             base_addr=config.periph.plic_base,
@@ -98,7 +101,14 @@ class InterruptFabric:
         )
         # legacy 模式下全部中断源交给 PLIC.
         sink.set_fallback(plic)
-        return cls(clint=clint, plic=plic, imsic=None, aplic=None, aplic_m=None)
+        return cls(
+            clint=clint,
+            plic=plic,
+            imsic=None,
+            aplic=None,
+            aplic_m=None,
+            sink=sink,
+        )
 
     def attach(self, bus: Bus) -> None:
         """把各控制器注册到总线."""

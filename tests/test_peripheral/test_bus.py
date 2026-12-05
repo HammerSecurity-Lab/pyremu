@@ -313,17 +313,17 @@ class TestPeripheralInit:
     def test_spi_registered_on_bus(self):
         """SPI 设备在 0x10001000."""
         emu = self._emu(spi_base=0x1000_1000)
-        assert emu.spi is not None
+        assert emu.peripherals.get("spi") is not None
         assert emu.bus.is_device_addr(0x10001000)
 
     def test_i2c_registered_on_bus(self):
         """I2C 设备在 0x10002000."""
         emu = self._emu(i2c_base=0x1000_2000)
-        assert emu.i2c is not None
+        assert emu.peripherals.get("i2c") is not None
         assert emu.bus.is_device_addr(0x10002000)
 
     def test_gpio_registered_on_bus(self):
         """GPIO 设备在 0x10003000."""
         emu = self._emu(gpio_base=0x1000_3000)
-        assert emu.gpio is not None
+        assert emu.peripherals.get("gpio") is not None
         assert emu.bus.is_device_addr(0x10003000)

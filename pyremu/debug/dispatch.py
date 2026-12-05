@@ -68,9 +68,6 @@ class DispatchOps(SharedAttrs):
         self._mem_changes = []
         self._console.print(f"[dim]切换到 Hart {hart_id}[/]")
 
-    # ----------------------------------------------------------
-    #  主分发
-    # ----------------------------------------------------------
     @staticmethod
     def _dispatch_aux(
         cmds: list[str],
@@ -292,14 +289,14 @@ class DispatchOps(SharedAttrs):
             elif not raw:
                 raw = self._last_command
                 if (
-                    raw.startswith("disasm ")
+                    raw.startswith("disasm")
                     and self._disasm_next_addr is not None
                 ):
                     parts = raw.split()
                     parts[1] = hex(self._disasm_next_addr)
                     raw = " ".join(parts)
                 if (
-                    raw.startswith("vdisasm ")
+                    raw.startswith("vdisasm")
                     and self._vdisasm_next_addr is not None
                 ):
                     parts = raw.split()
@@ -320,9 +317,6 @@ class DispatchOps(SharedAttrs):
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         self._console.print("[dim]调试器已退出[/]")
 
-    # ----------------------------------------------------------
-    #  帮助
-    # ----------------------------------------------------------
     @staticmethod
     def _section(title: str, rows: list[tuple[str, str]]) -> Table:
         """构造一节帮助文本; 方括号是用法里的字面字符, 不按标记解析."""

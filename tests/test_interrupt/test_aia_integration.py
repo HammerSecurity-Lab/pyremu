@@ -60,36 +60,40 @@ class TestAiaEmulator:
     def test_aia_mode_creates_imsic_aplic(self, make_aia_emu):
         """AIA 模式: IMSIC 和 APLIC 存在, PLIC 为 None."""
         emu = make_aia_emu(4)
-        assert emu.imsic is not None, "IMSIC should be created"
-        assert emu.aplic is not None, "APLIC should be created"
-        assert emu.plic is None, "PLIC should be absent in AIA mode"
+        assert emu.interrupts.imsic is not None, "IMSIC should be created"
+        assert emu.interrupts.aplic is not None, "APLIC should be created"
+        assert emu.interrupts.plic is None, "PLIC should be absent in AIA mode"
 
     def test_legacy_mode_creates_plic(self):
         """Legacy 模式: PLIC 存在, IMSIC 和 APLIC 为 None."""
         emu = _make_legacy_emu()
-        assert emu.plic is not None, "PLIC should be created"
-        assert emu.imsic is None, "IMSIC should be absent in legacy mode"
-        assert emu.aplic is None, "APLIC should be absent in legacy mode"
+        assert emu.interrupts.plic is not None, "PLIC should be created"
+        assert emu.interrupts.imsic is None, (
+            "IMSIC should be absent in legacy mode"
+        )
+        assert emu.interrupts.aplic is None, (
+            "APLIC should be absent in legacy mode"
+        )
 
     def test_hart_imsic_wired(self, make_aia_emu):
         """每个 hart 的 _imsic 指向共享 IMSIC 实例."""
         emu = make_aia_emu(4)
         for h in emu.harts:
-            assert h._imsic is emu.imsic
+            assert h._imsic is emu.interrupts.imsic
 
     def test_imsic_mmio_on_bus(self, make_aia_emu):
         """IMSIC MMIO 区域在总线上."""
         emu = make_aia_emu()
         imsic_base = emu._cfg.periph.imsic_m_base
         dev = emu.bus.devices.get(imsic_base)
-        assert dev is emu.imsic
+        assert dev is emu.interrupts.imsic
 
     def test_aplic_mmio_on_bus(self, make_aia_emu):
         """APLIC MMIO 区域在总线上."""
         emu = make_aia_emu()
         aplic_s_base = emu._cfg.periph.aplic_s_base
         dev = emu.bus.devices.get(aplic_s_base)
-        assert dev is emu.aplic
+        assert dev is emu.interrupts.aplic
 
 
 # ============================================================
@@ -108,24 +112,30 @@ class TestAiaInterruptDelivery:
         IMSIC driver handles them directly without M-mode forwarding.
         """
         emu = make_aia_emu()
-        assert emu.imsic is not None and emu.aplic is not None
+        assert (
+            emu.interrupts.imsic is not None
+            and emu.interrupts.aplic is not None
+        )
         # 使能 IMSIC S-file eie for IID=20 (UART via APLIC)
-        emu.imsic.csr_write(0, "S", 0x70, 1)  # eidelivery=1
-        emu.imsic.csr_write(0, "S", 0xC0, 1 << 20)  # eie: enable identity 20
+        emu.interrupts.imsic.csr_write(0, "S", 0x70, 1)  # eidelivery=1
+        # eie: enable identity 20
+        emu.interrupts.imsic.csr_write(0, "S", 0xC0, 1 << 20)
         # 配置 APLIC source 10 映射到 hart 0 S-file IID 20,
         # 该配置经 MMIO 写入以模拟内核流程
-        emu.aplic.write(
+        emu.interrupts.aplic.write(
             0x3004 + (10 - 1) * 4, (20).to_bytes(4, "little")
         )  # target[10]
-        emu.aplic.write(0x0004 + (10 - 1) * 4, (0x6).to_bytes(4, "little"))
-        emu.aplic.write(
+        emu.interrupts.aplic.write(
+            0x0004 + (10 - 1) * 4, (0x6).to_bytes(4, "little")
+        )
+        emu.interrupts.aplic.write(
             0x1EDC, (10).to_bytes(4, "little")
         )  # setienum source 10
 
         # 触发 UART 中断: 经 APLIC source 10 -> S-file IID=20
-        emu.aplic.set_irq(10, True)
+        emu.interrupts.aplic.set_irq(10, True)
 
-        mip = emu.imsic.get_pending_mip(0)
+        mip = emu.interrupts.imsic.get_pending_mip(0)
         assert mip & (1 << 9), (
             f"SEIP expected (S-mode routing), got mip={mip:#x}"
         )
@@ -134,7 +144,7 @@ class TestAiaInterruptDelivery:
         """check_pending_interrupts 在 IMSIC 有 pending 时检测到 MEI."""
         emu = make_aia_emu()
         hart = emu.harts[0]
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 1)  # eidelivery=1
         imsic.csr_write(0, "M", 0xC0, 1 << 10)  # eie bit 10
@@ -148,7 +158,7 @@ class TestAiaInterruptDelivery:
     def test_interrupt_delivered_to_specific_hart(self, make_aia_emu):
         """中断仅投递到目标 hart (非广播)."""
         emu = make_aia_emu(4)
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         for i in range(4):
             imsic.csr_write(i, "M", 0x70, 1)
@@ -174,7 +184,7 @@ class TestAiaWfiWakeup:
         """WFI 等待中的 hart 在 IMSIC 外部中断到达时唤醒."""
         emu = make_aia_emu()
         hart = emu.harts[0]
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 1)
         imsic.csr_write(0, "M", 0xC0, 1 << 10)
@@ -204,7 +214,7 @@ class TestAiaTopei:
     def test_mtopei_returns_iid_and_priority(self, make_aia_emu):
         """mtopei 返回 (IID << 16) | priority."""
         emu = make_aia_emu()
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 1)  # eidelivery=1
         imsic.csr_write(0, "M", 0xC0, 1 << 20)  # eie bit 20
@@ -217,7 +227,7 @@ class TestAiaTopei:
     def test_mtopei_claim_clears_pending(self, make_aia_emu):
         """mtopei 读后 pending 位被清除."""
         emu = make_aia_emu()
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 1)
         imsic.csr_write(0, "M", 0xC0, 1 << 15)
@@ -272,7 +282,7 @@ class TestEideliveryGate:
     def test_eidelivery_zero_no_meip(self, make_aia_emu):
         """eidelivery=0 时 get_pending_mip 返回 0."""
         emu = make_aia_emu()
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 0)  # eidelivery=0
         imsic.csr_write(0, "M", 0xC0, 1 << 10)
@@ -292,7 +302,7 @@ class TestInterruptModeConfig:
         """默认配置为 legacy 模式, 不创建 IMSIC."""
         cfg = PlatformConfig.basic_machine()
         assert cfg.interrupt_mode == InterruptMode.LEGACY
-        assert Emulator(cfg).imsic is None
+        assert Emulator(cfg).interrupts.imsic is None
 
     def test_aia_config_has_imsic_base(self, make_aia_config):
         """AIA 平台的 IMSIC 基址与 APLIC 基址非 0."""
@@ -338,19 +348,19 @@ class TestEnclaveNetRouting:
     def test_enclave_nic_bound_to_mmode_aplic(self, make_aia_emu_with_nics):
         """飞地侧实例的中断源登记在 M 域 APLIC 上."""
         emu = make_aia_emu_with_nics()
-        ctrl = emu.irq_route.get(VIRTIO_NET_M_IRQ)
+        ctrl = emu.interrupts.sink.irq_route.get(VIRTIO_NET_M_IRQ)
         assert isinstance(ctrl, APLIC)
         assert ctrl.is_mmode, "飞地侧实例应接 M 域 APLIC"
 
     def test_msi_lands_in_m_file_not_s_file(self, make_aia_emu_with_nics):
         """使能 M 文件后网卡中断只产出 MEIP, S 文件不被置位."""
         emu = make_aia_emu_with_nics()
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 1)  # eidelivery=1
         imsic.csr_write(0, "M", 0xC0, 1 << IID_EXT_MIN)  # eie: 使能该 identity
 
-        emu.irq_sink(VIRTIO_NET_M_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET_M_IRQ, True)
 
         mip = imsic.get_pending_mip(0)
         assert mip & _MEIP, f"MEIP expected, got mip={mip:#x}"
@@ -360,11 +370,11 @@ class TestEnclaveNetRouting:
     def test_mtopei_reports_the_eiid(self, make_aia_emu_with_nics):
         """MTOPI 读到的 identity 是外部中断 identity, 认领后 pending 清除."""
         emu = make_aia_emu_with_nics()
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 1)
         imsic.csr_write(0, "M", 0xC0, 1 << IID_EXT_MIN)
-        emu.irq_sink(VIRTIO_NET_M_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET_M_IRQ, True)
 
         assert (imsic.peek_topei(0, "M") >> 16) == IID_EXT_MIN
         assert (imsic.read_topei(0, "M") >> 16) == IID_EXT_MIN
@@ -388,7 +398,7 @@ class TestEnclaveNetRouting:
         emu = Emulator(cfg)
 
         assert "virtio_net_m" not in emu.peripherals
-        assert emu.irq_route.get(VIRTIO_NET_M_IRQ) is None
+        assert emu.interrupts.sink.irq_route.get(VIRTIO_NET_M_IRQ) is None
 
     def test_unenabled_nic_irq_produces_no_meip(self, make_aia_emu_with_nics):
         """未打开 eidelivery 与 eie 时网卡中断不产出 MEIP.
@@ -398,10 +408,10 @@ class TestEnclaveNetRouting:
         认领. 改动前本用例失败.
         """
         emu = make_aia_emu_with_nics()
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
 
-        emu.irq_sink(VIRTIO_NET_M_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET_M_IRQ, True)
 
         assert imsic.get_pending_mip(0) == 0, "未使能时不得产出 MEIP"
         assert imsic.peek_topei(0, "M") == 0, "不得被当作软件中断"
@@ -409,8 +419,8 @@ class TestEnclaveNetRouting:
     def test_two_nics_do_not_cross(self, make_aia_emu_with_nics):
         """两张网卡各投各的域: S 侧进 S 文件, M 侧进 M 文件."""
         emu = make_aia_emu_with_nics()
-        imsic = emu.imsic
-        aplic_s = emu.aplic
+        imsic = emu.interrupts.imsic
+        aplic_s = emu.interrupts.aplic
         assert imsic is not None and aplic_s is not None
         imsic.csr_write(0, "S", 0x70, 1)
         imsic.csr_write(0, "S", 0xC0, 1 << 20)
@@ -419,7 +429,7 @@ class TestEnclaveNetRouting:
         # 受调试程序的内核写 S 域 APLIC 的 sourcecfg 与 target 得到同一结果
         aplic_s.bind_source(VIRTIO_NET_S_IRQ, 0, 20)
 
-        emu.irq_sink(VIRTIO_NET_S_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET_S_IRQ, True)
 
         mip = imsic.get_pending_mip(0)
         assert mip & _SEIP, "宿主侧实例应产出 SEIP"
@@ -427,7 +437,7 @@ class TestEnclaveNetRouting:
         assert imsic.peek_topei(0, "M") == 0
 
         imsic.read_topei(0, "S")  # 认领 SEIP, 避免与下一次断言混淆
-        emu.irq_sink(VIRTIO_NET_M_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET_M_IRQ, True)
 
         mip = imsic.get_pending_mip(0)
         assert mip & _MEIP, "飞地侧实例应产出 MEIP"

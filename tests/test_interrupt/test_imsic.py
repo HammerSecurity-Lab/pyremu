@@ -363,7 +363,7 @@ class TestImsicTopei:
         """有 pending 时 mtopei 返回 (IID<<16)|prio."""
         emu = make_aia_emu()
         h = emu.harts[0]
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         # 使能 + 注入
         h.write_csr(0x350, 0xC0)  # miselect = eie0
@@ -385,7 +385,7 @@ class TestImsicTopei:
         """S-mode 有 pending 时 stopei 返回 IID."""
         emu = make_aia_emu()
         h = emu.harts[0]
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "S", 0x70, 1)  # S-file eidelivery
         imsic.csr_write(0, "S", 0xC0, 1 << 7)  # enable IID 7
@@ -445,7 +445,7 @@ class TestMtopi:
 
         # Inject MSIP: set mip.MSIP directly (and CLINT level byte)
         h.mip_val |= 1 << 3
-        emu.clint._msip[0] |= 1
+        emu.interrupts.clint._msip[0] |= 1
 
         assert h.mip_val & (1 << 3), "MSIP should be pending"
 
@@ -743,17 +743,17 @@ class TestImsicCoexistence:
     def test_clint_msip_works_with_imsic(self, make_aia_emu):
         """IMSIC 存在时 CLINT MSIP 仍正常工作."""
         emu = make_aia_emu(harts_num=2)
-        emu.clint.send_ipi(1)
-        mip_bits = emu.clint.check_interrupt(1)[1]
+        emu.interrupts.clint.send_ipi(1)
+        mip_bits = emu.interrupts.clint.check_interrupt(1)[1]
         assert mip_bits & (1 << 3), "CLINT MSIP should still work"
 
     def test_clint_mtip_works_with_imsic(self, make_aia_emu):
         """IMSIC 存在时 CLINT MTIP 仍正常工作."""
         emu = make_aia_emu()
         h = emu.harts[0]
-        emu.clint._mtime = 1000
-        emu.clint._mtimecmp[0] = 500  # mtime >= mtimecmp
-        mip_bits = emu.clint.check_interrupt(0)[1]
+        emu.interrupts.clint._mtime = 1000
+        emu.interrupts.clint._mtimecmp[0] = 500  # mtime >= mtimecmp
+        mip_bits = emu.interrupts.clint.check_interrupt(0)[1]
         assert mip_bits & (1 << 7), "CLINT MTIP should still work"
 
         # MTIP 应通过 check_pending_interrupts 触发实际中断投递
@@ -769,8 +769,10 @@ class TestImsicCoexistence:
         """legacy 模式: PLIC 行为不变, 不创建 IMSIC."""
         cfg = PlatformConfig.basic_machine()
         emu = Emulator(cfg)
-        assert emu.imsic is None, "legacy config should have no IMSIC"
-        assert emu.plic is not None, "legacy config should have PLIC"
+        assert emu.interrupts.imsic is None, (
+            "legacy config should have no IMSIC"
+        )
+        assert emu.interrupts.plic is not None, "legacy config should have PLIC"
         assert emu.harts[0]._imsic is None
         assert emu.harts[0]._plic is not None
 
@@ -778,7 +780,7 @@ class TestImsicCoexistence:
         """IMSIC get_pending_mip 被 check_pending_interrupts 合并到 mip."""
         emu = make_aia_emu()
         h = emu.harts[0]
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 1)  # eidelivery=1
         imsic.csr_write(0, "M", 0xC0, 1 << 10)
@@ -917,13 +919,16 @@ class TestImsicFfiWriteThrough:
         emu = Emulator(make_aia_config(2))
         ev = threading.Event()
         emu._termio = TerminalIO(
-            emu.uart, ev, ext_irq=emu._native_ext_irq, on_irq=emu.irq_sink
+            emu.peripherals.get("uart"),
+            ev,
+            ext_irq=emu._native_ext_irq,
+            on_irq=emu.interrupts.sink,
         )
         emu._init_for_speedup_lib()
 
-        assert emu.imsic is not None
+        assert emu.interrupts.imsic is not None
         assert emu._native.hart_states is not None, "回归测试必须走 native 路径"
-        assert emu.imsic._ffi_states is emu._native.hart_states, (
+        assert emu.interrupts.imsic._ffi_states is emu._native.hart_states, (
             "IMSIC 必须绑定引擎实际读写的同一份 hart 状态数组"
         )
 
@@ -934,9 +939,9 @@ class TestImsicFfiWriteThrough:
         )
 
         # 经 APLIC 注入的外部中断在共享数组上立即可见 (无需等轮边界).
-        emu.imsic.csr_write(0, "S", 0x70, 1)
-        emu.imsic.csr_write(0, "S", 0xC0, 1 << 10)
-        emu.imsic.set_ip_number(0, "S", 10)
+        emu.interrupts.imsic.csr_write(0, "S", 0x70, 1)
+        emu.interrupts.imsic.csr_write(0, "S", 0xC0, 1 << 10)
+        emu.interrupts.imsic.set_ip_number(0, "S", 10)
         assert emu._native.hart_states[0].imsic_s.eip[0] == 1 << 10
 
 
@@ -962,7 +967,7 @@ class TestImsicConfig:
         cfg = PlatformConfig.basic_machine()
         assert cfg.periph.imsic_m_base == configs_gen.IMSIC_M_BASE
         emu = Emulator(cfg)
-        assert emu.imsic is None
+        assert emu.interrupts.imsic is None
 
 
 # ============================================================

@@ -64,9 +64,9 @@ class _Capture:
 
 def _run_lottery(emu: Emulator, cycles: int = _LOTTERY_CYCLES) -> list[str]:
     """运行彩票启动固件, 返回 UART 输出的行列表."""
-    assert emu.uart is not None
+    assert emu.peripherals.get("uart") is not None
     cap = _Capture()
-    emu.uart._tx_callback = cap
+    emu.peripherals.get("uart")._tx_callback = cap
     img = _cached_firmware(_LOTTERY_ELF)
     emu.load_firmware(img)
     for _ in range(cycles):
@@ -122,13 +122,13 @@ class TestUartLineBuffering:
     def test_all_harts_produce_output(self, tmp_path):
         """所有 4 个 hart 都应有输出 — 通过日志文件验证 (控制台必然交错)."""
         emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
-        assert emu.uart is not None
-        emu.uart.set_hart_log_dir(str(tmp_path))
+        assert emu.peripherals.get("uart") is not None
+        emu.peripherals.get("uart").set_hart_log_dir(str(tmp_path))
         img = _cached_firmware(_LOTTERY_ELF)
         emu.load_firmware(img)
         for _ in range(_LOTTERY_CYCLES):
             emu.step()
-        emu.uart.close_logs()
+        emu.peripherals.get("uart").close_logs()
 
         hart_outputs: dict[int, str] = {}
         for hid in range(4):
@@ -146,16 +146,16 @@ class TestUartLineBuffering:
     def test_per_hart_log_files(self, tmp_path):
         """日志文件按 hart 隔离 — 每个 hart 的日志文件含其完整输出."""
         emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
-        assert emu.uart is not None
+        assert emu.peripherals.get("uart") is not None
         cap = _Capture()
-        emu.uart._tx_callback = cap
-        emu.uart.set_hart_log_dir(str(tmp_path))
+        emu.peripherals.get("uart")._tx_callback = cap
+        emu.peripherals.get("uart").set_hart_log_dir(str(tmp_path))
         img = _cached_firmware(_LOTTERY_ELF)
         emu.load_firmware(img)
         for _ in range(_LOTTERY_CYCLES):
             emu.step()
         # UART TXDATA 字节级即时输出, 无需 flush
-        emu.uart.close_logs()
+        emu.peripherals.get("uart").close_logs()
 
         # 各 hart 的日志文件应含其 boot 消息
         hart_outputs: dict[int, str] = {}
@@ -189,13 +189,13 @@ class TestLotteryBoot:
     def _hart_logs(self, tmp_path) -> dict[int, str]:
         """运行彩票启动, 返回每 hart 日志文件内容的 dict."""
         emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
-        assert emu.uart is not None
-        emu.uart.set_hart_log_dir(str(tmp_path))
+        assert emu.peripherals.get("uart") is not None
+        emu.peripherals.get("uart").set_hart_log_dir(str(tmp_path))
         img = _cached_firmware(_LOTTERY_ELF)
         emu.load_firmware(img)
         for _ in range(_LOTTERY_CYCLES):
             emu.step()
-        emu.uart.close_logs()
+        emu.peripherals.get("uart").close_logs()
 
         outputs: dict[int, str] = {}
         for hid in range(4):
@@ -232,14 +232,14 @@ class TestLotteryBoot:
     def test_cold_hart_runs_before_others(self, tmp_path):
         """冷启动 hart 的 running 应出现在自身日志中, 且日志按 hart 隔离."""
         emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
-        assert emu.uart is not None
-        emu.uart.set_hart_log_dir(str(tmp_path))
+        assert emu.peripherals.get("uart") is not None
+        emu.peripherals.get("uart").set_hart_log_dir(str(tmp_path))
         img = _cached_firmware(_LOTTERY_ELF)
         emu.load_firmware(img)
         for _ in range(_LOTTERY_CYCLES):
             emu.step()
         # UART TXDATA 字节级即时输出, 无需 flush
-        emu.uart.close_logs()
+        emu.peripherals.get("uart").close_logs()
         # 找到冷启动 hart
         cold_hart = None
         for hid in range(4):

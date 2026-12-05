@@ -16,7 +16,8 @@ use crate::interrupt::{
 use crate::mem::pmp::{bump_pmp_generation, PMP_L};
 use crate::shared::IrqCtx;
 use crate::state::{
-	exit_reason, read_gpr, riscv_mode, write_gpr, HartState, CFG_AIA, CPU_FREQ_HZ,
+	exit_reason, read_gpr, riscv_mode, write_gpr, HartState, IsaExt, CFG_AIA,
+	CPU_FREQ_HZ,
 };
 use crate::trap::deliver_illegal_instruction;
 
@@ -153,20 +154,22 @@ pub fn cycles_of(state: &HartState) -> u64 {
 /// S 与 U 两个特权级位恒为 1, 因为模拟器无条件实现这两个特权级, 其取值不来自
 /// 扩展开关. 多字母扩展不在 misa 中表达. 取值与 Python 侧
 /// ``utils.isa.encode_misa`` 一致.
-pub fn misa_value(exts: &crate::state::IsaExts) -> u64 {
+pub fn misa_value(exts: &crate::state::IsaExtBits) -> u64 {
+	use crate::state::IsaExt;
+
 	let mut value: u64 = (2 << 62) | (1 << 18) | (1 << 20);
-	for (is_on, letter) in [
-		(exts.is_i, b'i'),
-		(exts.is_m, b'm'),
-		(exts.is_a, b'a'),
-		(exts.is_f, b'f'),
-		(exts.is_d, b'd'),
-		(exts.is_c, b'c'),
-		(exts.is_b, b'b'),
-		(exts.is_h, b'h'),
-		(exts.is_v, b'v'),
+	for (letter, ext) in [
+		(b'i', IsaExt::I),
+		(b'm', IsaExt::M),
+		(b'a', IsaExt::A),
+		(b'f', IsaExt::F),
+		(b'd', IsaExt::D),
+		(b'c', IsaExt::C),
+		(b'b', IsaExt::B),
+		(b'h', IsaExt::H),
+		(b'v', IsaExt::V),
 	] {
-		if is_on {
+		if exts.has(ext) {
 			value |= 1 << (letter - b'a');
 		}
 	}
@@ -332,7 +335,7 @@ pub fn csr_read(ctx: &mut CsrContext, addr: u16) -> (u64, u8) {
         // 平台未声明 sstc 时该 CSR 不存在, 读取产生 IllInstr, 与 Python 侧
         // validate_csr 的判定一致.
         STIMECMP => {
-            if ctx.state.isa_exts.is_sstc { (ctx.state.stimecmp, CSR_OK) }
+            if ctx.state.isa_exts.has(IsaExt::Sstc) { (ctx.state.stimecmp, CSR_OK) }
             else { (0, CSR_ILL) }
         }
 
@@ -507,7 +510,7 @@ pub fn csr_write_masked(
         MSCRATCH => { ctx.state.mscratch = val; CSR_OK }
         MEPC    => {
             // 低位按 IALIGN 取零: 有 C 扩展时只清 bit 0, 否则清 bit 1
-            let mask = if ctx.state.isa_exts.is_c { !1u64 } else { !3u64 };
+            let mask = if ctx.state.isa_exts.has(IsaExt::C) { !1u64 } else { !3u64 };
             ctx.state.mepc = val & mask;
             CSR_OK
         }
@@ -566,7 +569,7 @@ pub fn csr_write_masked(
         SSCRATCH => { ctx.state.sscratch = val; CSR_OK }
         SEPC    => {
             // 低位按 IALIGN 取零: 有 C 扩展时只清 bit 0, 否则清 bit 1
-            let mask = if ctx.state.isa_exts.is_c { !1u64 } else { !3u64 };
+            let mask = if ctx.state.isa_exts.has(IsaExt::C) { !1u64 } else { !3u64 };
             ctx.state.sepc = val & mask;
             CSR_OK
         }
@@ -608,7 +611,7 @@ pub fn csr_write_masked(
         // 平台未声明 sstc 时该 CSR 不存在, 写入产生 IllInstr, 与 Python 侧
         // validate_csr 的判定一致.
         STIMECMP => {
-            if !ctx.state.isa_exts.is_sstc {
+            if !ctx.state.isa_exts.has(IsaExt::Sstc) {
                 return CSR_ILL;
             }
             ctx.state.stimecmp = val;
@@ -917,9 +920,10 @@ pub fn handle_csr(
 			// 仅当 mtimecmp 仍已到期时才推进, 避免覆盖 sbi_timer_process()
 			// 已经设定的未来期限.
 			let cur = ctx.mtime();
-			let cmp =
-				unsafe { &*ctx.clint.timer.mtimecmp.add(ctx.extern_hart_id as usize) }
-					.load(Ordering::Acquire);
+			let cmp = unsafe {
+				&*ctx.clint.timer.mtimecmp.add(ctx.extern_hart_id as usize)
+			}
+			.load(Ordering::Acquire);
 			if cmp <= cur {
 				ctx.bump_mtimecmp(4);
 			}
@@ -985,7 +989,7 @@ mod tests {
 		let mtime_box = Box::new(std::sync::atomic::AtomicU64::new(mtime_val));
 		let mtime_ptr =
 			Box::into_raw(mtime_box) as *const std::sync::atomic::AtomicU64;
-IrqCtx {
+		IrqCtx {
 			timer: crate::shared::TimerCtx {
 				base: 0,
 				mtime: mtime_ptr,
@@ -2075,19 +2079,19 @@ IrqCtx {
 	/// misa 的单字母扩展位取自扩展开关, S 与 U 两位恒置位, MXL 取 RV64.
 	#[test]
 	fn misa_follows_extension_switches() {
-		let mut exts: crate::state::IsaExts = unsafe { std::mem::zeroed() };
+		let mut exts: crate::state::IsaExtBits = unsafe { std::mem::zeroed() };
 		let base = (2u64 << 62) | (1 << 18) | (1 << 20);
 		assert_eq!(misa_value(&exts), base);
 
-		exts.is_i = true;
-		exts.is_m = true;
-		exts.is_c = true;
+		exts.enable(IsaExt::I);
+		exts.enable(IsaExt::M);
+		exts.enable(IsaExt::C);
 		let want = base | (1 << 8) | (1 << 12) | (1 << 2);
 		assert_eq!(misa_value(&exts), want);
 
 		// 多字母扩展不产生 misa 位
-		exts.is_zbb = true;
-		exts.is_sstc = true;
+		exts.enable(IsaExt::Zbb);
+		exts.enable(IsaExt::Sstc);
 		assert_eq!(misa_value(&exts), want);
 	}
 }

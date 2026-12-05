@@ -534,7 +534,11 @@ class TestStoreReplayAfterPageFault:
             with mock.patch(
                 "pyremu.emu.native.run_parallel", wraps=run_parallel
             ) as engine:
-                emu.run(timeout=10)
+                while h.pc not in (end, end + 4):
+                    emu.run(timeout=10)
+                    if h.pc == self.HANDLER:
+                        # 处理函数入口设有断点, 越过之后继续运行.
+                        emu.step()
             assert engine.called, "本用例应经加速执行引擎运行"
         else:
             for _ in range(16):
@@ -644,6 +648,8 @@ class TestCopyToUserFaultCycle:
         flags = 0x10  # U
         if is_present:
             flags |= 0x01 | 0x02  # V | R
+            # 已访问过的页: A/D 已由缺页处理置位, 本组用例只考察跨页与重映射.
+            flags |= 0x40 | 0x80
         if is_writable:
             flags |= 0x04
         return flags
@@ -887,10 +893,10 @@ class TestUserStoreFaultDelegation:
             self.ROOT_PA + 16,
             self._pte(0x8000_0000, 0xCF).to_bytes(8, "little"),
         )
-        # 用户代码页, 权限为可读、可写、可执行并属于用户
+        # 用户代码页: 可读、可写、可执行并属于用户; A/D 已由缺页处理置位.
         bus.write(
             self.L3_PA,
-            self._pte(self.CODE_PA, 0x1F).to_bytes(8, "little"),
+            self._pte(self.CODE_PA, 0xDF).to_bytes(8, "little"),
         )
         # 用户数据页初始没有页表项
         bus.write(self.L3_PA + 8, bytes(8))
@@ -917,7 +923,7 @@ class TestUserStoreFaultDelegation:
         h = emu.harts[0]
         for reg, val in {
             10: self.L3_PA + 8,  # a0: 页表项地址
-            11: self._pte(self.DATA_PA, 0x17),  # a1: V|R|W|U
+            11: self._pte(self.DATA_PA, 0xD7),  # a1: V|R|W|U|A|D
             12: self.U_DATA,  # a2: 存储目标
             13: value,  # a3: 写入值
         }.items():

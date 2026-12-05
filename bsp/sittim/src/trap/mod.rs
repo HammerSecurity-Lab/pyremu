@@ -1,5 +1,6 @@
 //! 陷态分发、陷态栈帧与不可恢复故障的挂起.
 
+pub(crate) mod fatal;
 pub(crate) mod frame;
 pub(crate) mod hang;
 
@@ -73,7 +74,8 @@ pub unsafe extern "C" fn trap_dispatch(
 		};
 		// 有用户处理函数则改为以处理函数地址恢复, 使返回时先进入处理
 		// 函数; 默认处置为终止时本进程就此终结并登记切换目标, 故投递先于切换检查.
-		let next_sepc = proc::deliver_pending(gprs, resume_sepc).unwrap_or(resume_sepc);
+		let next_sepc =
+			proc::deliver_pending(gprs, resume_sepc).unwrap_or(resume_sepc);
 		// syscall 与信号投递都可能已登记线程切换 (clone / futex 阻塞 / exit /
 		// 让出 / 信号终止): 有则记录当前线程现场并激活目标线程.
 		if thread::switch_pending() {

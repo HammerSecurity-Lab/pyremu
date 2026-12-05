@@ -189,7 +189,7 @@ class TestGPIOConfig:
         emu = Emulator(
             make_test_config(gpio_base=GPIO_BASE), bootargs="console=ttySIF0"
         )
-        assert emu.gpio is not None
+        assert emu.peripherals.get("gpio") is not None
         assert emu.bus.is_device_addr(GPIO_BASE)
 
     def test_dtb_contains_gpio_node(self):
@@ -212,7 +212,7 @@ class TestGPIOConfig:
         cfg = make_test_config(gpio_base=GPIO_BASE)
         cfg.periph.gpio_base = 0
         emu = Emulator(cfg, bootargs="console=ttySIF0")
-        assert emu.gpio is None
+        assert emu.peripherals.get("gpio") is None
         assert not emu.bus.is_device_addr(GPIO_BASE)
         fdt = libfdt.Fdt(emu.build_default_dtb())
         with pytest.raises(libfdt.FdtException):

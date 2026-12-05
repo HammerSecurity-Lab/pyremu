@@ -34,16 +34,6 @@ _FALLBACK_TRAP_OFFSETS: tuple[tuple[int, int], ...] = (
 class StackWalkOps(SharedAttrs):
     """栈帧回溯 (backtrace)."""
 
-    # ---- call instruction encoding constants (RV64) ----
-    # C1 quadrant: bits[1:0]=01, bits[15:13]=funct3
-    # C2 quadrant: bits[1:0]=10, bits[15:13]=funct3
-    #
-    # c.jal  (RV64)  funct3=101  quadrant C1  -> jal  x1, imm     [2 B]
-    # c.jalr           funct3=100  quadrant C2  -> jalr x1, rs1, 0  [2 B]
-    # jal              opcode=110_1111,  rd=x1                    [4 B]
-    # jalr             opcode=110_0111,  funct3=000, rd=x1        [4 B]
-    # ----------------------------------------------------------
-
     _C_JAL_MASK: int = 0xE003  # bits[15:13]=101, bits[1:0]=01
     _C_JAL_MATCH: int = 0x2001
 
@@ -608,10 +598,6 @@ class StackWalkOps(SharedAttrs):
             self._pc_frame(frames, entry.trapped_pc, boundary[0], note)
         )
 
-    # ----------------------------------------------------------
-    #  帧标注
-    # ----------------------------------------------------------
-
     def _fmt_frame_where(self, pc: int, color: str) -> str:
         """为帧 PC 构造 '段:函数名' 标注字符串."""
         fn = self._resolve_any_symbol_name(pc) or ""
@@ -624,10 +610,6 @@ class StackWalkOps(SharedAttrs):
         if seg_name:
             return f"[dim]{seg_name}[/]"
         return ""
-
-    # ----------------------------------------------------------
-    #  栈帧命令
-    # ----------------------------------------------------------
 
     @seize_val_err("无效帧号")
     def cmd_frame(self, arg: str | None = None) -> None:

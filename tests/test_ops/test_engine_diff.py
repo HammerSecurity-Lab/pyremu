@@ -276,7 +276,7 @@ class TestNativeXonlyFetch:
         # SSTC: stimecmp=1, mtime 置为 1 -> STIP 立即 pending (native 引擎用
         # stimecmp/mtime 重新评估 STIP, 手工 mip 位会被 sync 覆盖)
         h.csrs["stimecmp"].val = 1
-        emu.clint._mtime = 1
+        emu.interrupts.clint._mtime = 1
         # M-mode trap handler 指向低 VA (identity 映射),
         # 便于失败时观察 trap loop
         h.csrs["mtvec"].val = self.MAN_PA
@@ -326,7 +326,7 @@ class TestNativeXonlyFetch:
         )
         # 关闭 STIP 干扰 (stimecmp 设远未来), 专注数据访问
         h.csrs["stimecmp"].val = 1 << 40
-        emu.clint._mtime = 0
+        emu.interrupts.clint._mtime = 0
         # LoadPageFault (bit 13) 委派 S — 否则同步异常投递到 M 模式写
         # mcause/mtval, scause 不更新 (与 runtime 显式委派页错误的配置一致)
         h.csrs["medeleg"].val |= 1 << 13
@@ -637,7 +637,7 @@ class TestInterruptAtCompressedBoundary:
         h.mstatus_val |= 1 << 1  # SIE
         # 让定时器在进入本轮之前就已到期: STIP 在第一条指令前投递.
         # stimecmp 取 0 表示未使用 sstc 定时器, 故先推进 mtime 再设非零比较值.
-        emu.clint.tick(100)
+        emu.interrupts.clint.tick(100)
         h.csrs["stimecmp"].val = 100
         h.pc = self.PC
         return emu
@@ -665,7 +665,7 @@ class TestInterruptAtCompressedBoundary:
             pc, x5, stimecmp, emu = self._run(is_engine)
             assert x5 == 3, f"{path}: 三条 c.addi 应各执行一次, x5={x5}"
             assert pc == self.END, f"{path}: pc={pc:#x}"
-            assert stimecmp > emu.clint.get_mtime(), (
+            assert stimecmp > emu.interrupts.clint.get_mtime(), (
                 f"{path}: 处理函数应把 stimecmp 推到未来, {stimecmp:#x}"
             )
 
@@ -748,7 +748,7 @@ class TestLongScanLoopWithInterrupts:
         h.gprs[8] = self.BUF
         h.gprs[9] = 0
         h.pc = self.PC
-        emu.clint.tick(1000)
+        emu.interrupts.clint.tick(1000)
         h.csrs["stimecmp"].val = 1000 + self.TICK_GAP
         return emu, sum(buf) & ((1 << 64) - 1)
 

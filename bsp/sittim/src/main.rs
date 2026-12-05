@@ -40,22 +40,28 @@ core::arch::global_asm!(include_str!("entry.S"));
 #[cfg(all(feature = "fpu", target_arch = "riscv64"))]
 core::arch::global_asm!(include_str!("fpu_hw.S"));
 
-/// 阶段一返回给 entry.s 的启动信息。`repr(C)` 确保与汇编的
-/// 寄存器约定一致: satp 映射到 a0, smode_sp 映射到 a1, va_offset 映射到 a2。
+/// 阶段一返回给 entry.s 的启动信息。
 #[repr(C)]
 pub struct BootInfo {
+	/// 存储于a0
 	pub satp: u64,
+	/// 存储于a1
 	pub smode_sp: u64,
+	/// 存储于a2
 	pub va_offset: u64,
 }
 
-/// 未启用mmu时的阶段一入口。启动参数由 *boot_args* 指向。
+/// 未启用mmu时的阶段一入口。
+/// 启动参数由boot_args所指向的内存地址所提供。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn main_before_mmu(
 	ret_boot_info: *mut BootInfo,
 	boot_args: *const BootArgs,
 ) {
 	let args = unsafe { &*boot_args };
+
+	// 批成员的身份与不可恢复故障的处置由批处理实现给出.
+	crate::ta::note_boot_args(args);
 
 	probe_feats::init(args.features);
 
@@ -97,8 +103,8 @@ pub unsafe extern "C" fn main_before_mmu(
 	);
 	context::set_console_quiet(args.flags & SITTIM_BOOT_FLAG_QUIET_CONSOLE != 0);
 
-	// 页池占用映像之后的第一个分区, 与启动副本不共用分区: 页池分配页时会将
-	// 该页清零.
+	// 页池占用映像之后的第一个分区, 与启动副本不共用分区
+	// 页池分配页时会将该页清零.
 	let pool_pa = args.image_base_pa + image_size;
 	let pool_va = ENCLAVE_MAN_VA_START + image_size;
 	let pool_size = args.granted_end_pa() - pool_pa;

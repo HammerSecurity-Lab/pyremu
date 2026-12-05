@@ -14,7 +14,6 @@ from pyremu.core.trap_def import trap_cause_name
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.utils import EXC_NAMES, ip_bits, IRQ_NAMES
 from pyremu.peripheral.power_ctrl import PowerRequest
-from pyremu.platform.devices import stop_request
 from pyremu.utils.str_aux import fmt_instr_count, hex_addr
 
 
@@ -22,14 +21,13 @@ class StatusOps(SharedAttrs):
     """状态和 CSR bitfield 命令."""
 
     def cmd_mode(self) -> None:
-        h = self.hart
+        status = self._backend.hart_status(self._hart_id)
         self._console.print(
-            f"Mode = [bold cyan]{h.mode.name}[/] ({h.mode.value})"
+            f"Mode = [bold cyan]{status.mode}[/] ({status.mode_value})"
         )
 
     def cmd_mstatus(self) -> None:
-        h = self.hart
-        v = h.mstatus_val
+        v = self._backend.hart_status(self._hart_id).mstatus
         fields = [
             ("MIE", (v >> 3) & 1),
             ("MPIE", (v >> 7) & 1),
@@ -56,10 +54,12 @@ class StatusOps(SharedAttrs):
         self._console.print(tbl)
 
     def cmd_mcause(self) -> None:
-        self._show_cause("mcause", self.hart.mcause_val)
+        status = self._backend.hart_status(self._hart_id)
+        self._show_cause("mcause", status.mcause)
 
     def cmd_scause(self) -> None:
-        self._show_cause("scause", self.hart.scause_val)
+        status = self._backend.hart_status(self._hart_id)
+        self._show_cause("scause", status.scause)
 
     def _show_cause(self, name: str, v: int) -> None:
         is_irq = (v >> 63) & 1
@@ -77,10 +77,12 @@ class StatusOps(SharedAttrs):
         self._console.print(tbl)
 
     def cmd_mtvec(self) -> None:
-        self._show_tvec("mtvec", self.hart.mtvec_val)
+        status = self._backend.hart_status(self._hart_id)
+        self._show_tvec("mtvec", status.mtvec)
 
     def cmd_stvec(self) -> None:
-        self._show_tvec("stvec", self.hart.stvec_val)
+        status = self._backend.hart_status(self._hart_id)
+        self._show_tvec("stvec", status.stvec)
 
     def _show_tvec(self, name: str, v: int) -> None:
         mode = v & 0b11
@@ -98,16 +100,16 @@ class StatusOps(SharedAttrs):
         self._console.print(tbl)
 
     def cmd_mip(self) -> None:
-        self._show_ip("mip", self.hart.read_csr_by_name("mip"))
+        self._show_ip("mip", self._backend.read_csr(self._hart_id, "mip"))
 
     def cmd_mie(self) -> None:
-        self._show_ip("mie", self.hart.read_csr_by_name("mie"))
+        self._show_ip("mie", self._backend.read_csr(self._hart_id, "mie"))
 
     def cmd_sip(self) -> None:
-        self._show_ip("sip", self.hart.read_csr_by_name("sip"))
+        self._show_ip("sip", self._backend.read_csr(self._hart_id, "sip"))
 
     def cmd_sie(self) -> None:
-        self._show_ip("sie", self.hart.read_csr_by_name("sie"))
+        self._show_ip("sie", self._backend.read_csr(self._hart_id, "sie"))
 
     def _show_ip(self, name: str, v: int) -> None:
         tbl = Table(title=f"{name} 内部字段", border_style="magenta")
@@ -123,10 +125,12 @@ class StatusOps(SharedAttrs):
         self._console.print(tbl)
 
     def cmd_medeleg(self) -> None:
-        self._show_deleg("medeleg", self.hart.csrs["medeleg"].val, EXC_NAMES)
+        value = self._backend.read_csr(self._hart_id, "medeleg")
+        self._show_deleg("medeleg", value, EXC_NAMES)
 
     def cmd_mideleg(self) -> None:
-        self._show_deleg("mideleg", self.hart.csrs["mideleg"].val, IRQ_NAMES)
+        value = self._backend.read_csr(self._hart_id, "mideleg")
+        self._show_deleg("mideleg", value, IRQ_NAMES)
 
     def _show_deleg(self, name: str, v: int, names: dict[int, str]) -> None:
         tbl = Table(
@@ -154,15 +158,15 @@ class StatusOps(SharedAttrs):
         except ValueError:
             self._err(f"无效 hart ID: {hart_id_str}")
             return
-        if hid < 0 or hid >= self._emu.harts_num:
-            self._err(f"hart ID 超出范围: 0-{self._emu.harts_num - 1}")
+        count = self._backend.hart_count
+        if hid < 0 or hid >= count:
+            self._err(f"hart ID 超出范围: 0-{count - 1}")
             return
         self._show_hart_detail(hid)
 
     def _show_hart_overview(self) -> None:
         """终端对齐的全部 hart 概览表."""
-        harts = self._emu.harts
-        total = len(harts)
+        total = self._backend.hart_count
         active_hart = self._hart_id
 
         tbl = Table(
@@ -175,57 +179,62 @@ class StatusOps(SharedAttrs):
         tbl.add_column("Mode", style="yellow", width=5)
         tbl.add_column("State", width=8)
         tbl.add_column("InstrNum", justify="right")
-        request = stop_request(self._emu.peripherals)
-        for h in harts:
-            mark = "*" if h.id == active_hart else " "
+        request = self._backend.power_request()
+        for index in range(total):
+            status = self._backend.hart_status(index)
+            mark = "*" if status.index == active_hart else " "
             if request is not None:
                 state = "[red]off[/]"
-            elif h._halted:
+            elif status.is_halted:
                 state = "[red]halted[/]"
-            elif h._waiting:
+            elif status.is_waiting:
                 state = "[dim]pending[/]"
             else:
                 state = "[green]running[/]"
-            instr_fmt = fmt_instr_count(h._total_instrs)
+            instr_fmt = fmt_instr_count(status.instr_count)
             tbl.add_row(
                 mark,
-                str(h.id),
-                hex_addr(h.pc),
-                h.mode.name,
+                str(status.index),
+                hex_addr(status.pc),
+                status.mode,
                 state,
                 instr_fmt,
             )
         self._console.print(tbl)
 
     def _show_hart_detail(self, hart_id: int) -> None:
-        h = self._emu.harts[hart_id]
-        request = stop_request(self._emu.peripherals)
+        status = self._backend.hart_status(hart_id)
+        request = self._backend.power_request()
         if request is PowerRequest.SHUTDOWN:
             halted_note = " [red]受调试程序已请求关机[/]"
         elif request is PowerRequest.REBOOT:
             halted_note = " [red]受调试程序已请求复位[/]"
-        elif h._halted:
+        elif status.is_halted:
             halted_note = " [red]已暂停 — 不可恢复陷态[/]"
         else:
             halted_note = ""
-        instr_fmt = fmt_instr_count(h._total_instrs)
+        instr_fmt = fmt_instr_count(status.instr_count)
         tbl = Table(
             title=f"Hart {hart_id}  指令计数: {instr_fmt}{halted_note}",
             border_style="blue",
         )
         tbl.add_column("Field", style="cyan")
         tbl.add_column("Value", style="green")
-        tbl.add_row("PC", hex_addr(h.pc))
-        tbl.add_row("Mode", h.mode.name)
-        tbl.add_row("mstatus", hex_addr(h.mstatus_val))
-        tbl.add_row("mie / mpie / mpp", f"{h.mie}, {h.mpie}, {h.mpp.name}")
-        tbl.add_row("mepc", hex_addr(h.mepc_val))
-        tbl.add_row("mcause", hex_addr(h.mcause_val))
-        tbl.add_row("mtval", hex_addr(h.mtval_val))
-        tbl.add_row("mtvec", hex_addr(h.mtvec_val))
-        tbl.add_row("satp", hex_addr(h.satp_val))
+        tbl.add_row("PC", hex_addr(status.pc))
+        tbl.add_row("Mode", status.mode)
+        tbl.add_row("mstatus", hex_addr(status.mstatus))
+        tbl.add_row(
+            "mie / mpie / mpp",
+            f"{status.mie}, {status.mpie}, {status.mpp}",
+        )
+        tbl.add_row("mepc", hex_addr(status.mepc))
+        tbl.add_row("mcause", hex_addr(status.mcause))
+        tbl.add_row("mtval", hex_addr(status.mtval))
+        tbl.add_row("mtvec", hex_addr(status.mtvec))
+        tbl.add_row("satp", hex_addr(status.satp))
         tbl.add_row(
             "reservation",
-            f"valid={h.reservation_valid}, addr=0x{h.reservation_addr:x}",
+            f"valid={status.reservation_valid}, "
+            f"addr=0x{status.reservation_addr:x}",
         )
         self._console.print(tbl)

@@ -27,6 +27,11 @@ def _read_u64_prop(fdt: libfdt.Fdt, node: int, name: str) -> int:
     return struct.unpack(">Q", bytes(prop))[0]
 
 
+def test_initrd_size_returns_byte_count():
+    """Initrd.size 给出区间的字节数."""
+    assert Initrd(0x9000_0000, 0x9001_0000).size == 0x1_0000
+
+
 def test_dtb_encodes_initrd_range():
     """build_default_dtb 应在 /chosen 写入 initrd 起止 (u64 大端)."""
     cfg = make_test_config(ram_size=RAM_SIZE)

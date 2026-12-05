@@ -3,7 +3,7 @@
 """RISC-V ISA 字符串的解析与编码.
 
 旧式 ``riscv,isa`` 字符串与 ``riscv,isa-extensions`` 扩展名列表都归一为
-小写扩展名列表, 再由该列表给出引擎侧的扩展开关与 misa 的取值.
+小写扩展名列表, 再由该列表给出引擎侧的扩展能力与 misa 的取值.
 """
 
 from __future__ import annotations
@@ -17,41 +17,54 @@ _G_EXPANSION = ("i", "m", "a", "f", "d", "zicsr", "zifencei")
 # s 为监督级扩展. 字母表本身不把这三个字符用作单字母扩展.
 _MULTI_LETTER_START = frozenset("zxs")
 
-# 加速执行引擎侧 IsaExts 结构登记的全部扩展开关: 扩展名到结构字段名.
-# 字段名与顺序必须与 Rust ``state::IsaExts`` 和 ctypes ``IsaExts`` 一致.
+# 加速执行引擎侧 IsaExtBits 登记的全部扩展: 扩展名到登记序号.
+# 序号即 Rust ``state::IsaExt`` 的取值, 同时决定载荷中的 (组号, 位号):
+# 组号为序号整除 64, 位号为序号对 64 取模. 两侧的登记表必须逐项一致.
 # 只登记引擎可能据以判定行为的扩展; 模拟器不解析的其余名称在编码时忽略.
-ISA_EXT_FIELDS: dict[str, str] = {
-    "i": "is_i",
-    "m": "is_m",
-    "a": "is_a",
-    "f": "is_f",
-    "d": "is_d",
-    "c": "is_c",
-    "b": "is_b",
-    "h": "is_h",
-    "v": "is_v",
-    "zicsr": "is_zicsr",
-    "zifencei": "is_zifencei",
-    "zbb": "is_zbb",
-    "zba": "is_zba",
-    "zbs": "is_zbs",
-    "zfh": "is_zfh",
-    "zihpm": "is_zihpm",
-    "zicntr": "is_zicntr",
-    "sstc": "is_sstc",
-    "smaia": "is_smaia",
-    "ssaia": "is_ssaia",
-    "smepmp": "is_smepmp",
+ISA_EXT_IDS: dict[str, int] = {
+    "i": 0,
+    "m": 1,
+    "a": 2,
+    "f": 3,
+    "d": 4,
+    "c": 5,
+    "b": 6,
+    "h": 7,
+    "v": 8,
+    "zicsr": 9,
+    "zifencei": 10,
+    "zbb": 11,
+    "zba": 12,
+    "zbs": 13,
+    "zfh": 14,
+    "zihpm": 15,
+    "zicntr": 16,
+    "sstc": 17,
+    "smaia": 18,
+    "ssaia": 19,
+    "smepmp": 20,
+    "svadu": 21,
 }
 
+# 扩展能力载荷的组数上限, 每组 64 位.
+ISA_EXT_MAX_WORDS = 4
 
-def encode_isa_exts(names: Iterable[str]) -> dict[str, bool]:
-    """把扩展名集合整理为引擎侧 ``IsaExts`` 各字段的取值.
 
-    表中未登记的扩展名 (如厂商扩展) 不影响任何字段.
+def encode_isa_ext_bits(names: Iterable[str]) -> tuple[list[int], int]:
+    """把扩展名集合编码为引擎侧 ``IsaExtBits`` 的载荷与组数.
+
+    返回 (载荷, 使用的组数). 载荷长度为 ``ISA_EXT_MAX_WORDS``; 未登记的扩展名
+    (如厂商扩展) 不影响载荷.
     """
+    words = [0] * ISA_EXT_MAX_WORDS
     present = frozenset(names)
-    return {field: ext in present for ext, field in ISA_EXT_FIELDS.items()}
+    length = 0
+    for name, index in ISA_EXT_IDS.items():
+        if name not in present:
+            continue
+        words[index // 64] |= 1 << (index % 64)
+        length = max(length, index // 64 + 1)
+    return words, length
 
 
 # misa 的 MXL 字段, 取自 bits[63:62]; 取 2 表示 RV64

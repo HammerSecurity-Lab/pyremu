@@ -52,12 +52,12 @@ class TestQemuVirtAiaPreset:
 
     def test_emulator_creates_imsic(self, make_aia_config):
         emu = Emulator(make_aia_config())
-        assert emu.imsic is not None
+        assert emu.interrupts.imsic is not None
         assert emu.harts[0]._imsic is not None
 
     def test_legacy_basic_machine_has_no_imsic(self):
         emu = Emulator(PlatformConfig.basic_machine())
-        assert emu.imsic is None
+        assert emu.interrupts.imsic is None
         assert emu.harts[0]._imsic is None
 
 

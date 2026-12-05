@@ -2,7 +2,7 @@
 
 # 生成到 pyremu/configs_gen.py,
 # 作为 PlatformConfig 与 PeripheralConfig 的字段默认值.
-# 调试器命令行给出的 --harts / --ram / --ram-base 等参数优先于这些默认值.
+# 调试器命令行给出的 --harts / --ram-size / --ram-base 等参数优先于这些默认值.
 
 ## 处理器配置
 # ISA 字符串

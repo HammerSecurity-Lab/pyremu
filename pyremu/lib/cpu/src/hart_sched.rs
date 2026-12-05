@@ -506,6 +506,8 @@ mod tests {
 		state.mode = riscv_mode::U; // U 模式: 需要页表遍历, PMP 为宽松条目
 		state.mmu_mode = 8; // Sv39
 		state.satp = satp;
+		// 本用例校验跨页拆分, 故声明 Svadu 保留硬件置位 A/D.
+		state.isa_exts.enable(crate::state::IsaExt::Svadu);
 		// 把 dtlb 全部置为无效, 强制进行页表遍历.
 		for e in state.dtlb.iter_mut() {
 			*e = TlbEntry::empty();
@@ -561,6 +563,7 @@ mod tests {
 		state.mode = riscv_mode::U;
 		state.mmu_mode = 8;
 		state.satp = satp;
+		state.isa_exts.enable(crate::state::IsaExt::Svadu);
 		for e in state.dtlb.iter_mut() {
 			*e = TlbEntry::empty();
 		}
@@ -630,6 +633,7 @@ mod tests {
 		state.mode = riscv_mode::U;
 		state.mmu_mode = 8;
 		state.satp = satp;
+		state.isa_exts.enable(crate::state::IsaExt::Svadu);
 		for e in state.dtlb.iter_mut() {
 			*e = TlbEntry::empty();
 		}
@@ -658,6 +662,86 @@ mod tests {
 			&pmp,
 		);
 		assert!(!ok, "second page fault must fail the store");
+		assert_eq!(
+			state.mcause,
+			mcause_val(exc_code::ST_PAGE_FAULT, false),
+			"expected StPageFault"
+		);
+		assert_eq!(
+			state.mtval, 0x2000,
+			"mtval must be the second chunk address"
+		);
+		assert_eq!(
+			&ram[0x1ffc..0x2000],
+			&[0xaa, 0xaa, 0xaa, 0xaa],
+			"first page must not be partially written"
+		);
+	}
+
+	/// 跨页写入的第二页只读时, 本次存储不得修改第一页的任何字节.
+	///
+	/// 与第二页未映射的用例相同, 只是第二页的页表项有效但不带写权限. 第二段
+	/// 翻译按缺页终止, mtval 为第二段的虚拟地址.
+	#[test]
+	fn cross_page_write_second_page_read_only_writes_nothing() {
+		const RAM_SIZE: usize = 0x8000;
+		let mut ram = vec![0u8; RAM_SIZE];
+
+		let satp = setup_two_pages(
+			&mut ram,
+			0x1000,
+			0x1000,
+			0x2000,
+			0x3000,
+			crate::mem::translate::PTE_R
+				| crate::mem::translate::PTE_W
+				| crate::mem::translate::PTE_U,
+		);
+		// 第二页的叶子项去掉写权限.
+		let vpn_b = crate::mem::mmu::sv39_decompose_va(0x2000);
+		let l0_off_b = 0x7000usize + ((vpn_b.vpn0 * 8) as usize);
+		let raw_b =
+			u64::from_le_bytes(ram[l0_off_b..l0_off_b + 8].try_into().unwrap());
+		ram[l0_off_b..l0_off_b + 8]
+			.copy_from_slice(&(raw_b & !crate::mem::translate::PTE_W).to_le_bytes());
+
+		for i in 0x1ffc..0x2000 {
+			ram[i] = 0xaa;
+		}
+
+		let mut state: HartState = unsafe { std::mem::zeroed() };
+		state.mode = riscv_mode::U;
+		state.mmu_mode = 8;
+		state.satp = satp;
+		state.isa_exts.enable(crate::state::IsaExt::Svadu);
+		for e in state.dtlb.iter_mut() {
+			*e = TlbEntry::empty();
+		}
+
+		let ctx = WalkCtx {
+			ram: ram.as_mut_ptr(),
+			ram_size: RAM_SIZE as u64,
+			ram_base: 0,
+			shadow_base: 0,
+			shadow_size: 0,
+			tlb_flush_cnt: std::ptr::null(),
+			lr_reserved: std::ptr::null_mut(),
+			harts_num: 1,
+		};
+		let mut _pmp_cfg = vec![0u8; 64];
+		let mut _pmp_addr = vec![0u64; 64];
+		let pmp = make_permissive_pmp(&mut _pmp_cfg, &mut _pmp_addr);
+
+		let ok = write_ram_cross_page(
+			&mut state,
+			&ctx,
+			0x1ffc,
+			0x1ffc,
+			0xcccc_cccc_dddd_dddd,
+			8,
+			&pmp,
+		);
+		assert!(!ok, "a read-only second page must fail the store");
 		assert_eq!(
 			state.mcause,
 			mcause_val(exc_code::ST_PAGE_FAULT, false),

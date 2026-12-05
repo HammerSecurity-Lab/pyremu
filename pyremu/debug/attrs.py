@@ -25,12 +25,11 @@ if TYPE_CHECKING:
     from prompt_toolkit.history import FileHistory
     from rich.console import Console
 
+    from pyremu.debug.backend import TargetBackend
     from pyremu.debug.sym.model import SymAvailItem, SymMod
     from pyremu.debug.types import (
         Breakpoint,
         HartSnapshot,
-        ImageKind,
-        LoadedImage,
         MemoryChange,
         StackFrame,
     )
@@ -40,10 +39,10 @@ if TYPE_CHECKING:
 
 class SharedAttrs:
     _emu: Emulator
+    _backend: TargetBackend
     _hart_id: int
     _image: FirmwareImage | None
     _load_offset: int
-    _bins_images: dict[ImageKind, LoadedImage]
 
     _sym_symbols: dict[str, int] | None
     _sym_symbols_pa: dict[str, int]
@@ -96,10 +95,6 @@ class SharedAttrs:
     _session: PromptSession
 
     _MODE_COLORS: dict[str, str]
-
-    _stdin_forward: bool
-    _stdin_fd: int
-    _saved_term_attrs: Any
 
     if TYPE_CHECKING:
 

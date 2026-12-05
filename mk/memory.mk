@@ -10,15 +10,15 @@ PROG_CNT             ?= 0x80000000
 # 设备树的位置由本次启动是否经过引导只读存储器决定. 当未注册rom或复位地址不在
 # [rom_base, rom_base + rom_size) 这一范围内时,
 # 	由模拟器把设备树设置到 RAM中，地址为 ram_base + ram_size - RAM_DTB_OFFSET
-# 	相应地，预加载载荷的默认注入地址为 ram_base + ram_size - RAM_PRELOAD_OFFSET
+# 	initramfs 的默认放置上界为 ram_base + ram_size - RAM_INITRD_TOP_OFFSET,
+# 	低于设备树的起始地址; 预加载载荷的位置由调用方给出, 调试器使用 --preload PATH:ADDR.
 # 复位地址落在该窗口内时, 设备树随该存储器
 # 的镜像位于 rom_base + ROM_DTB_OFFSET.
-RAM_DTB_OFFSET     ?= 0x10000
-RAM_PRELOAD_OFFSET ?= 0x20000
+RAM_DTB_OFFSET        ?= 0x10000
+RAM_INITRD_TOP_OFFSET ?= 0x20000
 
 # 确保 Linux 内核线性映射排除该区域, 避免内核分配器使用固件、可信应用所处物理内存区域而产生访问陷态.
 RESERVED_MEM_BASE    ?= 0x83000000
-
 # 2.25 GiB. ram 须不小于 6G, 以留出内核与根文件系统的空间.
 RESERVED_MEM_SIZE    ?= 0x90000000
 

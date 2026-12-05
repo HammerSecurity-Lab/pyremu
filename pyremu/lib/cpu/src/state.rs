@@ -113,64 +113,130 @@ impl ImsicFile {
 	}
 }
 
-/// 本 hart 声明的扩展开关, 每项一个布尔字段.
-#[repr(C)]
-pub struct IsaExts {
-	pub is_i: bool,
-	pub is_m: bool,
-	pub is_a: bool,
-	pub is_f: bool,
-	pub is_d: bool,
-	pub is_c: bool,
-	pub is_b: bool,
-	pub is_h: bool,
-	pub is_v: bool,
-	pub is_zicsr: bool,
-	pub is_zifencei: bool,
-	pub is_zbb: bool,
-	pub is_zba: bool,
-	pub is_zbs: bool,
-	pub is_zfh: bool,
-	pub is_zihpm: bool,
-	pub is_zicntr: bool,
-	pub is_sstc: bool,
-	pub is_smaia: bool,
-	pub is_ssaia: bool,
-	pub is_smepmp: bool,
+/// 本 hart 声明的扩展标识.
+///
+/// 取值同时是扩展在登记表中的下标. 新增扩展只追加到表尾, 已发布的取值不再复用;
+/// 删除扩展时保留其位置与位号.
+pub enum IsaExt {
+	I = 0,
+	M = 1,
+	A = 2,
+	F = 3,
+	D = 4,
+	C = 5,
+	B = 6,
+	H = 7,
+	V = 8,
+	Zicsr = 9,
+	Zifencei = 10,
+	Zbb = 11,
+	Zba = 12,
+	Zbs = 13,
+	Zfh = 14,
+	Zihpm = 15,
+	Zicntr = 16,
+	Sstc = 17,
+	Smaia = 18,
+	Ssaia = 19,
+	Smepmp = 20,
+	Svadu = 21,
 }
 
-#[cfg(test)]
-impl IsaExts {
-	/// 全部扩展开关打开的取值.
-	///
-	/// 实际运行时该字段由 Python 侧按平台 ISA 编组; 直接调用引擎的用例在
-	/// ``HartState`` 清零后缺少这一步, 需要显式取本值, 否则可选扩展的指令会
-	/// 被判为不存在.
-	pub fn all_enabled() -> Self {
-		IsaExts {
-			is_i: true,
-			is_m: true,
-			is_a: true,
-			is_f: true,
-			is_d: true,
-			is_c: true,
-			is_b: true,
-			is_h: true,
-			is_v: true,
-			is_zicsr: true,
-			is_zifencei: true,
-			is_zbb: true,
-			is_zba: true,
-			is_zbs: true,
-			is_zfh: true,
-			is_zihpm: true,
-			is_zicntr: true,
-			is_sstc: true,
-			is_smaia: true,
-			is_ssaia: true,
-			is_smepmp: true,
+/// 登记的全部扩展数.
+pub const ISA_EXT_COUNT: usize = IsaExt::Svadu as usize + 1;
+
+/// 扩展能力的载荷组数上限, 每组 64 位.
+pub const ISA_EXT_MAX_WORDS: usize = 4;
+
+/// 扩展标识到 (组号, 位号) 的登记表, 下标为 `IsaExt` 的取值.
+///
+/// 组号与位号一经发布不再复用; 删除扩展时保留其位置.
+pub const ISA_EXT_PLACEMENT: [(u8, u8); ISA_EXT_COUNT] = [
+	(0, 0),  // I
+	(0, 1),  // M
+	(0, 2),  // A
+	(0, 3),  // F
+	(0, 4),  // D
+	(0, 5),  // C
+	(0, 6),  // B
+	(0, 7),  // H
+	(0, 8),  // V
+	(0, 9),  // Zicsr
+	(0, 10), // Zifencei
+	(0, 11), // Zbb
+	(0, 12), // Zba
+	(0, 13), // Zbs
+	(0, 14), // Zfh
+	(0, 15), // Zihpm
+	(0, 16), // Zicntr
+	(0, 17), // Sstc
+	(0, 18), // Smaia
+	(0, 19), // Ssaia
+	(0, 20), // Smepmp
+	(0, 21), // Svadu
+];
+
+/// 本 hart 的扩展能力: 按 64 位分组的载荷与使用的组数.
+///
+/// `len` 为载荷中有效的组数; 组号不小于 `len` 的扩展一律视为未声明.
+#[repr(C)]
+pub struct IsaExtBits {
+	pub words: [u64; ISA_EXT_MAX_WORDS],
+	pub len: u32,
+}
+
+impl IsaExtBits {
+	/// 按登记序号查询一位. 序号越界或组号超出 `len` 时返回假.
+	#[inline]
+	fn has_index(&self, index: usize) -> bool {
+		let Some(&(word, bit)) = ISA_EXT_PLACEMENT.get(index) else {
+			return false;
+		};
+		let word = word as usize;
+		word < self.len as usize && (self.words[word] >> bit) & 1 != 0
+	}
+
+	/// 该扩展是否已声明.
+	#[inline]
+	pub fn has(&self, ext: IsaExt) -> bool {
+		self.has_index(ext as usize)
+	}
+
+	#[cfg(test)]
+	pub fn none() -> Self {
+		IsaExtBits {
+			words: [0; ISA_EXT_MAX_WORDS],
+			len: 0,
 		}
 	}
+
+	#[cfg(test)]
+	pub fn all_enabled() -> Self {
+		IsaExtBits {
+			words: [u64::MAX; ISA_EXT_MAX_WORDS],
+			len: ISA_EXT_MAX_WORDS as u32,
+		}
+	}
+
+	#[cfg(test)]
+	pub fn enable(&mut self, ext: IsaExt) {
+		let (word, bit) = ISA_EXT_PLACEMENT[ext as usize];
+		self.words[word as usize] |= 1 << bit;
+		if self.len <= word as u32 {
+			self.len = word as u32 + 1;
+		}
+	}
+}
+
+/// 查询扩展能力载荷中的一位, 供 Python 侧核对编组结果.
+///
+/// `index` 为扩展的登记序号; 越界时返回 0.
+#[no_mangle]
+pub extern "C" fn isa_ext_bits_has(bits: *const IsaExtBits, index: u32) -> u32 {
+	if bits.is_null() {
+		return 0;
+	}
+	u32::from(unsafe { &*bits }.has_index(index as usize))
 }
 
 //  每个 hart 的状态
@@ -260,7 +326,7 @@ pub struct HartState {
 	pub dtlb_misses: u64,
 
 	// 逐轮编组不重复写入, 引擎也不回写.
-	pub isa_exts: IsaExts,
+	pub isa_exts: IsaExtBits,
 
 	// 位 9 的读出值是本字段与外部中断线的或. ``mip`` 的位 9 保存外部中断线的
 	// 取值, 由 IMSIC、PLIC 与 ext_irq 的同步路径更新; 写入 mip 不改变该线.
@@ -337,16 +403,26 @@ mod tests {
 		assert_eq!(size_of::<ImsicFile>(), 544);
 	}
 
-	/// 扩展的字段偏移必须与 Python 侧 ``IsaExtsC`` 逐一对应; 两侧的
-	/// 字段总数、每项宽度与字段顺序若不相符, 引擎则会读到其他扩展上.
+	/// 扩展能力的载荷与组数必须与 Python 侧 ctypes 定义逐一对应; 两侧的
+	/// 组数、载荷宽度与位序任一不符, 引擎读到的开关就会落到其他扩展上.
 	#[test]
-	fn isa_exts_offsets() {
-		assert_eq!(size_of::<IsaExts>(), 21);
-		assert_eq!(align_of::<IsaExts>(), 1);
-		assert_eq!(offset_of!(IsaExts, is_i), 0);
-		assert_eq!(offset_of!(IsaExts, is_zicsr), 9);
-		assert_eq!(offset_of!(IsaExts, is_sstc), 17);
-		assert_eq!(offset_of!(IsaExts, is_smepmp), 20);
+	fn isa_ext_bits_layout() {
+		assert_eq!(size_of::<IsaExtBits>(), 40);
+		assert_eq!(align_of::<IsaExtBits>(), 8);
+		assert_eq!(offset_of!(IsaExtBits, words), 0);
+		assert_eq!(offset_of!(IsaExtBits, len), 32);
+	}
+
+	/// 登记表的组号与位号不得重复, 且必须落在载荷容量之内.
+	#[test]
+	fn isa_ext_placement_is_valid() {
+		let mut seen = [false; ISA_EXT_MAX_WORDS * 64];
+		for (word, bit) in ISA_EXT_PLACEMENT {
+			let index = word as usize * 64 + bit as usize;
+			assert!(index < seen.len(), "placement {word}:{bit} out of capacity");
+			assert!(!seen[index], "placement {word}:{bit} duplicated");
+			seen[index] = true;
+		}
 	}
 
 	#[test]
@@ -413,29 +489,7 @@ mod tests {
 			itlb_misses: 0,
 			dtlb_hits: 0,
 			dtlb_misses: 0,
-			isa_exts: IsaExts {
-				is_i: false,
-				is_m: false,
-				is_a: false,
-				is_f: false,
-				is_d: false,
-				is_c: false,
-				is_b: false,
-				is_h: false,
-				is_v: false,
-				is_zicsr: false,
-				is_zifencei: false,
-				is_zbb: false,
-				is_zba: false,
-				is_zbs: false,
-				is_zfh: false,
-				is_zihpm: false,
-				is_zicntr: false,
-				is_sstc: false,
-				is_smaia: false,
-				is_ssaia: false,
-				is_smepmp: false,
-			},
+			isa_exts: IsaExtBits::none(),
 			software_seip: 0,
 		};
 		if crate::CFG_AIA {

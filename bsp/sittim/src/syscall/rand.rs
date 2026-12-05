@@ -80,7 +80,10 @@ fn fill_fallback(out: &mut [u8]) {
 
 //  getrandom (278)
 
-/// getrandom: 参数 (Linux rv64) 为 buf = a0, buflen = a1, flags = a2。
+/// getrandom, 参数 (Linux rv64):
+///   a0 = buf,
+///   a1 = buflen,
+///   a2 = flags.
 /// 返回写入的字节数。
 ///
 /// 载荷的缓冲区是只在其自身页表中有效的 U 模式虚拟地址, M-mode 无法换算, 故逐块

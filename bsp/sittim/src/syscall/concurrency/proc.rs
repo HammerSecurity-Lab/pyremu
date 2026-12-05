@@ -253,9 +253,14 @@ pub fn is_process_clone(flags: u64) -> bool {
 
 /// 进程式 clone: 复制当前地址空间, 建立新进程并把当前线程现场作为其首个线程。
 ///
-/// 参数与线程式 clone 相同 (Linux rv64 clone): flags = a0, stack = a1, ptid = a2,
-/// tls = a3, ctid = a4。fork 语义下 stack 为 0, 子进程沿用父进程的用户 sp; 子线程
-/// 现场为父帧拷贝, 仅把 a0 改写为 0 (子进程中 clone 返回 0)。
+/// 参数与线程式 clone 相同 (Linux rv64 clone):
+///   a0 = flags,
+///   a1 = stack,
+///   a2 = ptid,
+///   a3 = tls,
+///   a4 = ctid.
+/// fork 语义下 stack 为 0, 子进程沿用父进程的用户 sp; 子线程现场为父帧拷贝,
+/// 仅把 a0 改写为 0 (子进程中 clone 返回 0)。
 ///
 /// 返回新进程的对用户可见标识; 失败返回负 errno。
 pub fn clone_process(gprs: &TrapGprs, flags: u64) -> u64 {
@@ -355,9 +360,13 @@ pub fn exit_group_current(code: u64) -> u64 {
 
 /// wait4 (260)。
 ///
-/// 参数: pid = a0, status = a1, options = a2, rusage = a3。回收一个已退出的
-/// 子进程并回写其退出状态; 无已退出的子进程时, 若仍有存活子进程则阻塞等待,
-/// WNOHANG 置位时立即返回 0; 完全没有子进程时返回 -ECHILD。
+/// 参数:
+///   a0 = pid,
+///   a1 = status,
+///   a2 = options,
+///   a3 = rusage.
+/// 回收一个已退出的子进程并回写其退出状态; 无已退出的子进程时, 若仍有存活子进程
+/// 则阻塞等待, WNOHANG 置位时立即返回 0; 完全没有子进程时返回 -ECHILD。
 ///
 /// 阻塞经线程的等待地址实现: 本线程置为阻塞后调度到子进程, 子进程退出时按父进程
 /// 的等待地址唤醒。被唤醒后需要重新扫描子进程, 故本系统调用在登记切换的同时请求
@@ -599,7 +608,10 @@ fn from_ticks(ticks: u64) -> (u64, u64) {
 	arith::ticks_to_sec_usec(ticks, TIMER_FREQ_NONZERO)
 }
 
-/// setitimer (103): 参数为 which = a0, new_value = a1, old_value = a2。
+/// setitimer (103).
+///   a0 = which,
+///   a1 = new_value,
+///   a2 = old_value.
 ///
 /// musl 的 alarm() 即经本接口实现, 故此处同时是 alarm 的实现。
 pub fn setitimer(which: u64, new_value: u64, old_value: u64) -> u64 {
@@ -680,30 +692,45 @@ pub fn getppid_handler() -> u64 {
 	getppid()
 }
 
-/// wait4 (260): 参数 (Linux rv64) 为 pid = a0, status = a1, options = a2,
-/// rusage = a3。rusage 本运行时不写。
+/// wait4 (260), 参数 (Linux rv64):
+///   a0 = pid,
+///   a1 = status,
+///   a2 = options,
+///   a3 = rusage.
+/// rusage 本运行时不写。
 pub fn wait4_handler(pid: u64, status: u64, options: u64, _rusage: u64) -> u64 {
 	wait4(pid, status, options)
 }
 
-/// setitimer (103): 参数 (Linux rv64) 为 which = a0, new_value = a1,
-/// old_value = a2。
+/// setitimer (103), 参数 (Linux rv64):
+///   a0 = which,
+///   a1 = new_value,
+///   a2 = old_value.
 pub fn setitimer_handler(which: u64, new_value: u64, old_value: u64) -> u64 {
 	setitimer(which, new_value, old_value)
 }
 
-/// kill (129): pid = a0, sig = a1。本运行时以进程为信号的处置单位, 目标进程的
-/// 任一线程返回 U 模式之前即可取走信号。
+/// kill (129).
+///   a0 = pid,
+///   a1 = sig.
+/// 本运行时以进程为信号的处置单位, 目标进程的任一线程返回 U 模式之前即可取走信号。
 pub fn kill_handler(pid: u64, sig: u64) -> u64 {
 	kill(pid, sig)
 }
 
-/// tkill (130): tid = a0, sig = a1。本运行时不区分线程标识与进程标识, 按进程处理。
+/// tkill (130).
+///   a0 = tid,
+///   a1 = sig.
+/// 本运行时不区分线程标识与进程标识, 按进程处理。
 pub fn tkill_handler(tid: u64, sig: u64) -> u64 {
 	kill(tid, sig)
 }
 
-/// tgkill (131): tgid = a0, tid = a1, sig = a2。以线程组标识确定目标进程。
+/// tgkill (131).
+///   a0 = tgid,
+///   a1 = tid,
+///   a2 = sig.
+/// 以线程组标识确定目标进程。
 ///
 /// 这是 musl abort() 的必经之路: 它先 raise(SIGABRT), 若信号被处理函数拦下且
 /// 处理函数返回, 才落到 a_crash()。若此处返回 ENOSYS, abort 直接走到 a_crash,
@@ -712,9 +739,12 @@ pub fn tgkill_handler(tgid: u64, _tid: u64, sig: u64) -> u64 {
 	kill(tgid, sig)
 }
 
-/// rt_sigaction (134): 参数 (Linux rv64) 为 sig = a0, new_action = a1,
-/// old_action = a2, sigsetsize = a3。sigsetsize 只描述信号集合宽度, 本运行时不读
-/// new_action 的 mask 栏, 故不参与处理。
+/// rt_sigaction (134), 参数 (Linux rv64):
+///   a0 = sig,
+///   a1 = new_action,
+///   a2 = old_action,
+///   a3 = sigsetsize.
+/// sigsetsize 只描述信号集合宽度, 本运行时不读 new_action 的 mask 栏.
 pub fn sigaction_handler(
 	sig_num: u64,
 	new_action: u64,
@@ -724,8 +754,11 @@ pub fn sigaction_handler(
 	sigaction(sig_num, new_action, old_action)
 }
 
-/// rt_sigprocmask (135): 参数 (Linux rv64) 为 how = a0, set = a1, oldset = a2,
-/// sigsetsize = a3。
+/// rt_sigprocmask (135), 参数 (Linux rv64):
+///   a0 = how,
+///   a1 = set,
+///   a2 = oldset,
+///   a3 = sigsetsize.
 ///
 /// 非法的 how 返回 EINVAL, 这是 libunwind 判断地址可读性的依赖 —— 它以 ~0 充当
 /// how 调用本接口, 断言该调用必然失败并置 errno

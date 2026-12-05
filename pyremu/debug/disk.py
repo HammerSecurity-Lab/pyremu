@@ -68,7 +68,7 @@ class DiskViewOps(SharedAttrs):
 
     def _attached_disk_path(self) -> str:
         """已挂载的 virtio-blk 镜像路径; 未挂载时返回空串."""
-        blk = self._emu.virtio_blk
+        blk = self._emu.peripherals.get("virtio_blk")
         return blk.image_path if blk is not None else ""
 
     def _print_image_summary(self, path: str, layout: DiskLayout) -> None:
@@ -92,7 +92,7 @@ class DiskViewOps(SharedAttrs):
             (f"{unit}数", f"{blocks:,}"),
             (f"空闲{unit}", free_text),
         ]
-        blk = self._emu.virtio_blk
+        blk = self._emu.peripherals.get("virtio_blk")
         if blk is not None and blk.image_path == path:
             rows.append(("挂载方式", "只读" if blk.read_only else "读写"))
         tbl = Table(title="磁盘映像", border_style="blue", show_header=False)

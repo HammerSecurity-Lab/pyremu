@@ -21,7 +21,7 @@ from pyremu.platform import (
     PlatformConfig,
     PlatformParams,
 )
-from pyremu.platform.assembly import enable_missing_block_device
+from pyremu.platform.chip_config import add_missing_block_device
 from pyremu.utils import dev_tree
 from pyremu.utils.str_aux import parse_size
 
@@ -128,7 +128,7 @@ def resolve_platform(
         if chip.rom is not None:
             tree_rom_base = chip.rom.base
             tree_rom_size = chip.rom.size
-    cli_ram_size = parse_size(ns.ram) if ns.ram is not None else None
+    cli_ram_size = parse_size(ns.ram_size) if ns.ram_size is not None else None
     requested_harts = max(1, pick(ns.harts, tree_harts, default=1))
     if chip is not None:
         requested_harts = min(requested_harts, max(1, chip.harts_num))
@@ -171,7 +171,7 @@ def build_peripheral_config(
     disk_image = resolve_disk_image(ns, chip)
     if chip is not None:
         periph = periph_from_chip(chip)
-        enable_missing_block_device(periph, chip, platform)
+        add_missing_block_device(periph, chip, platform)
         return periph, ns.bootargs, disk_image
     periph = PeripheralConfig()
     if not disk_image or ns.bootargs is not None:

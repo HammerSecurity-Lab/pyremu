@@ -20,7 +20,7 @@ phony =
 OUT_DIR  = bin
 PROGRAMS = tee_stress tee_max_online tee_concurrent_enter tee_multi_payload \
            tee_batch_enclaves tee_ecall_regress tee_concurrent tee_test
-PAYLOADS = stress_payload hello_payload multi_payload
+PAYLOADS = stress_payload hello_payload multi_payload blocking_payload
 
 BINS     = $(addprefix $(OUT_DIR)/, $(PROGRAMS))
 PAY_BINS = $(addprefix $(OUT_DIR)/, $(PAYLOADS))
@@ -38,19 +38,23 @@ MULTI_MANIFEST = $(OUT_DIR)/tee_multi_payload.manifest
 MANIFEST_ITEMS = $(OUT_DIR)/hello_payload $(OUT_DIR)/multi_payload \
                  $(OUT_DIR)/multi_payload
 
-# 批次飞地的默认清单: 同一份 multi_payload 重复 3、10、100 与 1000 次.
-# 1000 项超出内存池容量, 回归用它验证提交被原子拒绝. 载荷阶段生成随机清单时,
-# 3、10、100 三档会被改写为从 fn_apps 选中项循环取用的清单与项名列表.
-BATCH_MANIFESTS = $(foreach n,3 10 100 1000,$(OUT_DIR)/tee_batch_enclaves_$(n).manifest)
+# 批次飞地的默认清单: 同一份 multi_payload 重复 3、10、100、256 与 1000 次.
+# 256 项在成员数上限以内但超出池容量, 验证按分区数拒绝; 1000 项超出成员数上限.
+# 载荷阶段生成随机清单时, 各档会被改写为从 fn_apps 选中项循环取用的清单与
+# 项名列表.
+BATCH_MANIFESTS = $(foreach n,3 10 100 256 1000,$(OUT_DIR)/tee_batch_enclaves_$(n).manifest)
+
+# 阻塞载荷的清单: 批成员无人恢复, 这一项只能以整批失败并终止本成员结束.
+BLOCKING_MANIFEST = $(OUT_DIR)/tee_batch_enclaves_blocking.manifest
 
 all: $(BINS) $(PAY_BINS)
 phony += all
 
-manifest: $(MULTI_MANIFEST) $(BATCH_MANIFESTS)
+manifest: $(MULTI_MANIFEST) $(BATCH_MANIFESTS) $(BLOCKING_MANIFEST)
 phony += manifest
 
-# 签名工具是宿主程序, 在它自己的目录下构建. cargo 按当前目录向上寻找配置,
-# 从本目录调用会读到别处的目标三元组.
+# 签名工具是宿主程序, 在它自己的目录下构建.
+# cargo 按当前目录向上寻找配置, 从本目录调用会读到别处的目标三元组.
 $(SIGN_TOOL): FORCE
 	cd $(SIGN_DIR) && $(CARGO) build --release --target x86_64-unknown-linux-gnu
 
@@ -62,6 +66,9 @@ $(MULTI_MANIFEST): $(MANIFEST_ITEMS) $(SIGN_TOOL)
 
 $(OUT_DIR)/tee_batch_enclaves_%.manifest: $(OUT_DIR)/multi_payload $(SIGN_TOOL)
 	$(SIGN_TOOL) manifest-repeat $(SIGN_KEY) $@ $* $(OUT_DIR)/multi_payload
+
+$(BLOCKING_MANIFEST): $(OUT_DIR)/blocking_payload $(SIGN_TOOL)
+	$(SIGN_TOOL) manifest $(SIGN_KEY) $@ $(OUT_DIR)/blocking_payload
 
 # 随机多载荷清单: 从映像内的 /eval/fn_apps 选取, 由 local-build.sh 在载荷阶段
 # 安装完 fn_apps 之后调用. 该阶段的载荷集合已经确定, 工具阶段签名的清单看不到它.
@@ -76,7 +83,6 @@ random-manifest: $(SIGN_TOOL)
 		$(RANDOM_COUNT) "$(RANDOM_OUT_DIR)"
 phony += random-manifest
 
-# ---- 宿主程序 (glibc) ----
 # 宿主程序共用 common/host_util.c 中的辅助函数
 HOST_COMMON = $(EVAL_INCLUDE)/host_util.c $(EVAL_INCLUDE)/host_util.h \
               $(EVAL_INCLUDE)/tee_host.c $(EVAL_INCLUDE)/tee_host.h \
@@ -107,6 +113,11 @@ $(OUT_DIR)/hello_payload: payload/hello_payload.c
 		$< -o $@
 
 $(OUT_DIR)/multi_payload: payload/multi_payload.c
+	@mkdir -p $(@D)
+	$(MUSL_CC) $(MUSL_CFLAGS) -I$(EVAL_INCLUDE) -fuse-ld=lld $(MUSL_LDLIBS) \
+		$< -o $@
+
+$(OUT_DIR)/blocking_payload: payload/blocking_payload.c
 	@mkdir -p $(@D)
 	$(MUSL_CC) $(MUSL_CFLAGS) -I$(EVAL_INCLUDE) -fuse-ld=lld $(MUSL_LDLIBS) \
 		$< -o $@

@@ -2,7 +2,7 @@
 
 use super::tlb::{tlb_set, tlb_slot, TLB_SETS, TLB_WAYS};
 use super::*;
-use crate::state::TlbEntry;
+use crate::state::{IsaExt, TlbEntry};
 
 /// 在 `ram` 中建立最小页表, 返回 satp 取值.
 /// L2 表位于偏移 0x0, L1 表位于 0x1000, L0 表位于 0x2000.
@@ -47,6 +47,8 @@ fn walk_with_no_pmp(
 ) -> Option<TranslateResult> {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
 	state.mode = riscv_mode::M;
+	// 本组用例校验置位 A/D 之后的映射结果, 故声明 Svadu 保留硬件更新.
+	state.isa_exts.enable(IsaExt::Svadu);
 	let pmp = no_pmp();
 	sv39_walk(ctx, &state, &pmp, satp, va, rwx).unwrap()
 }
@@ -62,6 +64,7 @@ fn walk_with_mstatus(
 	let mut state: HartState = unsafe { std::mem::zeroed() };
 	state.mode = riscv_mode::M;
 	state.mstatus = mstatus;
+	state.isa_exts.enable(IsaExt::Svadu);
 	let pmp = no_pmp();
 	sv39_walk(ctx, &state, &pmp, satp, va, rwx).unwrap()
 }
@@ -306,7 +309,157 @@ fn sv39_walk_sets_d_bit_on_write() {
 	);
 }
 
-/// 硬件只在叶子页表项上置位 A 位与 D 位.
+/// 未声明 Svadu 时, 读取 A=0 的叶子项按缺页处理, 且不写页表.
+#[test]
+fn no_svadu_read_of_clean_page_faults() {
+	let mut ram = vec![0u8; 0x3000];
+	let satp = setup_4k_page_table(&mut ram, 0x1000, 0x8000_0000, PTE_R | PTE_W);
+	let vpn = sv39_decompose_va(0x1000);
+	let l0_off = 0x2000usize + (vpn.vpn0 * 8) as usize;
+	let before = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
+	let ctx = WalkCtx {
+		ram: ram.as_mut_ptr(),
+		ram_size: ram.len() as u64,
+		ram_base: 0,
+		shadow_base: 0,
+		shadow_size: 0,
+		tlb_flush_cnt: std::ptr::null(),
+		lr_reserved: std::ptr::null_mut(),
+		harts_num: 1,
+	};
+
+	let mut state: HartState = unsafe { std::mem::zeroed() };
+	state.mode = riscv_mode::M;
+	let walk = sv39_walk(&ctx, &state, &no_pmp(), satp, 0x1000, rwx_read()).unwrap();
+	assert!(walk.is_none(), "A=0 must page fault without Svadu");
+	let after = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
+	assert_eq!(after, before, "the walk must not set A/D without Svadu");
+}
+
+/// 未声明 Svadu 时, 写 A=1 且 D=0 的叶子项按缺页处理, 且不置位 D.
+#[test]
+fn no_svadu_write_without_dirty_faults() {
+	let mut ram = vec![0u8; 0x3000];
+	let satp =
+		setup_4k_page_table(&mut ram, 0x2000, 0x8000_1000, PTE_R | PTE_W | PTE_A);
+	let vpn = sv39_decompose_va(0x2000);
+	let l0_off = 0x2000usize + (vpn.vpn0 * 8) as usize;
+	let before = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
+	let ctx = WalkCtx {
+		ram: ram.as_mut_ptr(),
+		ram_size: ram.len() as u64,
+		ram_base: 0,
+		shadow_base: 0,
+		shadow_size: 0,
+		tlb_flush_cnt: std::ptr::null(),
+		lr_reserved: std::ptr::null_mut(),
+		harts_num: 1,
+	};
+
+	let mut state: HartState = unsafe { std::mem::zeroed() };
+	state.mode = riscv_mode::M;
+	let walk =
+		sv39_walk(&ctx, &state, &no_pmp(), satp, 0x2000, rwx_write()).unwrap();
+	assert!(
+		walk.is_none(),
+		"a clean page must fault on a store without Svadu"
+	);
+	let after = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
+	assert_eq!(after, before, "the walk must not set D without Svadu");
+}
+
+/// 未声明 Svadu 时, A/D 已满足的访问成功, 且不写页表.
+#[test]
+fn no_svadu_access_with_satisfied_ad_does_not_write_pte() {
+	let mut ram = vec![0u8; 0x3000];
+	let satp = setup_4k_page_table(
+		&mut ram,
+		0x3000,
+		0x8000_2000,
+		PTE_R | PTE_W | PTE_A | PTE_D,
+	);
+	let vpn = sv39_decompose_va(0x3000);
+	let l0_off = 0x2000usize + (vpn.vpn0 * 8) as usize;
+	let before = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
+	let ctx = WalkCtx {
+		ram: ram.as_mut_ptr(),
+		ram_size: ram.len() as u64,
+		ram_base: 0,
+		shadow_base: 0,
+		shadow_size: 0,
+		tlb_flush_cnt: std::ptr::null(),
+		lr_reserved: std::ptr::null_mut(),
+		harts_num: 1,
+	};
+
+	let mut state: HartState = unsafe { std::mem::zeroed() };
+	state.mode = riscv_mode::M;
+	let walk =
+		sv39_walk(&ctx, &state, &no_pmp(), satp, 0x3000, rwx_write()).unwrap();
+	assert!(walk.is_some(), "a satisfied entry must translate");
+	let after = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
+	assert_eq!(after, before, "no PTE write is needed when A/D are set");
+}
+
+/// 未声明 Svadu 时, TLB 命中同样按条目保存的 A/D 复核: 由读访问建立的条目尚无
+/// D 位, 其后的写访问按缺页处理; 页表置位 D 并标记条目陈旧之后写访问成功.
+#[test]
+fn no_svadu_tlb_hit_requires_dirty_for_write() {
+	let mut ram = vec![0u8; 0x3000];
+	let satp = setup_4k_page_table(&mut ram, 0x4000, 0x8000_3000, PTE_R | PTE_W);
+	let vpn = sv39_decompose_va(0x4000);
+	let l0_off = 0x2000usize + (vpn.vpn0 * 8) as usize;
+	let ctx = WalkCtx {
+		ram: ram.as_mut_ptr(),
+		ram_size: ram.len() as u64,
+		ram_base: 0,
+		shadow_base: 0,
+		shadow_size: 0,
+		tlb_flush_cnt: std::ptr::null(),
+		lr_reserved: std::ptr::null_mut(),
+		harts_num: 1,
+	};
+
+	let mut state: HartState = unsafe { std::mem::zeroed() };
+	state.mode = riscv_mode::S;
+	state.mmu_mode = 8;
+	state.satp = satp;
+
+	// S 模式下的页表遍历受 PMP 约束, 以覆盖全部地址的单条 TOR 条目放行.
+	let mut pmp_cfg = [0x0fu8];
+	let mut pmp_addr = [u64::MAX];
+	let pmp = PmpCtx {
+		cfg: pmp_cfg.as_mut_ptr(),
+		addr: pmp_addr.as_mut_ptr(),
+		num: 1,
+	};
+
+	// 读访问: A=0, 缺页且不写入页表. 模拟缺页处理置位 A 后重新读取成功.
+	let read = translate_va(&mut state, &ctx, 0x4000, rwx_read(), &pmp);
+	assert!(matches!(read, Err(TranslateFault::PageFault(13))));
+	let raw = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
+	ram[l0_off..l0_off + 8].copy_from_slice(&(raw | PTE_A).to_le_bytes());
+	let read = translate_va(&mut state, &ctx, 0x4000, rwx_read(), &pmp);
+	assert!(read.is_ok(), "the read must succeed once A is set");
+
+	// 写访问在 TLB 命中时按条目保存的 D=0 缺页.
+	let write = translate_va(&mut state, &ctx, 0x4000, rwx_write(), &pmp);
+	assert!(
+		matches!(write, Err(TranslateFault::PageFault(15))),
+		"a cached clean translation must fault on a store"
+	);
+
+	// 模拟缺页处理置位 D 并刷新翻译, 写访问成功.
+	let raw = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
+	ram[l0_off..l0_off + 8].copy_from_slice(&(raw | PTE_D).to_le_bytes());
+	tlb_mark_all_dirty(&mut state.dtlb);
+	let write = translate_va(&mut state, &ctx, 0x4000, rwx_write(), &pmp);
+	assert!(
+		write.is_ok(),
+		"the store must succeed once D is set and flushed"
+	);
+}
+
 ///
 /// 非叶页表项的 D、A 与 U 位是保留位, 必须保持为 0; 置位后该页表项按规范
 /// 即为无效, 后续遍历会把它当作缺页.
@@ -876,6 +1029,8 @@ fn pte_read_denied_by_pmp_is_access_fault() {
 	state.mode = riscv_mode::S;
 	state.mmu_mode = 8;
 	state.satp = satp;
+	// 本组用例校验置位 A/D 时的 PMP 拒绝, 故声明 Svadu 保留硬件更新.
+	state.isa_exts.enable(IsaExt::Svadu);
 
 	// 只允许访问 L0 页 [0x2000, 0x4000), 根页表所在的页 0 不在任何条目之内.
 	// 根页表的页表项读取因此被拒绝, 此时尚未取得任何叶子项的权限.
@@ -940,6 +1095,8 @@ fn pte_ad_write_denied_by_pmp_is_access_fault() {
 	state.mode = riscv_mode::S;
 	state.mmu_mode = 8;
 	state.satp = satp;
+	// 本组用例校验置位 A/D 时的 PMP 拒绝, 故声明 Svadu 保留硬件更新.
+	state.isa_exts.enable(IsaExt::Svadu);
 
 	// NAPOT [0, 0x4000) 覆盖 L2、L1 与 L0 三个页表页, 权限只有读.
 	let read_only_cfg = [0x19u8]; // NAPOT | R
@@ -1002,7 +1159,7 @@ fn s_mode_fetch_of_user_page_faults_even_with_sum() {
 }
 
 /// SUM=1 只放宽 S 模式对 U 页的数据访问: 读取与写入放行, 取指仍拒绝,
-/// 与 Python 的 mem_check_aux._check_pte_perm 保持一致.
+/// 与 Python 的 mmu_ops._check_pte_perm 保持一致.
 #[test]
 fn sum_allows_data_access_but_not_fetch() {
 	// U=1 的可读页: SUM=1 只放行 S 模式的数据访问, 取指仍拒绝.

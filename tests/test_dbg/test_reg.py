@@ -11,6 +11,7 @@ from rich.console import Console
 
 from pyremu.core.registers import csr_bank, gpr_alias
 from pyremu.debug.addr import AddrOps
+from pyremu.debug.local.backend import LocalBackend
 from pyremu.debug.reg import RegisterOps
 from pyremu.debugger import (
     Debugger,
@@ -335,20 +336,20 @@ class TestCmdHart:
     def test_switch(self):
         emu = make_test_emu(harts_num=4, prog_cnt=0x1000)
         emu.load_code(0x1000, b"\x13\x00\x00\x00")
-        dbg = Debugger(emulator=emu, hart_id=0)
+        dbg = Debugger(emulator=emu, hart_id=0, backend=LocalBackend(emu))
         dbg.cmd_hart(2)
         assert dbg._hart_id == 2
 
     def test_switch_out_of_range(self):
         emu = make_test_emu(harts_num=2, prog_cnt=0x1000)
-        dbg = Debugger(emulator=emu)
+        dbg = Debugger(emulator=emu, backend=LocalBackend(emu))
         dbg.cmd_hart(5)  # 超出范围
         assert dbg._hart_id == 0  # 未改变
 
     def test_switch_clears_snapshot(self):
         emu = make_test_emu(harts_num=4, prog_cnt=0x1000)
         emu.load_code(0x1000, b"\x13\x00\x00\x00")
-        dbg = Debugger(emulator=emu, hart_id=0)
+        dbg = Debugger(emulator=emu, hart_id=0, backend=LocalBackend(emu))
         dbg._snapshot = HartSnapshot(
             pc=0x1000,
             gpr_vals=[0] * 32,

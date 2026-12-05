@@ -5,7 +5,7 @@ use crate::ffi::{
 	FFI_DEV_KIND_UART, FFI_DEV_KIND_WATCHDOG,
 };
 use crate::state::CFG_AIA;
-use crate::state::{riscv_mode, IsaExts};
+use crate::state::{riscv_mode, IsaExtBits};
 use crate::utils::buf_aux::{write_u16_le, write_u32_le};
 use std::mem;
 
@@ -17,7 +17,7 @@ fn make_state(pc: u64, hart_id: u64) -> HartState {
 	s.mhartid = hart_id;
 	// 扩展开关在实际运行时由 Python 侧按平台 ISA 编组; 本模块直接调用引擎,
 	// 清零后须显式打开, 否则可选扩展的指令 (AMO、CSR) 被判为不存在.
-	s.isa_exts = IsaExts::all_enabled();
+	s.isa_exts = IsaExtBits::all_enabled();
 	s
 }
 

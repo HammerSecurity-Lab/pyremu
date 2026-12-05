@@ -22,7 +22,19 @@ say_skip() { printf '%s%s%s\n' "$YELLOW" "$*" "$NC"; }
 say_error() { printf '%s%s%s\n' "$RED" "$*" "$NC"; }
 
 FAILED_CASES=0
+FAILED_LABELS=
 BATCH_RAN=0
+
+# Record one failed case so the final summary can repeat its label.
+note_failure() {
+	FAILED_CASES=$((FAILED_CASES + 1))
+	if [ -z "$FAILED_LABELS" ]; then
+		FAILED_LABELS=$1
+	else
+		FAILED_LABELS="$FAILED_LABELS
+$1"
+	fi
+}
 
 # Run one regression case, report its return value, and count the failures so
 # the final summary and the script exit status reflect them.
@@ -37,7 +49,7 @@ run_case() {
 		say_skip "${case_label} skipped (resource limitation)"
 	else
 		say_error "${case_label} ret-val=${case_rc}"
-		FAILED_CASES=$((FAILED_CASES + 1))
+		note_failure "${case_label}"
 	fi
 	return "$case_rc"
 }
@@ -55,6 +67,7 @@ Stages, in order:
 
 --start-from-stage runs that stage and every stage after it.
 --only-stage runs exactly one stage and takes precedence.
+Without options the run starts at stage 1; stage 0 is opt-in.
 --list prints the stages and exits.
 EOF
 }
@@ -81,7 +94,7 @@ stage_number() {
 	esac
 }
 
-START_STAGE=0
+START_STAGE=1
 ONLY_STAGE=
 
 while [ $# -gt 0 ]; do
@@ -348,10 +361,22 @@ if stage_enabled 4; then
 		run_batch_group 3 3 0
 		run_batch_group 10 10 0
 		run_batch_group 100 100 0
+		run_batch_group 256 256 1
 		run_batch_group 1000 1000 1
+		BLOCKING_MANIFEST=$BASIC_DIR/tee_batch_enclaves_blocking.manifest
+		BLOCKING_PAYLOAD=$BASIC_DIR/blocking_payload
+		if [ -x "$BE" ] && [ -f "$BLOCKING_MANIFEST" ] &&
+			[ -x "$BLOCKING_PAYLOAD" ]; then
+			say_info "Regress batch-enclaves-blocking starting"
+			run_case "Regress batch-enclaves-blocking-h1" "$BE" \
+				--label batch-blocking --repeat 1 --harts 1 --expect-fail \
+				"$BLOCKING_MANIFEST" "$BLOCKING_PAYLOAD"
+		else
+			say_skip "Regress batch-enclaves-blocking skipped: manifest or payload not found"
+		fi
 		if [ "$BATCH_RAN" -eq 0 ]; then
 			say_error "Regress batch-enclaves ran no functional case: all groups were skipped"
-			FAILED_CASES=$((FAILED_CASES + 1))
+			note_failure "Regress batch-enclaves (all groups skipped)"
 		fi
 		say_ok "Regress batch-enclaves completed"
 	else
@@ -361,14 +386,15 @@ fi
 
 if [ -n "$ONLY_STAGE" ]; then
 	scope="stage $ONLY_STAGE"
-elif [ "$START_STAGE" -gt 1 ]; then
-	scope="stages $START_STAGE-4"
 else
-	scope="all stages"
+	scope="stages $START_STAGE-4"
 fi
 if [ "$FAILED_CASES" -eq 0 ]; then
 	say_ok "Regress summary: PASSED (${scope})"
 	exit 0
 fi
 say_error "Regress summary: FAILED (${FAILED_CASES} case(s), ${scope})"
+printf '%s\n' "$FAILED_LABELS" | while IFS= read -r failed_label; do
+	say_error "  failed case: ${failed_label}"
+done
 exit 1

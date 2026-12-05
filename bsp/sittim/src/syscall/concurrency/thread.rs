@@ -385,7 +385,11 @@ fn store_user_u32(addr: u64, val: u32) {
 
 /// 创建共享地址空间线程。
 ///
-/// flags = a0, stack = a1, ptid = a2, tls = a3, ctid = a4。
+///   a0 = flags,
+///   a1 = stack,
+///   a2 = ptid,
+///   a3 = tls,
+///   a4 = ctid.
 /// 返回子线程对外标识; 失败返回{EAGAIN, ENOMEM, EINVAL}。
 ///
 /// 子线程的首个用户现场为父帧拷贝后按 clone 语义改写:
@@ -962,13 +966,19 @@ pub fn finalize_switch(resume_sepc: u64) -> u64 {
 //
 // 只做寄存器参数到本模块与 futex 模块原语的搬运; 返回值为要写入 a0 的值,
 // 负 errno 以无符号补码表示。
-/// futex: 参数  为 uaddr = a0, op = a1, val = a2,
-/// timeout = a3, uaddr2 = a4。REQUEUE 以 a3 作 nr_requeue。
+/// futex, 参数:
+///   a0 = uaddr,
+///   a1 = op,
+///   a2 = val,
+///   a3 = timeout, REQUEUE 时为 nr_requeue,
+///   a4 = uaddr2.
 pub fn futex_handler(uaddr: u64, op: u64, val: u64, arg3: u64, uaddr2: u64) -> u64 {
 	futex::futex(uaddr, op, val, arg3, uaddr2)
 }
 
-/// nanosleep: 参数为 req = a0, rem = a1。
+/// nanosleep.
+///   a0 = req,
+///   a1 = rem.
 ///
 /// 睡眠时长交给 [timer], 故等待 5 ms 的调用在 5 ms 后唤醒, 不受时间片周期限制。
 /// *rem* 不写回: 本运行时的阻塞系统调用在唤醒后重启整个调用,

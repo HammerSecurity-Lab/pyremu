@@ -213,7 +213,6 @@ def build_peripherals(ctx: DeviceBuildContext) -> DeviceSet:
         )
         ctx.bus.add_device(p.watchdog_base, watchdog)
         devices["watchdog"] = watchdog
-        watchdog.start()
     if p.crng_base:
         crng = CRNG(base=p.crng_base)
         ctx.bus.add_device(p.crng_base, crng)

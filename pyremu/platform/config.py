@@ -13,12 +13,9 @@ import yaml
 
 from pyremu import configs_gen
 from pyremu.check_configs import check_limits, DevRange, parse_dev_range
-from pyremu.platform.assembly import periph_from_chip
-from pyremu.platform.specs import (
-    DEVICE_SPECS,
-    InterruptMode,
-    PeripheralConfig,
-)
+from pyremu.platform.chip_config import periph_from_chip
+from pyremu.platform.specs import DEVICE_SPECS
+from pyremu.platform.types import InterruptMode, PeripheralConfig
 
 if TYPE_CHECKING:
     from pyremu.utils.dev_tree.chip import ChipDt

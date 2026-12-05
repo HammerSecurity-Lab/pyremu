@@ -284,7 +284,7 @@ class TestTLBAutoMdid:
         assert len(entries) == 1, "应只有一条同 VPN 条目"
         assert entries[0].mdid == 2, "更新后 mdid 应为 2"
 
-    def test_translate_addr_tags_tlb_with_hart_mdid(self):
+    def test_translate_addr_tags_tlb_with_hart_mdid(self):  # noqa: PLR0915
         """Sv39 翻译时, TLB 条目自动标记为当前 hart.mdid."""
 
         ram = bytearray(2 * 1024 * 1024)
@@ -296,6 +296,8 @@ class TestTLBAutoMdid:
             ram[addr : addr + len(data)] = data
 
         h = Hart(id=0)
+        # 本用例校验 TLB 的 mdid 标记, 故声明 Svadu 保留硬件置位 A/D.
+        h.ratified_hart_attrs.isa_exts["svadu"] = True
         h.mem_read_phy, h.mem_write_phy = read_fn, write_fn
         h.bus = None  # 无 Bus, 绕过 PMA 检查
 

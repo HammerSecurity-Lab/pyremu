@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+from __future__ import annotations
+
+
 class AddrRange:
     """
     一段地址区间, 以起始地址与字节数表示.
@@ -16,6 +19,10 @@ class AddrRange:
     def end(self) -> int:
         """区间的上界, 不含该地址."""
         return self.base_addr + self.size
+
+    def overlaps(self, other: AddrRange) -> bool:
+        """本区间与 other 是否重叠"""
+        return self.base_addr < other.end and other.base_addr < self.end
 
     def contains(self, addr: int) -> bool:
         """判定 addr 是否属于本区间."""

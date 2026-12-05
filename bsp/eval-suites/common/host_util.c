@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <limits.h>
 #include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -153,4 +154,74 @@ void host_split_tag(
 	} else {
 		*tag = NULL;
 	}
+}
+
+static const struct host_arg_spec *find_arg_spec(
+	const struct host_arg_spec *specs,
+	size_t spec_count,
+	const char *name
+) {
+	for (size_t i = 0; i < spec_count; i++) {
+		if (strcmp(specs[i].name, name) == 0) {
+			return &specs[i];
+		}
+	}
+	return NULL;
+}
+
+int host_parse_args(
+	int argc,
+	char **argv,
+	const struct host_arg_spec *specs,
+	size_t spec_count
+) {
+	int argi = 1;
+
+	while (argi < argc) {
+		const struct host_arg_spec *spec;
+
+		if (strcmp(argv[argi], "--") == 0) {
+			return argi + 1;
+		}
+		if (argv[argi][0] != '-' || argv[argi][1] == '\0') {
+			return argi;
+		}
+		spec = find_arg_spec(specs, spec_count, argv[argi]);
+		if (spec == NULL) {
+			fprintf(stderr, "unknown option: %s\n", argv[argi]);
+			return -1;
+		}
+		if (spec->type == HOST_ARG_FLAG) {
+			*(int *)spec->target = 1;
+			argi++;
+			continue;
+		}
+		if (argi + 1 >= argc) {
+			fprintf(stderr, "option %s requires a value\n", spec->name);
+			return -1;
+		}
+		if (spec->type == HOST_ARG_STRING) {
+			*(const char **)spec->target = argv[argi + 1];
+			argi += 2;
+			continue;
+		}
+		char *end = NULL;
+		long value;
+		errno = 0;
+		value = strtol(argv[argi + 1], &end, 10);
+		if (end == argv[argi + 1] ||
+			*end != '\0' ||
+			errno != 0 ||
+			value < INT_MIN ||
+			value > INT_MAX) {
+			fprintf(
+				stderr, "option %s: invalid integer '%s'\n", spec->name,
+				argv[argi + 1]
+			);
+			return -1;
+		}
+		*(int *)spec->target = (int)value;
+		argi += 2;
+	}
+	return argi;
 }

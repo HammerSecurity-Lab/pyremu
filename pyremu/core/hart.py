@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 import weakref
 
-from pyremu.configs_gen import ISA, PMP_ENTRIES
+from pyremu.configs_gen import ISA, PMP_ENTRIES, TLB_ENTRIES
 from pyremu.core.mem_check_aux import MemoryAccessOps
 from pyremu.core.priv_defs import RiscvMode
 from pyremu.core.registers import (
@@ -31,15 +31,9 @@ from pyremu.core.registers import (
     register_csr,
 )
 from pyremu.core.trap_handler import TrapOps
-from pyremu.memory import TLB_SIZE
 from pyremu.memory.pmp import Pmp
 from pyremu.memory.tlb import TLB
-from pyremu.utils.isa import (
-    encode_isa_exts,
-    encode_misa,
-    ISA_EXT_FIELDS,
-    isa_ext_list,
-)
+from pyremu.utils.isa import encode_misa, ISA_EXT_IDS, isa_ext_list
 from pyremu.utils.mask import mask64
 
 if TYPE_CHECKING:
@@ -113,28 +107,25 @@ class RatifiedHartAttrs:
     """经平台配置确认的 hart 属性.
 
     isa_exts 的键为扩展名, 取值为 True; 未声明的扩展不在表中.
-    isa_ext_switches 由 isa_exts 算出, 是交给加速执行引擎的扩展开关,
-    在构造时固定, 之后不再随 isa_exts 的原地修改更新.
-    misa 同样由 isa_exts 算出, 是 misa CSR 的复位值.
+    交给加速执行引擎的扩展能力由 isa_exts 在编组时按登记表生成; misa 在
+    构造时由 isa_exts 算出, 是 misa CSR 的复位值.
     """
 
     pmp_entries: int = PMP_ENTRIES
     isa_exts: dict[str, bool] = field(
         default_factory=lambda: dict.fromkeys(isa_ext_list(ISA), True)
     )
-    isa_ext_switches: dict[str, bool] = field(init=False, compare=False)
     misa: int = field(init=False, compare=False)
 
     def __post_init__(self) -> None:
-        self.isa_ext_switches = encode_isa_exts(self.isa_exts)
         self.misa = encode_misa(self.isa_exts)
 
     def has_ext(
         self,
         name: str,
     ) -> bool:
-        """扩展 name 的开关是否打开; 未登记的扩展名给出 False."""
-        return self.isa_ext_switches.get(ISA_EXT_FIELDS.get(name, ""), False)
+        """扩展 name 是否已声明; 未登记的扩展名给出 False."""
+        return name in ISA_EXT_IDS and bool(self.isa_exts.get(name))
 
     @classmethod
     def from_platform(
@@ -150,26 +141,15 @@ class RatifiedHartAttrs:
 
 
 class HartWithRegs(MemoryAccessOps, TrapOps):
-    """硬件线程的寄存器文件。
+    """硬件线程的寄存器文件.
 
-    每个 hart 拥有独立的 GPR、FPR、CSR 以及指令/数据 TLB。
-    本类提供寄存器读写方法以及 mstatus/mtvec 等关键 CSR 的
-    快捷属性访问。
+    每个 hart 拥有独立的 GPR、FPR、CSR 以及指令/数据 TLB.
+    本类提供寄存器读写方法以及 mstatus/mtvec 等关键 CSR 的快捷属性访问.
 
-    访存与陷态处理分别来自 mem_check_aux 的 MemoryAccessOps 与
-    trap_handler 的 TrapOps, 均以 hart 自身为接收者; 与加速执行引擎的状态
-    编组由 ``pyremu.emu.hart`` 组合的 HartFfiOps 提供.
-    """
-
-    """硬件线程的寄存器文件。
-
-    每个 hart 拥有独立的 GPR、FPR、CSR 以及指令/数据 TLB。
-    本类提供寄存器读写方法以及 mstatus/mtvec 等关键 CSR 的
-    快捷属性访问。
-
-    访存与陷态处理分别来自 mem_check_aux 的 MemoryAccessOps 与
-    trap_handler 的 TrapOps, 均以 hart 自身为接收者; 与加速执行引擎的状态
-    编组由 ``pyremu.emu.hart`` 组合的 HartFfiOps 提供.
+    数据访存由 mem_check_aux 的 MemoryAccessOps 提供, 地址翻译与 CSR 操作
+    分别来自 mmu_ops 与 csr_ops, 陷态处理来自 trap_handler 的
+    TrapOps, 均以 hart 自身为接收者. 与加速执行引擎的状态编组由
+    ``pyremu.emu.hart`` 组合的 HartFfiOps 提供.
     """
 
     def __init__(
@@ -204,8 +184,8 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
 
         # TLB: 指令 TLB 和数据 TLB 分开
         # MMIO 地址禁止 CPU 缓存
-        self.itlb = TLB(size=TLB_SIZE)
-        self.dtlb = TLB(size=TLB_SIZE)
+        self.itlb = TLB(size=int(TLB_ENTRIES))
+        self.dtlb = TLB(size=int(TLB_ENTRIES))
 
         # PMP: 物理内存保护 — 条目数为运行时只读的平台约束
         # 超范围 CSR 访问在 _check_csr 中通过 _pmp_csr_valid 触发 IllInstr

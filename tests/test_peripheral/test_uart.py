@@ -18,6 +18,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import select
+import termios
+import threading
 import time
 
 import pytest
@@ -33,7 +35,8 @@ from pyremu.peripheral.consts import (
     UART_TX_RETRY_LIMIT,
 )
 from pyremu.peripheral.uart import UART
-from pyremu.termio.bridge import RX_CAP, TX_CAP
+from pyremu.termio.bridge import TerminalIO
+from pyremu.termio.rings import RX_CAP, TX_CAP
 from tests.conftest import make_test_emu
 
 TXDATA = 0x00
@@ -41,6 +44,85 @@ TXDATA = 0x00
 
 def _make_uart(sink: list[str]) -> UART:
     return UART(base=0x1000_0000, tx_callback=sink.append)
+
+
+class TestTerminalAttributes:
+    """终端会话的 stdout 回显与 raw 模式切换."""
+
+    def test_write_stdout_writes_and_flushes(self, capsys):
+        TerminalIO._write_stdout("abc")
+        assert capsys.readouterr().out == "abc"
+
+    def test_fallback_ctrl_q_stops_and_drops_rest(self):
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, b"ab\x11cd")
+        stopped: list[int] = []
+        termio = TerminalIO(
+            UART(),
+            threading.Event(),
+            stdio_fds=(read_fd, -1),
+            on_stop=lambda: stopped.append(1),
+        )
+        try:
+            assert termio._fallback._read_chunk()
+            assert stopped == [1]
+            assert termio._fallback._running is False
+            assert bytes(termio.rx_buf[:2]) == b"ab"
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_fallback_ctrl_q_invokes_bound_method(self):
+        """绑定方法作为停止回调时经弱引用解析并调用."""
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, b"\x11")
+        stopped: list[int] = []
+
+        class _Stopper:
+            def stop(self) -> None:
+                stopped.append(1)
+
+        stopper = _Stopper()
+        termio = TerminalIO(
+            UART(),
+            threading.Event(),
+            stdio_fds=(read_fd, -1),
+            on_stop=stopper.stop,
+        )
+        try:
+            assert termio._fallback._read_chunk() is False
+            assert stopped == [1]
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_raw_mode_sets_and_restores(self, monkeypatch):
+        termio = TerminalIO(UART(), threading.Event(), stdio_fds=(0, 1))
+        saved = [0, 0, 0, 0, 0, 0, {termios.VMIN: 0, termios.VTIME: 0}]
+        applied: list = []
+        monkeypatch.setattr(os, "isatty", lambda _fd: True)
+        monkeypatch.setattr(
+            termios,
+            "tcgetattr",
+            lambda _fd: [*saved[:6], dict(saved[6])],
+        )
+        monkeypatch.setattr(
+            termios,
+            "tcsetattr",
+            lambda _fd, _when, attrs: applied.append(attrs),
+        )
+
+        termio._enter_raw_mode()
+        assert termio._saved_term_attrs == saved
+        raw = applied[-1]
+        assert raw[3] & (termios.ECHO | termios.ICANON | termios.ISIG) == 0
+        assert raw[0] & termios.ICRNL == termios.ICRNL
+        assert raw[6][termios.VMIN] == 1
+        assert raw[6][termios.VTIME] == 0
+
+        termio._exit_raw_mode()
+        assert applied[-1] == saved
+        assert termio._saved_term_attrs is None
 
 
 def _write_bytes(uart: UART, text: str) -> None:
@@ -262,7 +344,7 @@ class TestNativeUartPairRouting:
         emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
         if emu._termio is None:
             pytest.skip("TerminalIO not available (非交互式 TTY 环境)")
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
         uart.set_hart_log_dir(str(tmp_path))
         return emu
@@ -279,7 +361,7 @@ class TestNativeUartPairRouting:
 
     def test_interleaved_pairs_routed_per_hart(self, tmp_path):
         emu = self._make_uart_emu(tmp_path)
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
         # 交错推入: hart0 'H''I''\n', hart1 'Y''O''\n' 逐字节穿插
         seq = [
@@ -333,8 +415,8 @@ class TestNativeUartPairRouting:
         assert start % ecap == ecap - 2
 
         emu._native_flush_uart()
-        assert emu.uart is not None
-        emu.uart.close_logs()
+        assert emu.peripherals.get("uart") is not None
+        emu.peripherals.get("uart").close_logs()
         assert (tmp_path / "hart0.log").read_text() == "ok\n\n"
         assert termio.tx_log_rd == 2
 
@@ -361,7 +443,7 @@ class TestNativeUartPairRouting:
         记入 hart 日志并提交一次, 再次排空不得重复写出.
         """
         emu = self._make_uart_emu(tmp_path)
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         termio = emu._termio
         assert uart is not None
         assert termio is not None
@@ -396,7 +478,7 @@ class TestTxArchiveDaemon:
         emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
         if emu._termio is None:
             pytest.skip("TerminalIO not available (非交互式 TTY 环境)")
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
         uart.set_hart_log_dir(str(tmp_path))
         return emu
@@ -433,7 +515,7 @@ class TestTxArchiveDaemon:
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
         try:
             termio.start_tx_archive_thread()
@@ -477,7 +559,7 @@ class TestTxArchiveDaemon:
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
         high_fd = 1024
         orig_fd = termio._tx_notify_fd
@@ -647,7 +729,7 @@ class _RxRingHarness:
         emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
         if emu._termio is None:
             pytest.skip("TerminalIO not available (非交互式 TTY 环境)")
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
         uart.set_hart_log_dir(str(tmp_path))
         return emu
@@ -659,9 +741,9 @@ class _RxRingHarness:
         if termio is None:
             pytest.skip("TerminalIO not available")
         for b in data:
-            idx = termio._rx_wr.value
-            termio._rx_buf[idx % RX_CAP] = b
-            termio._rx_wr.value = (idx + 1) & 0xFFFF_FFFF
+            idx = termio.rx_wr.value
+            termio.rx_buf[idx % RX_CAP] = b
+            termio.rx_wr.value = (idx + 1) & 0xFFFF_FFFF
 
 
 class TestRxDaemonDrainsWithoutReady(_RxRingHarness):
@@ -679,12 +761,12 @@ class TestRxDaemonDrainsWithoutReady(_RxRingHarness):
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
         assert termio is not None
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
         try:
             # 接收环形缓冲区已有数据, 但 eventfd 无计数.
             self._push_rx_ring(emu, b"hi")
-            assert termio._rx_wr.value != termio._rx_rd.value
+            assert termio.rx_wr.value != termio.rx_rd.value
             poll = select.poll()
             poll.register(termio._rx_notify_r, select.POLLIN)
             # eventfd 未就绪, poll 走 1ms 超时路径.
@@ -692,7 +774,7 @@ class TestRxDaemonDrainsWithoutReady(_RxRingHarness):
                 termio._rx_notify_r, poll, timeout_ms=1
             )
             assert bytes(uart._rx_fifo) == b"hi"
-            assert termio._rx_wr.value == termio._rx_rd.value
+            assert termio.rx_wr.value == termio.rx_rd.value
         finally:
             uart.close_logs()
             termio.stop()
@@ -715,7 +797,7 @@ class TestRxDaemonStopNotify(_RxRingHarness):
         try:
             emu._wake_event.clear()
             # 接收环形缓冲区为空: 该计数不计入任何输入.
-            assert termio._rx_wr.value == termio._rx_rd.value
+            assert termio.rx_wr.value == termio.rx_rd.value
             os.write(termio._rx_notify_w, (1).to_bytes(8, "little"))
             poll = select.poll()
             poll.register(termio._rx_notify_r, select.POLLIN)
@@ -723,11 +805,11 @@ class TestRxDaemonStopNotify(_RxRingHarness):
                 termio._rx_notify_r, poll, timeout_ms=1
             )
             assert emu._wake_event.is_set(), "Ctrl+Q 通知应置位唤醒事件"
-            assert termio._rx_wr.value == termio._rx_rd.value, (
+            assert termio.rx_wr.value == termio.rx_rd.value, (
                 "通知字节不得进入接收环形缓冲区"
             )
         finally:
-            uart = emu.uart
+            uart = emu.peripherals.get("uart")
             if uart is not None:
                 uart.close_logs()
             termio.stop()
@@ -772,7 +854,7 @@ class TestRxRoomRefill(_RxRingHarness):
         """
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert termio and uart
         try:
             uart.set_rx_room_notifier(termio.drain_rx)
@@ -786,7 +868,7 @@ class TestRxRoomRefill(_RxRingHarness):
             # FIFO 内的字节数不变
             assert len(uart._rx_fifo) == UART_RX_FIFO_SIZE
             assert bytes(uart._rx_fifo[-1:]) == b"t"
-            assert termio._rx_wr.value - termio._rx_rd.value == 3
+            assert termio.rx_wr.value - termio.rx_rd.value == 3
         finally:
             uart.set_rx_room_notifier(None)
             uart.close_logs()
@@ -796,7 +878,7 @@ class TestRxRoomRefill(_RxRingHarness):
         """start() 期间绑定槽位回调, stop() 后解绑."""
         emu = self._make_uart_emu(tmp_path)
         termio = emu._termio
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert termio and uart
         try:
             termio.start()
@@ -1018,8 +1100,8 @@ class TestUartFlush:
         def cap(text: str) -> None:
             captured.append(text)
 
-        assert emu.uart is not None
-        emu.uart._tx_callback = cap
+        assert emu.peripherals.get("uart") is not None
+        emu.peripherals.get("uart")._tx_callback = cap
         hart = emu.harts[0]
 
         hart.gprs[11] = 0x41
@@ -1042,8 +1124,8 @@ class TestUartFlush:
         def cap(text: str) -> None:
             captured.append(text)
 
-        assert emu.uart is not None
-        emu.uart._tx_callback = cap
+        assert emu.peripherals.get("uart") is not None
+        emu.peripherals.get("uart")._tx_callback = cap
 
         uart_base = 0x10000000
         code_addr = 0x80000000
@@ -1069,13 +1151,13 @@ class TestUartFlush:
     def test_bus_write_to_uart_triggers_output(self):
         """总线写 UART 地址直接输出, 无 set_writer 依赖."""
         emu = Emulator(harts_num=2, ram_size=128 * 1024 * 1024)
-        assert emu.uart is not None
+        assert emu.peripherals.get("uart") is not None
         captured: list[str] = []
 
         def cap(text: str) -> None:
             captured.append(text)
 
-        emu.uart._tx_callback = cap
+        emu.peripherals.get("uart")._tx_callback = cap
 
         # 直接通过总线写 UART TXDATA — 无需 set_writer
         emu.bus.write(0x10000000, b"X")

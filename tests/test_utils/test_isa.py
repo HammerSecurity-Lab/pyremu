@@ -6,14 +6,16 @@
 """ISA 字符串的归一化.
 
 覆盖旧式 ``riscv,isa`` 字符串与 ``riscv,isa-extensions`` 扩展名列表两种输入:
-单字母扩展、``g`` 的展开、末尾版本号、下划线分段、大小写与空值.
+单字母扩展、``g`` 的展开、末尾版本号、下划线分段、大小写与空值, 以及
+扩展名集合到扩展能力载荷与 misa 的编码.
 """
 
 from pyremu.utils.isa import (
-    encode_isa_exts,
+    encode_isa_ext_bits,
     encode_misa,
-    ISA_EXT_FIELDS,
+    ISA_EXT_IDS,
     isa_ext_list,
+    ISA_EXT_MAX_WORDS,
 )
 
 
@@ -126,33 +128,41 @@ class TestIsaExtListInput:
         assert isa_ext_list("") == []
 
 
-class TestIsaExtSwitches:
-    """扩展名集合到加速执行引擎扩展开关的编码."""
+class TestIsaExtBits:
+    """扩展名集合到引擎侧扩展能力载荷的编码."""
 
     def test_declared_extensions_set(self):
-        """声明的扩展对应字段取 True, 其余取 False."""
-        switches = encode_isa_exts(isa_ext_list("rv64imafdc_zicsr_zifencei"))
-        assert switches["is_i"] is True
-        assert switches["is_c"] is True
-        assert switches["is_zifencei"] is True
-        assert switches["is_sstc"] is False
-        assert switches["is_smaia"] is False
+        """声明的扩展置位对应位, 未声明的扩展保持为 0."""
+        words, length = encode_isa_ext_bits(
+            isa_ext_list("rv64imafdc_zicsr_zifencei")
+        )
+        assert length == 1
+        for name in ("i", "m", "a", "f", "d", "c", "zicsr", "zifencei"):
+            assert words[0] >> ISA_EXT_IDS[name] & 1
+        assert not words[0] >> ISA_EXT_IDS["sstc"] & 1
+        assert not words[0] >> ISA_EXT_IDS["smaia"] & 1
 
-    def test_sstc_declared(self):
-        """声明 sstc 时只有 is_sstc 随之为真."""
-        switches = encode_isa_exts(isa_ext_list("rv64imac_zicsr_sstc"))
-        assert switches["is_sstc"] is True
+    def test_svadu_declared(self):
+        """声明 svadu 时只有该位随之为 1."""
+        words, _length = encode_isa_ext_bits(isa_ext_list("rv64imac_svadu"))
+        assert words[0] >> ISA_EXT_IDS["svadu"] & 1
 
     def test_unknown_name_ignored(self):
-        """未登记的扩展名不影响任何字段, 例如厂商扩展 xrocket."""
-        base = encode_isa_exts(["i", "m"])
-        assert encode_isa_exts(["i", "m", "xrocket"]) == base
+        """未登记的扩展名不影响载荷, 例如厂商扩展 xrocket."""
+        assert encode_isa_ext_bits(["i", "m"]) == encode_isa_ext_bits(
+            ["i", "m", "xrocket"]
+        )
 
-    def test_keys_cover_every_field(self):
-        """取值表恰好覆盖登记的全部字段, 且取值均为布尔."""
-        switches = encode_isa_exts(["i"])
-        assert set(switches) == set(ISA_EXT_FIELDS.values())
-        assert all(isinstance(v, bool) for v in switches.values())
+    def test_empty_set_gives_zero_payload(self):
+        """空集合给出全零载荷与零组数."""
+        words, length = encode_isa_ext_bits([])
+        assert words == [0] * ISA_EXT_MAX_WORDS
+        assert length == 0
+
+    def test_registry_is_dense_and_bounded(self):
+        """登记序号从 0 连续排布, 且不超过载荷容量."""
+        assert sorted(ISA_EXT_IDS.values()) == list(range(len(ISA_EXT_IDS)))
+        assert len(ISA_EXT_IDS) <= ISA_EXT_MAX_WORDS * 64
 
 
 class TestEncodeMisa:

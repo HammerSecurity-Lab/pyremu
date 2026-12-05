@@ -77,10 +77,10 @@ class TestMultiHartTimer:
     def test_clint_mtime_advances(self, multi_hart_emu):
         """CLINT mtime 应随 step() 推进 (按指令计数)."""
         emu = multi_hart_emu
-        mtime_before = emu.clint.get_mtime()
+        mtime_before = emu.interrupts.clint.get_mtime()
         for _ in range(100):
             emu.step()
-        mtime_after = emu.clint.get_mtime()
+        mtime_after = emu.interrupts.clint.get_mtime()
         assert mtime_after > mtime_before, (
             f"mtime 应推进，但 {mtime_before} >= {mtime_after}"
         )
@@ -102,10 +102,10 @@ class TestMultiHartTimer:
         for _ in range(300):
             emu.step()
         # 获取当前 mtime, 设置 mtimecmp = mtime + 50
-        mtime = emu.clint.get_mtime()
+        mtime = emu.interrupts.clint.get_mtime()
         emu.bus.write(0x02004000, struct.pack("<Q", mtime + 50))
         # mtime 按指令计数推进, 直接 tick 越过 mtimecmp 而非依赖大量 step
-        emu.clint.tick(60)
+        emu.interrupts.clint.tick(60)
         # 再 step 一次, 指令边界 check_pending_interrupts 将 MTIP 同步到 mip CSR
         emu.step()
         mip = emu.harts[0].csrs["mip"].val

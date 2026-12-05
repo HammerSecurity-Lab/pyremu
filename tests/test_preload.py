@@ -2,48 +2,72 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.env_inject.preload — 载荷的注入位置与文件读取."""
+"""测试 pyremu.preload.preloader — 载荷的注入位置、占用尺寸与文件读取."""
 
 import pytest
 
-from pyremu import configs_gen
-from pyremu.env_inject.preload import Preloader
+from pyremu.preload.preloader import Preloader
 from tests.conftest import make_test_emu
 
 RAM_BASE = 0x8000_0000
 RAM_SIZE = 0x0004_0000
 PAYLOAD = b"\x13\x00\x00\x00\x73\x00\x10\x00"
+ADDR = RAM_BASE + 0x20000
 
 
 class TestInject:
-    def test_default_address_sits_below_ram_top(self):
+    def test_address_is_required(self):
+        """未给出地址时不再自动选择位置."""
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
-        entry = Preloader(emu).inject(PAYLOAD)
-        expected = RAM_BASE + RAM_SIZE - configs_gen.RAM_PRELOAD_OFFSET
-        assert entry == expected & ~0xF
-        assert emu.bus.try_read(entry, len(PAYLOAD)) == PAYLOAD
+        with pytest.raises(TypeError):
+            Preloader(emu).inject(PAYLOAD)
 
-    def test_explicit_address_is_used_verbatim(self):
-        """显式地址不做对齐处理, 按调用方给定值写入."""
+    def test_address_is_used_verbatim(self):
+        """地址不做对齐处理, 按调用方给定值写入."""
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         addr = RAM_BASE + 0x1002
         entry = Preloader(emu).inject(PAYLOAD, addr)
         assert entry == addr
         assert emu.bus.try_read(addr, len(PAYLOAD)) == PAYLOAD
 
+    def test_occupied_size_reserves_region(self):
+        """占用尺寸大于字节数时, 预留区间也参与重叠判定."""
+        emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
+        Preloader(emu).inject(PAYLOAD, ADDR, size=0x100)
+        with pytest.raises(ValueError) as exc_info:
+            Preloader(emu).inject(PAYLOAD, ADDR + 0x80)
+        assert "已装入" in str(exc_info.value)
+
+    def test_occupied_size_smaller_than_code_is_rejected(self):
+        emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
+        with pytest.raises(ValueError):
+            Preloader(emu).inject(PAYLOAD, ADDR, size=len(PAYLOAD) - 1)
+
+    def test_overlapping_registered_image_is_rejected(self):
+        emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
+        Preloader(emu).inject(PAYLOAD, ADDR)
+        with pytest.raises(ValueError) as exc_info:
+            Preloader(emu).inject(PAYLOAD, ADDR + 4)
+        assert "已装入" in str(exc_info.value)
+
+    def test_adjacent_registered_image_is_accepted(self):
+        """端点相接不算重叠, 相邻载荷可以共存."""
+        emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
+        Preloader(emu).inject(PAYLOAD, ADDR, size=0x100)
+        second = ADDR + 0x100
+        assert Preloader(emu).inject(PAYLOAD, second) == second
+
     def test_every_hart_is_untouched_by_injection(self):
         """注入只写内存, 不改变 hart 的程序计数器."""
         emu = make_test_emu(harts_num=2, ram_size=RAM_SIZE, uart_base=0)
         for hart in emu.harts:
             hart.pc = RAM_BASE
-        Preloader(emu).inject(PAYLOAD)
+        Preloader(emu).inject(PAYLOAD, ADDR)
         assert [h.pc for h in emu.harts] == [RAM_BASE, RAM_BASE]
 
     def test_empty_payload_returns_address(self):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
-        entry = Preloader(emu).inject(b"")
-        expected = RAM_BASE + RAM_SIZE - configs_gen.RAM_PRELOAD_OFFSET
-        assert entry == expected & ~0xF
+        assert Preloader(emu).inject(b"", ADDR) == ADDR
 
 
 class TestInjectFile:
@@ -51,9 +75,8 @@ class TestInjectFile:
         src = tmp_path / "crt0.bin"
         src.write_bytes(PAYLOAD)
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
-        entry = Preloader(emu).inject_file(str(src))
-        expected = RAM_BASE + RAM_SIZE - configs_gen.RAM_PRELOAD_OFFSET
-        assert entry == expected & ~0xF
+        entry = Preloader(emu).inject_file(str(src), ADDR)
+        assert entry == ADDR
         assert emu.bus.try_read(entry, len(PAYLOAD)) == PAYLOAD
 
     def test_explicit_address_is_forwarded(self, tmp_path):
@@ -67,13 +90,13 @@ class TestInjectFile:
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         missing = tmp_path / "none.bin"
         with pytest.raises(FileNotFoundError) as exc_info:
-            Preloader(emu).inject_file(str(missing))
+            Preloader(emu).inject_file(str(missing), ADDR)
         assert str(missing) in str(exc_info.value)
 
     def test_directory_is_rejected(self, tmp_path):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         with pytest.raises(FileNotFoundError):
-            Preloader(emu).inject_file(str(tmp_path))
+            Preloader(emu).inject_file(str(tmp_path), ADDR)
 
 
 class TestPlacementValidation:

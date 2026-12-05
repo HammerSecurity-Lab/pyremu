@@ -63,7 +63,6 @@ for tool in "$CLANG" "$CLANGXX" cmake ninja "$LLVM_AR" "$LLVM_RANLIB"; do
     fi
 done
 
-# 此处解析为绝对路径供 cmake 使用。
 LLVM_AR="$(command -v llvm-ar)"
 LLVM_RANLIB="$(command -v llvm-ranlib)"
 
@@ -84,10 +83,6 @@ C_FLAGS="$ARCH_FLAGS -nostdinc $MUSL_ISYSTEM $LINUX_UAPI"
 BUILD_DIR="$LLVM_SRC/build-libcxx-musl"
 rm -rf "$BUILD_DIR"
 
-# libunwind 的 UnwindRegistersSave/Restore.S 属预处理汇编 (.S), cmake 走
-# CMAKE_ASM_* 而非 CMAKE_C/CXX_*。若不单独指定 ASM 目标, clang 默认按 host
-# (x86-64) 汇编, `__riscv` 未定义 -> .S 落到 x86-64 分支 -> 产物与
-# elf64lriscv 不兼容, 链接报 "incompatible with elf64lriscv"。
 cmake -G Ninja \
     -S "$LLVM_SRC/runtimes" \
     -B "$BUILD_DIR" \

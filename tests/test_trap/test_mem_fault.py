@@ -180,6 +180,8 @@ class TestPageFault:
         """hart 注入 bytearray 内存后端, 初始为 Bare 模式."""
         _ram, read_fn, write_fn = self.ram_ctx
         h = Hart(id=0)
+        # 本文件校验缺页类型与权限位, 故声明 Svadu 保留硬件置位 A/D.
+        h.ratified_hart_attrs.isa_exts["svadu"] = True
         h.mem_read_phy = read_fn
         h.mem_write_phy = write_fn
         h.csrs["mtvec"].val = 0x80000000

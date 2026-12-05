@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""配置辅助 — 读取环境变量或回退到 configs_gen 默认值.
+"""
+辅助产生/获取到配置定义的工具。读取环境变量或回退到 configs_gen 默认值.
 
 Usage:
     from pyremu.configs_aux import cfg_str, cfg_bool
@@ -83,10 +84,7 @@ def force_config(name: str, value: object) -> Iterator[None]:
         setattr(configs_gen, name, old)
 
 
-# ---- 构建产物路径 ----
-# partial 以位置参数预绑定 path_join 的 dir_path: 无参调用返回目录
-# Path, 传 *name* 返回目录内文件 Path (path_join 的 name 有默认值).
-
+## 相关文件路径
 firmware_dir = partial(
     path_join, getattr(configs_gen, "FIRM_DIR", "build/firm-bin")
 )

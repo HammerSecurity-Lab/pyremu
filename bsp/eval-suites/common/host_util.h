@@ -1,6 +1,6 @@
 /* host_util.h - 评测套件宿主侧的公共工具.
  *
- * 设备 ioctl 的调用包装, 载荷文件读取, hart 绑定与检查结果打印.
+ * 设备 ioctl 的调用包装, 载荷文件读取, hart 绑定, 选项解析与检查结果打印.
  * 实现位于 host_util.c, 各宿主程序以 -I../common 找到本头文件.
  */
 #ifndef HOST_UTIL_H
@@ -60,6 +60,34 @@ const char *host_errno_text(
 void host_split_tag(
 	char *spec,
 	char **tag
+);
+
+/* 选项的取值类型. */
+enum host_arg_type {
+	/* 不带取值; 出现时把 int 目标置 1. */
+	HOST_ARG_FLAG,
+	/* 取下一个参数作为十进制整数, 写入 int 目标. */
+	HOST_ARG_INT,
+	/* 取下一个参数作为字符串, 写入 const char * 目标. */
+	HOST_ARG_STRING,
+};
+
+/* 一条选项声明: 名称、取值类型与写入目标. */
+struct host_arg_spec {
+	const char *name;
+	enum host_arg_type type;
+	void *target;
+};
+
+/* 解析 argv 开头的选项, 返回第一个位置参数的索引.
+ *
+ * 选项须写在位置参数之前; "--" 之后的内容全部按位置参数处理.
+ * 未知选项或取值非法时打印原因并返回 -1. */
+int host_parse_args(
+	int argc,
+	char **argv,
+	const struct host_arg_spec *specs,
+	size_t spec_count
 );
 
 #endif /* HOST_UTIL_H */

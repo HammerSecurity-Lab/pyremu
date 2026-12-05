@@ -48,7 +48,31 @@ pub(crate) const PTE_U: u64 = 1 << 4;
 pub(crate) const PTE_A: u64 = 1 << 6;
 pub(crate) const PTE_D: u64 = 1 << 7;
 
+use crate::state::IsaExt;
+
 const SATP_MODE_SV39: u64 = 8;
+
+/// 本次访问对 A/D 位的要求是否已满足.
+///
+/// `perm` 为页表项的权限位或 TLB 条目保存的权限与 A/D 位. 每次访问都要求 A
+/// 置位, 写访问还要求 D 置位.
+#[inline]
+pub(crate) fn ad_satisfied(perm: u8, is_write: bool) -> bool {
+	let perm = perm as u64;
+	perm & PTE_A != 0 && (!is_write || perm & PTE_D != 0)
+}
+
+/// 把叶子页表项的 A/D 位并入权限, 供插入 TLB 之后按 A/D 复核.
+#[inline]
+fn perm_with_ad(perm: u8, raw: u64) -> u8 {
+	perm | ((raw & (PTE_A | PTE_D)) as u8)
+}
+
+/// 平台是否声明了 Svadu. 未声明时硬件不得置位 A/D, A=0 或写且 D=0 按缺页处理.
+#[inline]
+fn has_svadu(state: &HartState) -> bool {
+	state.isa_exts.has(IsaExt::Svadu)
+}
 
 //  Sv39 三级页表遍历的辅助函数
 
@@ -181,8 +205,24 @@ fn walk_superpage_leaf(
 	let want_a = raw & PTE_A == 0;
 	let want_d = has_write(rwx) && raw & PTE_D == 0;
 	let pa = pte_assemble_pa(pte_ppn, va, level);
+	if !has_svadu(state) {
+		// 未声明 Svadu 时硬件不置位 A/D: 要求不满足即按缺页处理, 页表项保持
+		// 不变, 由缺页处理置位之后再刷新翻译.
+		if want_a || want_d {
+			return Ok(None);
+		}
+		return Ok(Some(TranslateResult {
+			pa,
+			perm: perm_with_ad(perm, raw),
+			level,
+		}));
+	}
 	if !want_a && !want_d {
-		return Ok(Some(TranslateResult { pa, perm, level }));
+		return Ok(Some(TranslateResult {
+			pa,
+			perm: perm_with_ad(perm, raw),
+			level,
+		}));
 	}
 
 	let mut new_raw = raw;
@@ -197,20 +237,26 @@ fn walk_superpage_leaf(
 		// 重新读取并重新校验, 避免使用陈旧的映射.
 		let raw2 = read_pte_checked(state, pmp, ctx, pte_addr)?;
 		let pte2 = pte_parse(raw2);
+		let perm2 = perm_with_ad(pte2.perm, raw2);
 		if pte2.v == 0
 			|| pte2.is_leaf == 0
 			|| pte2.perm as u64 & need_perm != need_perm
+			|| !ad_satisfied(perm2, has_write(rwx))
 		{
 			return Ok(None);
 		}
 		let pa2 = pte_assemble_pa(pte2.ppn, va, level);
 		return Ok(Some(TranslateResult {
 			pa: pa2,
-			perm: pte2.perm,
+			perm: perm2,
 			level,
 		}));
 	}
-	Ok(Some(TranslateResult { pa, perm, level }))
+	Ok(Some(TranslateResult {
+		pa,
+		perm: perm_with_ad(perm, new_raw),
+		level,
+	}))
 }
 
 /// 由有效的 L1 指针读取 L0 叶子页表项, 返回 4 KiB 页的翻译结果, 无效时返回 None.
@@ -239,36 +285,51 @@ fn walk_l0(
 	}
 	let want_a = raw & PTE_A == 0;
 	let want_d = has_write(rwx) && raw & PTE_D == 0;
-	if want_a || want_d {
-		let mut new_raw = raw;
-		if want_a {
-			new_raw |= PTE_A;
+	let is_svadu = has_svadu(state);
+	if !is_svadu && (want_a || want_d) {
+		// 未声明 Svadu 时硬件不置位 A/D, 要求不满足即按缺页处理.
+		return Ok(None);
+	}
+	if !want_a && !want_d {
+		let pa = ((pte.ppn << 12) | offset) & 0xFFFF_FFFF_FFFF_FFFF;
+		return Ok(Some(TranslateResult {
+			pa,
+			perm: perm_with_ad(pte.perm, raw),
+			level: 0,
+		}));
+	}
+	let mut new_raw = raw;
+	if want_a {
+		new_raw |= PTE_A;
+	}
+	if want_d {
+		new_raw |= PTE_D;
+	}
+	if !write_pte_cas_checked(state, pmp, ctx, addr, raw, new_raw)? {
+		let raw2 = read_pte_checked(state, pmp, ctx, addr)?;
+		let pte2 = pte_parse(raw2);
+		let perm2 = perm_with_ad(pte2.perm, raw2);
+		if pte2.v == 0 || pte2.is_leaf == 0 {
+			return Ok(None);
 		}
-		if want_d {
-			new_raw |= PTE_D;
+		if pte2.perm as u64 & need_perm != need_perm {
+			return Ok(None);
 		}
-		if !write_pte_cas_checked(state, pmp, ctx, addr, raw, new_raw)? {
-			let raw2 = read_pte_checked(state, pmp, ctx, addr)?;
-			let pte2 = pte_parse(raw2);
-			if pte2.v == 0 || pte2.is_leaf == 0 {
-				return Ok(None);
-			}
-			if pte2.perm as u64 & need_perm != need_perm {
-				return Ok(None);
-			}
-			let pa = (pte2.ppn << 12) | offset;
-			return Ok(Some(TranslateResult {
-				pa: pa & 0xFFFF_FFFF_FFFF_FFFF,
-				perm: pte2.perm,
-				level: 0,
-			}));
+		if !ad_satisfied(perm2, has_write(rwx)) {
+			return Ok(None);
 		}
+		let pa = (pte2.ppn << 12) | offset;
+		return Ok(Some(TranslateResult {
+			pa: pa & 0xFFFF_FFFF_FFFF_FFFF,
+			perm: perm2,
+			level: 0,
+		}));
 	}
 
 	let pa = (pte.ppn << 12) | offset;
 	Ok(Some(TranslateResult {
 		pa: pa & 0xFFFF_FFFF_FFFF_FFFF,
-		perm: pte.perm,
+		perm: perm_with_ad(pte.perm, new_raw),
 		level: 0,
 	}))
 }

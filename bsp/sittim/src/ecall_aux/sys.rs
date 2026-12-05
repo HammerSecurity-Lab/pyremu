@@ -9,7 +9,6 @@ use crate::probe_feats::PlatformFeatures;
 use super::common::ecall_3;
 use crate::mm::va_to_pa;
 
-/// Get the current enclave ID.
 #[inline]
 #[allow(dead_code)]
 pub fn enclave_call_get_id() -> u64 {

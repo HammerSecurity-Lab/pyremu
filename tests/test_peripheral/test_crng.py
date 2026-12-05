@@ -165,6 +165,6 @@ class TestCRNGConfig:
         """crng_base 取 0 时不注册 CRNG, DTB 中也没有该节点."""
         cfg = make_test_config(crng_base=0)
         emu = Emulator(cfg, bootargs="console=ttySIF0")
-        assert emu.crng is None
+        assert emu.peripherals.get("crng") is None
         fdt = libfdt.Fdt(emu.build_default_dtb())
         assert fdt.path_offset("/soc/crng@0", libfdt.QUIET_NOTFOUND) < 0

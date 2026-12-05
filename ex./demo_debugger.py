@@ -7,6 +7,7 @@
 """
 
 from pyremu.configs_aux import elf_dir, path_join
+from pyremu.debug.local.backend import LocalBackend
 from pyremu.debugger import Debugger
 from pyremu.emulator import Emulator
 from pyremu.platform import PlatformConfig
@@ -18,7 +19,7 @@ fw = parse_firmware(path_join(elf_dir(), "m_mode_to_s_mode.elf"))
 emu.load_firmware(fw)
 
 # 2. 创建调试器 (默认 hart=0)
-dbg = Debugger(emu, image=fw)
+dbg = Debugger(emu, image=fw, backend=LocalBackend(emu))
 
 # 3. 打印入口点反汇编
 print("=== 入口点反汇编 ===")

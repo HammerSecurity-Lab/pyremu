@@ -10,9 +10,12 @@ from __future__ import annotations
 import ctypes
 from dataclasses import dataclass, field
 import time
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from pyremu.emu.run import RunStopReason
+
+if TYPE_CHECKING:
+    from pyremu.utils import dev_tree
 
 
 @dataclass(slots=True)
@@ -78,3 +81,22 @@ class NativeState:
     """引导 ROM 的后备字节的 ctypes 视图."""
     warned_infinite_virtio: bool = False
     """已对 virtio 异常循环告警, 避免重复输出."""
+
+
+@dataclass(slots=True)
+class BootState:
+    """本次启动装载的设备树、initramfs 与命令行.
+
+    由 LoadOps 写入, 预加载检查、调试器与重启流程读取.
+    """
+
+    dtb_addr: int | None = None
+    """设备树写入的物理地址; 未写入时为 None."""
+    dtb_size: int = 0
+    """设备树的字节数; 未写入时为 0."""
+    dtb_blob: bytes | None = None
+    """设备树内容, 供重启时重新写入."""
+    initrd: "dev_tree.Initrd | None" = None
+    """initramfs 的物理范围; 未加载时为 None."""
+    bootargs: str | None = None
+    """写入 /chosen/bootargs 的命令行."""

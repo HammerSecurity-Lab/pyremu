@@ -161,7 +161,7 @@ class TestSPIConfig:
         emu = Emulator(
             make_test_config(spi_base=SPI_BASE), bootargs="console=ttySIF0"
         )
-        assert emu.spi is not None
+        assert emu.peripherals.get("spi") is not None
         assert emu.bus.is_device_addr(SPI_BASE)
 
     def test_dtb_contains_spi_node(self):
@@ -184,7 +184,7 @@ class TestSPIConfig:
         cfg = make_test_config(spi_base=SPI_BASE)
         cfg.periph.spi_base = 0
         emu = Emulator(cfg, bootargs="console=ttySIF0")
-        assert emu.spi is None
+        assert emu.peripherals.get("spi") is None
         assert not emu.bus.is_device_addr(SPI_BASE)
         fdt = libfdt.Fdt(emu.build_default_dtb())
         with pytest.raises(libfdt.FdtException):

@@ -194,7 +194,7 @@ class TestIpiCsrLevel:
         """stopi (0xDB0) read -> IID=9 (SEI); write stopi to claim ->
         next read returns 0."""
         emu = make_aia_emu(harts_num=2)
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         h1 = emu.harts[1]
         h1.mode = RiscvMode.S
         assert imsic
@@ -221,7 +221,7 @@ class TestIpiCsrLevel:
         smp_call_function_many_cond 等待目标 hart 应答。
         """
         emu = make_aia_emu(harts_num=2)
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         h1 = emu.harts[1]
         h1.mode = RiscvMode.S
         assert imsic
@@ -246,7 +246,7 @@ class TestIpiCsrLevel:
         """stopi read does NOT auto-claim —
         same IID returned on repeated reads."""
         emu = make_aia_emu(harts_num=1)
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         h = emu.harts[0]
         h.mode = RiscvMode.S
         assert imsic
@@ -274,7 +274,7 @@ class TestIpiCsrLevel:
     def test_stopei_read_auto_claims(self, make_aia_emu):
         """stopei (0x15C) read auto-claims: second read returns 0."""
         emu = make_aia_emu(harts_num=1)
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         h = emu.harts[0]
         h.mode = RiscvMode.S
         assert imsic
@@ -291,7 +291,7 @@ class TestIpiCsrLevel:
     def test_mtopi_read_after_mfile_ipi(self, make_aia_emu):
         """mtopi (0xFB0) sees IID=11 (MEI) for M-mode IPI (minor 3)."""
         emu = make_aia_emu(harts_num=1)
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         h = emu.harts[0]
         h.mode = RiscvMode.M
         assert imsic
@@ -307,7 +307,7 @@ class TestIpiCsrLevel:
     def test_mtopei_read_auto_claims(self, make_aia_emu):
         """mtopei (0x35C) read auto-claims IMSIC M-file."""
         emu = make_aia_emu(harts_num=1)
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         h = emu.harts[0]
         h.mode = RiscvMode.M
 
@@ -325,7 +325,7 @@ class TestIpiCsrLevel:
         """set_ip_number -> check_pending_interrupts fires for target hart."""
 
         emu = make_aia_emu(harts_num=2)
-        imsic = emu.imsic
+        imsic = emu.interrupts.imsic
         h1 = emu.harts[1]
         h1.mode = RiscvMode.S
 
@@ -471,7 +471,7 @@ class TestEmulatorIPI:
 
         # 向所有 target hart 发送 IPI
         for tid in targets:
-            emu.clint.send_ipi(tid)
+            emu.interrupts.clint.send_ipi(tid)
 
         # 每个 target 都应检测到 MSIP
         for tid in targets:
@@ -511,7 +511,7 @@ class TestEmulatorIPI:
             emu.harts[tid].csrs["mtvec"].val = 0x80000000
 
         for tid in targets:
-            emu.clint.send_ipi(tid)
+            emu.interrupts.clint.send_ipi(tid)
 
         emu.step()
 
@@ -558,7 +558,7 @@ class TestEmulatorIPI:
             saved_pcs[tid] = h.pc  # 0x1000
 
         for tid in targets:
-            emu.clint.send_ipi(tid)
+            emu.interrupts.clint.send_ipi(tid)
 
         emu.step()
 
@@ -607,9 +607,10 @@ class TestCrossHartMsip:
             ram_size=128 * 1024 * 1024,
         )
         emu = Emulator(cfg)
-        set_msip(emu.clint, 1, 1)
+        set_msip(emu.interrupts.clint, 1, 1)
         emu.step()
-        assert emu.clint._msip[1] == 1, f"MSIP[1]={emu.clint._msip[1]}"
+        msip = emu.interrupts.clint._msip[1]
+        assert msip == 1, f"MSIP[1]={msip}"
 
     def test_msip_reset_during_batch_survives_unmarshall(self):
         """batch 期间新 IPI 的电平必须保留到下一轮, 不得被旧电平清除.
@@ -629,7 +630,7 @@ class TestCrossHartMsip:
 
         # 旧 IPI: 加速执行前 CLINT MSIP[1] 已挂起,
         # 旧代码 _pre_speedup_msip[1] 为 1
-        emu.clint._msip[1] = 1
+        emu.interrupts.clint._msip[1] = 1
 
         def _stub_batch(*_args, **_kwargs):
             # 模拟 Rust 加速执行结果:
@@ -644,7 +645,7 @@ class TestCrossHartMsip:
         ):
             emu._speedup_for_cmd_step(emu.harts)
 
-        assert emu.clint._msip[1] == 1, (
+        assert emu.interrupts.clint._msip[1] == 1, (
             "batch 期间新到达的 MSIP 电平必须保留到下一轮 batch 投递"
         )
 
@@ -909,19 +910,19 @@ class TestMsipClearBothPaths:
         emu.bus.write_ram_direct(0x8000000C, (0x10500073).to_bytes(4, "little"))
 
         # 触发 MSIP
-        emu.clint._msip[0] = 1
+        emu.interrupts.clint._msip[0] = 1
 
         # 单条指令的次序: WFI 取中断 -> handler 的 lui -> handler 的 sw 写 0.
         # 投递本身不改变硬件源, 处理程序写 0 之后 mip.MSIP 才随之清零.
         emu.step()
-        assert emu.clint._msip[0] == 1, (
+        assert emu.interrupts.clint._msip[0] == 1, (
             f"[{use_native}] 投递不改变 CLINT 的 MSIP, "
-            f"实际={emu.clint._msip[0]}"
+            f"实际={emu.interrupts.clint._msip[0]}"
         )
         emu.step()
         emu.step()
 
-        assert emu.clint._msip[0] == 0, (
+        assert emu.interrupts.clint._msip[0] == 0, (
             f"[{use_native}] MSIP 投递后 clint._msip[0] 应为 0"
         )
         assert (h._csr_read_raw("mip") & (1 << 3)) == 0, (
@@ -937,7 +938,7 @@ class TestMsipClearBothPaths:
         # WFI @ 0x8000000C — batch 的自然出口
         emu.bus.write_ram_direct(0x8000000C, (0x10500073).to_bytes(4, "little"))
 
-        emu.clint._msip[0] = 1
+        emu.interrupts.clint._msip[0] = 1
 
         emu.step()
 

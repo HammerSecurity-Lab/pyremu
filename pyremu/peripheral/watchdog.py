@@ -110,11 +110,22 @@ class HartWatchdog(Device):
             return
         val = int.from_bytes(data, "little", signed=False)
         with self._lock:
+            was_enabled = any(
+                self._ctrl[i] & WATCHDOG_CTRL_ENABLE
+                for i in range(self._harts_num)
+            )
             for i in range(0, len(data), 4):
                 hart, reg = divmod(offset + i, WATCHDOG_STRIDE)
                 if hart < self._harts_num:
                     self._write_word(hart, reg, mask32(val >> (8 * i)))
+            is_enabled = any(
+                self._ctrl[i] & WATCHDOG_CTRL_ENABLE
+                for i in range(self._harts_num)
+            )
             level = self._sync_level()
+        # 首次使能时才创建守护线程; 未使能的设备不占用线程资源.
+        if is_enabled and not was_enabled:
+            self.start()
         self._publish(level)
         self._rearm_event.set()
 

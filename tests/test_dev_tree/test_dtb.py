@@ -309,7 +309,7 @@ class TestLoadPlacement:
         img.write_bytes(b"\x00" * 0x1000)
         initrd = emu.load_initrd(str(img), emu.bus.ram_base + 0x10_0000)
         emu.load_dtb_blob(initrd.end, b"DTB")
-        assert emu.dtb_addr == initrd.end
+        assert emu.boot_state.dtb_addr == initrd.end
 
     def test_initrd_crossing_ram_top_is_rejected(self, tmp_path):
         emu = self._emu()

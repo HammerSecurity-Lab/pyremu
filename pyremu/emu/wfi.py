@@ -21,12 +21,12 @@ class WfiOps:
         检查 CLINT 的 mtimecmp 与 Sstc 的 stimecmp 两个定时器源, 取最早到期的
         一个. 两者的取值 0 都表示该 hart 未设置定时器.
         """
-        if self.clint is None:
+        if self.interrupts.clint is None:
             return None
-        now = self.clint.get_mtime()
+        now = self.interrupts.clint.get_mtime()
         best = None
         for h in active_harts:
-            cmp = self.clint.get_mtimecmp(h.id)
+            cmp = self.interrupts.clint.get_mtimecmp(h.id)
             if cmp > 0 and cmp >= now:
                 rem = max(0, cmp - now)
                 if best is None or rem < best:
@@ -62,20 +62,8 @@ class WfiOps:
         *,
         clear_event: bool = True,
     ) -> None:
-        """全部 hart 处于 WFI 等待时阻塞本线程, 避免处理器空转.
-
-        等待对象为 ``_wake_event``. 键盘输入由守护线程经 select(stdin) 分发:
-        Ctrl+Q 交调试器暂停, 其余字节写入 UART 接收路径并触发外部中断, legacy
-        模式由 PLIC 投递, AIA 模式由 APLIC 转为 MSI 后交 IMSIC, 随后置位该事件;
-        termio 的接收排空路径同样置位该事件. stdin 由守护线程独占, 本函数不读取.
-
-        mtime 是自由运行的计数器, 与 hart 是否执行指令、是否设置定时器都无关.
-        等待结束后按真实流逝时间推进 mtime, 等待上限见 ``_wfi_wait_bound_sec``.
-
-        ``_wake_event`` 为电平信号: 任何外设活动都会置位它, 只有中断唤醒 hart 的
-        路径会清除它. 只由本函数清除时, 清除必须早于查询中断源: 设备线程在查询
-        期间置位的事件若被随后的清除覆盖, 本次等待会丢失该唤醒. 调用方已经
-        提前清除时取 ``clear_event`` 为假.
+        """
+        全部 hart 处于 WFI 等待时阻塞本线程, 避免处理器空转.
         """
         if (
             waiting_count < len(active)
@@ -99,5 +87,5 @@ class WfiOps:
             self._wake_event.clear()
         self._wake_event.wait(timeout=sleep_sec)
         slept = time.monotonic() - t_sleep
-        if slept > 0 and self.clint is not None and tb:
-            self.clint.tick(int(slept * tb))
+        if slept > 0 and self.interrupts.clint is not None and tb:
+            self.interrupts.clint.tick(int(slept * tb))

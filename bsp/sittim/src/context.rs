@@ -80,27 +80,27 @@ pub struct EnclaveContext {
 	/// U-mode 堆已映射到的 VA 上界, 恒为 2 MiB 对齐。
 	pub umode_heap_mapped_end: u64,
 
-	/// mmap 匿名映射已交付的 4 KiB 页计数 (自 UMODE_MMAP_BASE 起)。
+	/// mmap 匿名映射已交付的 4 KiB 页计数。
 	/// 以 CHUNK_2M_PAGES 为除数作整除, 商为已彻底写满的 2 MiB 块数, 即该计数落在的
 	/// 块的序号; 以 CHUNK_2M_PAGES 为取模对象, 余数为同一个块内已交付的页数。
 	/// 例: 511 表示 0 块写满、当前块已用 511 页, 下一页仍在本块内; 512 表示 1 块
 	/// 写满、当前块自 0 起用。映射 VA 与块边界都由该计数导出
 	pub umode_mmap_pages_used: u64,
 
-	/// 当前 2 MiB 块的物理基址; 它非零时描述的必是末页 (页计数减一) 所在的块, 块内
+	/// 当前 2 MiB 块的物理基址; 它非零时描述的必是末页所在的块, 块内
 	/// 交付按它加块内偏移算出物理地址。0 表示没有正在切分的块, 下一个不足一块的请求
 	/// 为它所在的块另行取得后备内存。
 	/// 每块的后备物理内存是独立一次 M-mode 分区申请, 块间不保证连续,
 	/// 无法由页计数导出; 已交付页的物理地址另有页表记录, 故只保留当前块。
 	pub umode_curr_mmap_pa: u64,
 
-	/// S-mode 页池 (页表与内核栈): 自管理器镜像末尾起的一段分区。
+	/// S-mode 页表与内核栈: 自管理器镜像末尾起的一段分区。
 	pub smode_pool: PoolDesc,
 
 	#[allow(dead_code)]
 	pub shared_buffer: Option<SharedBuf>,
 
-	/// 飞地时间配额 (timer interrupt 次数), 0=不限.
+	/// 飞地时间配额, 0=不限.
 	pub time_quota: u64,
 
 	/// 当前时间片内已消耗的 timer interrupt 次数.

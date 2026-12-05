@@ -10,6 +10,67 @@ import sys
 
 from loguru import logger
 
+from pyremu.preload.preloader import PreloadSpec
+
+
+def parse_fdt_file_arg(value: str) -> str:
+    """校验 --fdt-file 的 PATH[:ADDR] 语法并原样返回.
+
+    地址部分的语法在参数解析阶段拒绝, 装载阶段不再需要处理该错误.
+    """
+    _, sep, addr = value.rpartition(":")
+    if not sep:
+        return value
+    try:
+        int(addr, 0)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"设备树文件地址非法: {value}"
+        ) from exc
+    return value
+
+
+def parse_preload_arg(value: str) -> tuple[PreloadSpec, ...]:
+    """解析 PATH:ADDR[:SIZE] 形式的预加载请求, 逗号分隔可给出多个."""
+    specs: list[PreloadSpec] = []
+    for raw_item in value.split(","):
+        item = raw_item.strip()
+        if not item:
+            raise argparse.ArgumentTypeError("预加载请求为空")
+        parts = item.rsplit(":", 2)
+        if len(parts) < 2 or not parts[0]:
+            raise argparse.ArgumentTypeError(
+                f"预加载请求须为 PATH:ADDR[:SIZE]: {item}"
+            )
+        try:
+            addr = int(parts[1], 0)
+            size = int(parts[2], 0) if len(parts) == 3 else None
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                f"预加载请求的地址或尺寸非法: {item}"
+            ) from exc
+        if size is not None and size < 0:
+            raise argparse.ArgumentTypeError(
+                f"预加载请求的尺寸不能为负: {item}"
+            )
+        specs.append(PreloadSpec(parts[0], addr, size))
+    return tuple(specs)
+
+
+class AppendPreload(argparse.Action):
+    """累积多个 --preload, 并把逗号分隔的请求展开到同一列表."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: tuple[PreloadSpec, ...],
+        option_string: str | None = None,
+    ) -> None:
+        specs = list(getattr(namespace, self.dest, None) or [])
+        specs.extend(values)
+        setattr(namespace, self.dest, specs)
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
     """构建命令行参数解析器."""
@@ -19,8 +80,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         epilog="Examples:\n"
         "  %(prog)s firmware.bin\n"
         "  %(prog)s firmware.elf --entry-symbol main\n"
-        "  %(prog)s app.elf --preload crt0.bin --entry-symbol main\n"
-        "  %(prog)s firmware.bin --harts 4 --ram 256M",
+        "  %(prog)s app.elf --preload crt0.bin:0x87fe0000 --entry-symbol main\n"
+        "  %(prog)s firmware.bin --harts 4 --ram-size 256M",
     )
     p.add_argument("firmware", help="固件文件路径 (ELF / PE / raw binary)")
     p.add_argument(
@@ -64,7 +125,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     fdt_source = p.add_mutually_exclusive_group()
     fdt_source.add_argument(
         "--fdt-file",
-        type=str,
+        type=parse_fdt_file_arg,
         default=None,
         metavar="PATH[:ADDR]",
         help="加载预编译 DTB 文件",
@@ -89,7 +150,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="hart 数量",
     )
     p.add_argument(
-        "--ram",
+        "--ram-size",
         type=str,
         default=None,
         help="RAM 大小",
@@ -111,18 +172,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--preload",
-        type=str,
-        default=None,
-        help="预加载载荷的文件路径",
-    )
-    p.add_argument(
-        "--preload-addr",
-        type=lambda x: int(x, 0),
-        default=None,
+        type=parse_preload_arg,
+        action=AppendPreload,
+        default=[],
+        metavar="PATH:ADDR[:SIZE][,...]",
         help=(
-            "预加载载荷的加载地址, 默认 "
-            "ram_base + ram_size - RAM_PRELOAD_OFFSET; "
-            "落在引导只读存储器的范围内时加载该设备"
+            "预加载载荷、加载地址与占用字节数; 可重复, 每项可用逗号分隔"
+            " 多个载荷. 第一项的入口为执行起点"
         ),
     )
     p.add_argument(

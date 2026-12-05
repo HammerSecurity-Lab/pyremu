@@ -56,9 +56,9 @@ def _plic_program(plic, context: int, source: int) -> None:
 def test_native_sync_sets_seip_from_s_context():
     """源在 hart0 的 S-context ctx1 使能且挂起时, 同步后 mip 含 SEIP."""
     emu = make_test_emu(harts_num=1, ram_size=8 * 1024 * 1024)
-    _plic_program(emu.plic, context=1, source=_SRC)  # ctx1 = hart0 S
-    assert emu.plic
-    emu.plic.set_irq(_SRC, True)
+    _plic_program(emu.interrupts.plic, context=1, source=_SRC)  # ctx1 = hart0 S
+    assert emu.interrupts.plic
+    emu.interrupts.plic.set_irq(_SRC, True)
 
     assert emu.harts[0].mip_val & SEIP == 0  # 同步前无
     emu._native_sync_plic_mip()
@@ -69,9 +69,9 @@ def test_native_sync_sets_seip_from_s_context():
 def test_native_sync_sets_meip_from_m_context():
     """源在 hart0 的 M-context ctx0 使能时, 同步后 mip 含 MEIP."""
     emu = make_test_emu(harts_num=1, ram_size=8 * 1024 * 1024)
-    _plic_program(emu.plic, context=0, source=_SRC)  # ctx0 = hart0 M
-    assert emu.plic
-    emu.plic.set_irq(_SRC, True)
+    _plic_program(emu.interrupts.plic, context=0, source=_SRC)  # ctx0 = hart0 M
+    assert emu.interrupts.plic
+    emu.interrupts.plic.set_irq(_SRC, True)
 
     emu._native_sync_plic_mip()
     assert emu.harts[0].mip_val & MEIP == MEIP
@@ -81,13 +81,13 @@ def test_native_sync_sets_meip_from_m_context():
 def test_native_sync_clears_when_not_pending():
     """PLIC 撤除挂起后, 同步应清掉 mip 的 SEIP (不残留)."""
     emu = make_test_emu(harts_num=1, ram_size=8 * 1024 * 1024)
-    _plic_program(emu.plic, context=1, source=_SRC)
-    assert emu.plic
-    emu.plic.set_irq(_SRC, True)
+    _plic_program(emu.interrupts.plic, context=1, source=_SRC)
+    assert emu.interrupts.plic
+    emu.interrupts.plic.set_irq(_SRC, True)
     emu._native_sync_plic_mip()
     assert emu.harts[0].mip_val & SEIP == SEIP
 
-    emu.plic.set_irq(_SRC, False)
+    emu.interrupts.plic.set_irq(_SRC, False)
     emu._native_sync_plic_mip()
     assert emu.harts[0].mip_val & SEIP == 0
 
@@ -96,9 +96,9 @@ def test_native_sync_per_hart_isolated():
     """多 hart: 源仅在 hart1 S-context 使能时, 只有 hart1 得 SEIP."""
     emu = make_test_emu(harts_num=2, ram_size=8 * 1024 * 1024)
     # hart1 的 S-context = 2*1+1 = 3
-    _plic_program(emu.plic, context=3, source=_SRC)
-    assert emu.plic
-    emu.plic.set_irq(_SRC, True)
+    _plic_program(emu.interrupts.plic, context=3, source=_SRC)
+    assert emu.interrupts.plic
+    emu.interrupts.plic.set_irq(_SRC, True)
 
     emu._native_sync_plic_mip()
     assert emu.harts[1].mip_val & SEIP == SEIP

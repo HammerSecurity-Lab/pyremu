@@ -213,7 +213,7 @@ class TestI2CConfig:
         emu = Emulator(
             make_test_config(i2c_base=I2C_BASE), bootargs="console=ttySIF0"
         )
-        assert emu.i2c is not None
+        assert emu.peripherals.get("i2c") is not None
         assert emu.bus.is_device_addr(I2C_BASE)
 
     def test_dtb_contains_i2c_node(self):
@@ -236,7 +236,7 @@ class TestI2CConfig:
         cfg = make_test_config(i2c_base=I2C_BASE)
         cfg.periph.i2c_base = 0
         emu = Emulator(cfg, bootargs="console=ttySIF0")
-        assert emu.i2c is None
+        assert emu.peripherals.get("i2c") is None
         assert not emu.bus.is_device_addr(I2C_BASE)
         fdt = libfdt.Fdt(emu.build_default_dtb())
         with pytest.raises(libfdt.FdtException):

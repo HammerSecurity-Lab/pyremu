@@ -82,10 +82,6 @@ class BreakpointOps(SharedAttrs):
             for bp in self._breakpoints
         )
 
-    # ----------------------------------------------------------
-    #  条件断点预过滤
-    # ----------------------------------------------------------
-
     def _instr_may_affect_cond(self, instr: int, bp: "Breakpoint") -> bool:
         """快速预过滤: 指令是否可能改变条件断点关注的寄存器/CSR.
 

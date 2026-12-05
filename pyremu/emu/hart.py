@@ -457,7 +457,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         self._f = f
 
         # 平台未声明的扩展所对应的指令不存在, 投递 IllInstr 而不进入处理器
-        if not check_ext_isa(f, self.ratified_hart_attrs.isa_ext_switches):
+        if not check_ext_isa(f, self.ratified_hart_attrs.isa_exts):
             self.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
             return 0
 
@@ -489,9 +489,3 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
             # 操作码合法但编码字段无效 (如非法 funct3/funct12/nzuimm=0 等)
             self.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
         return 0
-
-
-"""
-TODO: 也该考虑一下
-执行状态暂存的事情了
-"""

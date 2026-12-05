@@ -67,13 +67,13 @@ class RunOps:
         divmod 得到的余数留到下次累加, 使 step 路径每次只执行一条指令时,
         不会因整除截断而丢失后续执行指令所累计的周期数.
         """
-        if self.clint is None or instr_delta <= 0:
+        if self.interrupts.clint is None or instr_delta <= 0:
             return
         total = instr_delta * self._cfg.timebase_freq * cfg_int("NS_PER_INSTR")
         total += self._exec.mtime_instr_frac
         ticks, self._exec.mtime_instr_frac = divmod(total, 1_000_000_000)
         if ticks:
-            self.clint.tick(ticks)
+            self.interrupts.clint.tick(ticks)
 
     def _watchdog_timeout_ns(self) -> int:
         """剩余时钟源超时时间 (纳秒), 注入 FfiWatchdogCtx; 取 0 表示禁用."""
@@ -97,7 +97,7 @@ class RunOps:
                 自行递增.
         """
         self._exec.total_instrs += instr_delta
-        time_val = mask64(self.clint.get_mtime())
+        time_val = mask64(self.interrupts.clint.get_mtime())
         for h in self.harts:
             # 各 hart 的 mcycle 只由该 hart 的指令数给出, 不受其它 hart 与
             # 时钟源流逝影响. 处于 WFI 等待状态的 hart 不执行指令, 两个计数
@@ -193,8 +193,8 @@ class RunOps:
         self._advance_mcycle()
         self._advance_mtime_instr(all_exec_cnt)
         self.sync_counters(all_exec_cnt)
-        if self.uart is not None:
-            self.uart.flush_tx_pending()
+        if self.peripherals.get("uart") is not None:
+            self.peripherals.get("uart").flush_tx_pending()
 
         return all_exec_cnt
 
@@ -307,8 +307,8 @@ class RunOps:
         if stop_reason is not None:
             self._exec.stop_reason = stop_reason
         self._native_flush_uart()
-        if self.uart is not None:
-            self.uart.flush_tx_pending()
+        if self.peripherals.get("uart") is not None:
+            self.peripherals.get("uart").flush_tx_pending()
         return self._exec.cycles
 
     def _check_run_timeout(self, timeout: float, instr_start: int) -> None:

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import sys
 from traceback import format_exc
 from typing import Any, Callable, NoReturn, Union
+import weakref
 
 
 def seize_err_if_any(logger_enable: bool = True):
@@ -136,3 +137,27 @@ def raise_as(
         yield
     except exc_types as exc:
         raise replacement from exc
+
+
+def weak_callback(
+    callback: Callable[..., Any] | None,
+) -> Callable[..., Any] | None:
+    """把绑定方法包装为弱引用调用, 无法弱引用时返回原回调.
+
+    包装函数不保留 callback 所属对象; 该对象已回收时调用为空操作. 普通函数
+    与不可弱引用的对象保持原回调.
+    """
+    if callback is None or not hasattr(callback, "__self__"):
+        return callback
+    try:
+        ref = weakref.WeakMethod(callback)
+    except TypeError:
+        return callback
+
+    def wrapper(*args, **kwargs) -> Any:
+        method = ref()
+        if method is None:
+            return None
+        return method(*args, **kwargs)
+
+    return wrapper

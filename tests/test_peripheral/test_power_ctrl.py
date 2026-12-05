@@ -93,20 +93,21 @@ class TestEmulatorPowerCtrl:
 
     def test_device_registered_by_default(self):
         emu = make_test_emu(uart_base=0)
-        assert emu.power_ctrl is not None
+        assert emu.peripherals.get("power_ctrl") is not None
         assert emu.bus.is_device_addr(POWER_BASE)
         assert "power_ctrl" in emu.peripherals
 
     def test_base_zero_disables_device(self):
         emu = make_test_emu(uart_base=0, power_base=0)
-        assert emu.power_ctrl is None
+        assert emu.peripherals.get("power_ctrl") is None
         assert not emu.bus.is_device_addr(POWER_BASE)
         assert "power_ctrl" not in emu.peripherals
 
     def test_bus_write_sets_stop_flag(self):
         emu = make_test_emu(uart_base=0)
         emu.bus.write(POWER_BASE, _ctrl_val(PowerRequest.SHUTDOWN))
-        assert emu.power_ctrl.request is PowerRequest.SHUTDOWN
+        power = emu.peripherals.get("power_ctrl")
+        assert power.request is PowerRequest.SHUTDOWN
         assert emu._exec.stop_flag.value == 1
 
     def test_run_stops_on_shutdown(self):
@@ -150,8 +151,8 @@ class TestPostPowerRequestExecution:
         emu.load_code(emu.prog_cnt, b"\x13\x00\x00\x00")
         emu.bus.write(POWER_BASE, _ctrl_val(PowerRequest.SHUTDOWN))
         assert emu.step() == 0
-        emu.power_ctrl.clear_request()
-        assert emu.power_ctrl.request is None
+        emu.peripherals.get("power_ctrl").clear_request()
+        assert emu.peripherals.get("power_ctrl").request is None
         assert emu.step() == 1
 
 

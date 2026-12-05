@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pyremu.platform import PeripheralConfig, PlatformParams
 from pyremu.utils import dev_tree
@@ -32,5 +32,5 @@ class BootContext:
     bootargs: str | None = None
     disk_image: str | None = None
     fdt_addr: int | None = None
-    preload_info: tuple[int, int] | None = None
+    preload_info: list[tuple[int, int]] = field(default_factory=list)
     target_entry: int | None = None

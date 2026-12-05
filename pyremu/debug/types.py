@@ -6,7 +6,6 @@
 """调试器数据类型 — 快照、内存变更、栈帧、断点、trap 入口."""
 
 from dataclasses import dataclass
-from enum import Enum
 from typing import NamedTuple
 
 from pyremu.core.hart import RiscvMode
@@ -76,43 +75,6 @@ class TrapEntry(NamedTuple):
     tvec: int
     trapped_pc: int
     prev_mode: RiscvMode
-
-
-class ImageKind(Enum):
-    """命令行映像的角色.
-
-    取值依次为显示名与对应命令行参数.
-    """
-
-    FIRMWARE = ("firmware", "firmware")
-    PRELOAD = ("zsbl", "--preload")
-    KERNEL = ("kernel image", "--kernel")
-    INITRD = ("initramfs", "--initrd")
-    FDT = ("fdt", "--fdt-file")
-
-    @property
-    def label(self) -> str:
-        return self.value[0]
-
-    @property
-    def option(self) -> str:
-        return self.value[1]
-
-
-@dataclass(frozen=True)
-class LoadedImage:
-    """经命令行装入调试器的一个映像.
-
-    *start* 为装入后的物理起始地址, *size* 为装入的字节数.
-    """
-
-    path: str
-    start: int
-    size: int
-
-    @property
-    def end(self) -> int:
-        return self.start + self.size
 
 
 @dataclass

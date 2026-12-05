@@ -144,6 +144,20 @@ def vblk(disk_image: str, mem_read, mem_write) -> VirtIOBlock:
     )
 
 
+def test_stop_releases_disk_fd(disk_image: str, mem_read, mem_write):
+    """stop 释放磁盘映像的文件描述符, 重复调用不产生效果."""
+    vblk = VirtIOBlock(
+        image_path=disk_image, mem_read=mem_read, mem_write=mem_write
+    )
+    fd = vblk._fd
+    os.fstat(fd)
+    vblk.stop()
+    assert vblk._fd == -1
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    vblk.stop()
+
+
 # ============================================================
 #  辅助: MMIO 读写快捷方法
 # ============================================================
@@ -1203,6 +1217,23 @@ class TestDescriptorChainBounds:
 # virtio-blk 在模拟器中的默认基址, 与 pyremu/debug/cli.py 的取值一致.
 _VBLK_EMU_BASE = 0x1000_5000
 
+
+def test_emulator_close_stops_block_device(disk_image: str):
+    """Emulator.close 经 stoppable 视图释放磁盘映像的文件描述符."""
+    cfg = PlatformConfig(
+        harts_num=1,
+        periph=PeripheralConfig(virtio_blk_base=_VBLK_EMU_BASE),
+        disk_image=disk_image,
+    )
+    emu = Emulator(cfg, bootargs="")
+    blk = emu.peripherals.get("virtio_blk")
+    fd = blk._fd
+    emu.close()
+    assert blk._fd == -1
+    with pytest.raises(OSError):
+        os.fstat(fd)
+
+
 # 在模拟器 RAM 内布置 virtqueue 各结构所用的偏移
 _Q_DESC_OFF = 0x1000
 _Q_DRIVER_OFF = 0x2000
@@ -1271,21 +1302,23 @@ class TestIrqReportPath:
     def test_completion_reaches_emulator_irq_entry(self, emu: Emulator) -> None:
         """请求完成时 interrupt_status 与 irq_sink 的两项副作用同时出现."""
         desc_pa = self._lay_out_read_request(emu)
+        blk = emu.peripherals.get("virtio_blk")
+        plic = emu.interrupts.plic
         emu._native_ext_irq.pending = 0
         emu._wake_event.clear()
 
         _configure_queue(
-            emu.virtio_blk,
+            blk,
             8,
             desc_pa,
             emu.bus.ram_base + _Q_DRIVER_OFF,
             emu.bus.ram_base + _Q_DEVICE_OFF,
         )
-        _mmio_write(emu.virtio_blk, VIRTIO_MMIO_QUEUE_NOTIFY, 0)
+        _mmio_write(blk, VIRTIO_MMIO_QUEUE_NOTIFY, 0)
 
-        assert _mmio_read(emu.virtio_blk, VIRTIO_MMIO_INTERRUPT_STATUS) == 1
-        assert emu.plic is not None
-        assert emu.plic.pending[VIRTIO_BLK_IRQ] == 1
+        assert _mmio_read(blk, VIRTIO_MMIO_INTERRUPT_STATUS) == 1
+        assert plic is not None
+        assert plic.pending[VIRTIO_BLK_IRQ] == 1
         # irq_sink 的两项副作用: 引擎通知位与 WFI 唤醒
         assert emu._native_ext_irq.pending == 1
         assert emu._wake_event.is_set()
@@ -1293,20 +1326,22 @@ class TestIrqReportPath:
     def test_ack_clears_engine_notify_flag(self, emu: Emulator) -> None:
         """受调试程序确认中断后中断源被拉低, 引擎通知位随电平一同清零."""
         desc_pa = self._lay_out_read_request(emu)
+        blk = emu.peripherals.get("virtio_blk")
+        plic = emu.interrupts.plic
         _configure_queue(
-            emu.virtio_blk,
+            blk,
             8,
             desc_pa,
             emu.bus.ram_base + _Q_DRIVER_OFF,
             emu.bus.ram_base + _Q_DEVICE_OFF,
         )
-        _mmio_write(emu.virtio_blk, VIRTIO_MMIO_QUEUE_NOTIFY, 0)
-        assert emu.plic.pending[VIRTIO_BLK_IRQ] == 1
+        _mmio_write(blk, VIRTIO_MMIO_QUEUE_NOTIFY, 0)
+        assert plic.pending[VIRTIO_BLK_IRQ] == 1
 
         emu._native_ext_irq.pending = 0
-        _mmio_write(emu.virtio_blk, VIRTIO_MMIO_INTERRUPT_ACK, 1)
+        _mmio_write(blk, VIRTIO_MMIO_INTERRUPT_ACK, 1)
 
-        assert emu.plic.pending[VIRTIO_BLK_IRQ] == 0, "确认后中断源应被拉低"
+        assert plic.pending[VIRTIO_BLK_IRQ] == 0, "确认后中断源应被拉低"
         assert emu._native_ext_irq.pending == 1, "拉低同样经 irq_sink 通知引擎"
 
 

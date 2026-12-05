@@ -60,8 +60,9 @@ class Initrd:
     start: int
     end: int
 
-
-#  内存区域编码辅助
+    @property
+    def size(self) -> int:
+        return self.end - self.start
 
 
 def _encode_reg_4mib(
@@ -269,13 +270,6 @@ def _dtb_plic(
     sw.end_node()  # plic
 
 
-#  IMSIC 节点 — 拆分为 M/S 两个独立节点
-#
-#  针对每个特权级各创建一个 IMSIC 节点, 且
-#  interrupts-extended 仅含该特权级对应的中断号码, M 为 11, S 为 9。
-#
-
-
 # M/S 模式对应的 CPU intc 中断号.
 _IMSIC_IRQ_M = 11  # MEIP
 _IMSIC_IRQ_S = 9  # SEIP
@@ -412,16 +406,12 @@ def _dtb_uart(
     # APLIC expects #interrupt-cells=2: <source flags>
     # PLIC  expects #interrupt-cells=1: <irq>
     irq_parent = ext_irq_handle_prop if ext_irq_handle_prop is not None else 1
-    if PYREMU_AIA:
-        sw.property(
-            "interrupts-extended",
-            struct.pack(">III", irq_parent, p.uart_irq, _IRQ_TYPE_LEVEL_HIGH),
-        )
-    else:
-        sw.property(
-            "interrupts-extended",
-            struct.pack(">II", irq_parent, p.uart_irq),
-        )
+    sw.property(
+        "interrupts-extended",
+        struct.pack(">III", irq_parent, p.uart_irq, _IRQ_TYPE_LEVEL_HIGH)
+        if PYREMU_AIA
+        else struct.pack(">II", irq_parent, p.uart_irq),
+    )
     sw.end_node()  # serial
 
 

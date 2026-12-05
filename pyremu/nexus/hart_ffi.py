@@ -16,6 +16,7 @@ import struct
 
 from pyremu.core.priv_defs import RiscvMode
 from pyremu.lib import HartState
+from pyremu.utils.isa import encode_isa_ext_bits
 
 # 线格式中的 u8 特权级取值到 RiscvMode 的映射.
 _MODE_FROM_U8: dict[int, RiscvMode] = {
@@ -203,16 +204,18 @@ class HartFfiOps:
         self.csrs["fflags"].val = state.fcsr & 0x1F
 
         self._unmarshall_imsic(state)
-        # state.isa_exts 不写回: 扩展开关取自平台声明, 引擎只读, 不产生新取值.
+        # state.isa_exts 不写回: 扩展能力取自平台声明, 引擎只读, 不产生新取值.
 
     def marshall_isa_exts(self, state: HartState) -> None:
-        """把本 hart 的扩展开关写入 ``HartState`` 的 ``IsaExts``.
+        """把本 hart 的扩展能力写入 ``HartState`` 的 ``IsaExtBits``.
 
-        扩展开关是平台的静态属性, 只在状态数组分配时写入一次; 逐轮编组不重复
+        扩展能力是平台的静态属性, 只在状态数组分配时写入一次; 逐轮编组不重复
         写入.
         """
-        for field, val in self.ratified_hart_attrs.isa_ext_switches.items():
-            setattr(state.isa_exts, field, val)
+        words, length = encode_isa_ext_bits(self.ratified_hart_attrs.isa_exts)
+        for index, word in enumerate(words):
+            state.isa_exts.words[index] = word
+        state.isa_exts.len = length
 
     def _marshall_imsic(self, state: HartState) -> None:
         """把本 hart 的 IMSIC 状态写入 ``HartState`` 的 IMSIC 字段."""

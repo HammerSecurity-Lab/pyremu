@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 
 from pyremu.debug import Debugger
+from pyremu.debug.local.backend import LocalBackend
 from pyremu.emulator import Emulator
 from pyremu.platform import PlatformConfig
 from pyremu.utils.dev_tree import parse_chip_dts
@@ -24,4 +25,5 @@ if __name__ == "__main__":
         print(f"uv run python {__file__} /path/to/chip.dts")
         sys.exit(1)
     chip_def = parse_chip_dts(Path(sys.argv[1]))
-    Debugger(Emulator(PlatformConfig.from_chip(chip_def))).cmd_devices()
+    emu = Emulator(PlatformConfig.from_chip(chip_def))
+    Debugger(emu, backend=LocalBackend(emu)).cmd_devices()

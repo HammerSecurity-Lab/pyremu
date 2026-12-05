@@ -326,13 +326,12 @@ class TestCmdRestart:
         emu = edbg._emu
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
         addr = emu.config.ram_base + 0x2000
         emu.load_dtb_blob(addr, b"TREE")
         emu.bus.write_ram_direct(addr, b"ZZZZ")
         edbg.cmd_restart()
         assert emu.bus.try_read(addr, 4) == b"TREE"
-        assert emu.dtb_addr == addr
+        assert emu.boot_state.dtb_addr == addr
 
     def test_restart_clears_power_request(self):
         """重启撤销关机请求, 之后可以继续执行."""
@@ -340,11 +339,11 @@ class TestCmdRestart:
         emu = edbg._emu
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
         _request_shutdown(emu)
-        assert emu.power_ctrl.request is PowerRequest.SHUTDOWN
+        power = emu.peripherals.get("power_ctrl")
+        assert power.request is PowerRequest.SHUTDOWN
         edbg.cmd_restart()
-        assert emu.power_ctrl.request is None
+        assert power.request is None
         pc_before = edbg.hart.pc
         assert emu.step() == 1
         assert edbg.hart.pc == pc_before + 4
@@ -355,10 +354,9 @@ class TestCmdRestart:
         emu = edbg._emu
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
         edbg.cmd_restart()
-        assert emu.dtb_addr is None
-        assert emu.dtb_blob is None
+        assert emu.boot_state.dtb_addr is None
+        assert emu.boot_state.dtb_blob is None
 
     def test_restart_rebinds_pmp_buffers(self):
         """重启后的 hart 与引擎共用同一份 PMP 缓冲区.
@@ -370,7 +368,6 @@ class TestCmdRestart:
         emu = edbg._emu
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
         entries = emu.harts[0].pmp.num_entries
         edbg.cmd_restart()
         h = emu.harts[0]
@@ -388,7 +385,6 @@ class TestCmdRestart:
         emu = edbg._emu
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
         before = edbg.hart.mem_write_phy
         edbg.cmd_restart()
         after = emu.harts[0].mem_write_phy
@@ -402,10 +398,9 @@ class TestCmdRestart:
         edbg = _TestExecDbg(emu)
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
-        assert emu.harts[0].imsic is emu.imsic
+        assert emu.harts[0].imsic is emu.interrupts.imsic
         edbg.cmd_restart()
-        assert emu.harts[0].imsic is emu.imsic
+        assert emu.harts[0].imsic is emu.interrupts.imsic
 
     @pytest.mark.skipif(
         cfg_bool("PYREMU_NO_L2"), reason="构建时关闭 L2 缓存, 该用例不适用"
@@ -416,7 +411,6 @@ class TestCmdRestart:
         emu = edbg._emu
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
         l2 = emu.bus.l2
         if l2 is None:
             return
@@ -431,8 +425,7 @@ class TestCmdRestart:
         edbg = _TestExecDbg(emu)
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
-        plic = emu.plic
+        plic = emu.interrupts.plic
         assert plic is not None
         plic.set_irq(10, True)
         assert plic.pending[10] == 1
@@ -446,13 +439,12 @@ class TestCmdRestart:
         edbg = _TestExecDbg(emu)
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
-        assert emu.imsic.peek_topei(0, "M") == 0
+        assert emu.interrupts.imsic.peek_topei(0, "M") == 0
         # 软件中断号为 1, 不受 eie 与 eidelivery 门控, 置位后即可观察到.
-        emu.imsic.set_ip_number(0, "M", 1)
-        assert emu.imsic.peek_topei(0, "M") != 0
+        emu.interrupts.imsic.set_ip_number(0, "M", 1)
+        assert emu.interrupts.imsic.peek_topei(0, "M") != 0
         edbg.cmd_restart()
-        assert emu.imsic.peek_topei(0, "M") == 0
+        assert emu.interrupts.imsic.peek_topei(0, "M") == 0
 
     def test_restart_resets_virtio_queue(self):
         """重启重置 virtqueue 索引与设备状态字."""
@@ -460,8 +452,7 @@ class TestCmdRestart:
         edbg = _TestExecDbg(emu)
         edbg._image = None
         edbg._load_offset = 0
-        edbg._bins_images = {}
-        net = emu.virtio_net_s
+        net = emu.peripherals.get("virtio_net_s")
         assert net is not None
         queue = net.mmio.queues[0]
         queue.last_avail_idx = 5

@@ -194,6 +194,8 @@ class TestStackOverflowSmode:
 
     def _prep_smode(self, hart: Hart, ram: bytearray):
         """Full S-mode + Sv39 + PMP NAPOT full address space setup."""
+        # 本组用例校验保护页缺页, 故声明 Svadu 保留硬件置位 A/D.
+        hart.ratified_hart_attrs.isa_exts["svadu"] = True
         self._setup_sv39_stack_only(ram)
         self._enable_sv39(hart)
         # PMP NAPOT full address space R+W+X, otherwise S-mode accesses
@@ -286,9 +288,12 @@ class TestStackOverflowUmode:
         fw = parse_firmware(self.ELF_PATH)
         if fw is None:
             pytest.skip(f"{self.ELF_PATH} not found or failed to parse")
-        emu = Emulator(PlatformConfig.basic_machine())
+        # 测试固件的页表不置位 A/D, 故平台声明 Svadu 保留硬件更新.
+        config = PlatformConfig.basic_machine()
+        config.isa = f"{config.isa}_svadu"
+        emu = Emulator(config)
         emu.load_firmware(fw)
-        assert emu.uart is not None
+        assert emu.peripherals.get("uart") is not None
         return emu, fw
 
     @staticmethod
@@ -312,7 +317,7 @@ class TestStackOverflowUmode:
         """Boot to U-mode, redirect to entry, inject input, run until
         termination."""
         hart = emu.harts[0]
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
         entry = fw.symbols.get(entry_sym)
         assert entry is not None, f"symbol {entry_sym} not found"
@@ -366,7 +371,7 @@ class TestStackOverflowUmode:
         """After stack_bomb fault, S-mode stays alive and sscratch is valid."""
         emu, fw = emu_and_fw
         hart = emu.harts[0]
-        uart = emu.uart
+        uart = emu.peripherals.get("uart")
         assert uart is not None
 
         self._boot_to_umode(emu)

@@ -18,14 +18,14 @@
    `Bus.apply_pie_ofs()` 登记链接地址区间, 使固件按链接地址给出的取值仍指向同一批字节;
    PC 置为映像入口地址.
 
-3. **注入 ZSBL.** 调试器把 `--preload` 指定的裸二进制注入引导只读存储器, 起始地址取
-   `--preload-addr` 即 `rom_base = 0x4000_0000`. 该文件由
+3. **注入 ZSBL.** 调试器把 `--preload PATH:ADDR[:SIZE]` 指定的裸二进制注入引导只读存储器, 起始地址取 `ADDR`,
+   即 `rom_base = 0x4000_0000`. 该选项可重复, 单个参数内也可用逗号分隔多项;
+   第一项的入口作为各 hart 的 PC. 该文件由
    [bsp/kei-boot/kei.sav.S](../bsp/kei-boot/kei.sav.S) 构建, 链接基址为 0, 全部地址取
    PC 相对寻址, 故装入地址即其运行地址. 引导只读存储器的窗口由
    `PlatformConfig.rom_base` 与 `rom_size` 给出, `rom_base` 取 0 时不注册该设备.
    该设备接受读取, 经总线的写入触发访问故障, 装载经 `BootRom.load` 完成. 全部 hart 的
-   PC 置为该地址. 随后调试器把每个 hart 的 `misa` 写为 MXL=RV64|S|U, 使固件的特权级
-   判定能够通过.
+   PC 置为该地址.
 
 4. **准备设备树.** 未给出 `--no-fdt` 时, 调试器生成 DTB 并写入全部 hart 的 `a1`.
    复位地址落在引导只读存储器的窗口内时, DTB 写入 `rom_base + ROM_DTB_OFFSET` 即
@@ -136,8 +136,7 @@
 ```bash
 make kei-sav
 python -m pyremu.debugger \
-    --preload=build/firm-bin/kei.sav \
-    --preload-addr=0x40000000 \
+    --preload=build/firm-bin/kei.sav:0x40000000 \
     --fdt -1 \
     --ram-base=0x80000000 \
     build/elf/custom_opensbi_fw_payload.elf

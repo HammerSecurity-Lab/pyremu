@@ -15,9 +15,9 @@ from pyremu import configs_gen
 from pyremu.debug.cli.context import BootContext
 from pyremu.debug.cli.images import initrd_default_addr
 from pyremu.emulator import Emulator
-from pyremu.env_inject import Preloader
 from pyremu.peripheral.consts import VIRTIO_MMIO_SIZE
 from pyremu.platform import PlatformConfig
+from pyremu.preload import Preloader
 from pyremu.utils import dev_tree
 from pyremu.utils.parse_bin import FirmwareImage
 from pyremu.utils.str_aux import fmt_size
@@ -112,13 +112,13 @@ def load_chip_fdt(
     if addr is None:
         return
     cfg = emu.config
-    initrd = emu.initrd
+    initrd = emu.boot_state.initrd
     try:
         blob = dev_tree.chip_dt_to_dtb(
             chip,
             dev_tree.DeliveredTree(
                 ram=dev_tree.DtRegion(cfg.ram_base, cfg.ram_size),
-                bootargs=emu.bootargs,
+                bootargs=emu.boot_state.bootargs,
                 initrd=None if initrd is None else (initrd.start, initrd.end),
                 reserved_ranges=cfg.reserved_memory_ranges,
                 devices=supplement_devices(cfg, chip),
@@ -135,19 +135,27 @@ def load_chip_fdt(
 def setup_preload(
     emu: Emulator,
     ns: argparse.Namespace,
-) -> tuple[int, int] | None:
-    """预加载载荷, 返回 (入口地址, 字节数); 未给出 --preload 时为 None."""
-    if ns.preload is None:
-        return None
+) -> list[tuple[int, int]]:
+    """预加载全部载荷, 返回 (入口地址, 占用字节数) 的列表.
+
+    未给出 --preload 时返回空列表. 每项各自携带路径、地址与占用尺寸;
+    尺寸缺省时取文件字节数.
+    """
+    specs = ns.preload or []
+    if not specs:
+        return []
     preloader = Preloader(emu)
-    preload_entry = preloader.inject_file(ns.preload, addr=ns.preload_addr)
-    size = Path(ns.preload).stat().st_size
-    logger.info(
-        f"预加载载荷: {ns.preload} -> 0x{preload_entry:x} ({fmt_size(size)})"
-    )
-    for h in emu.harts:
-        h.csrs["misa"].val = (2 << 62) | (1 << 18) | (1 << 20)
-    return preload_entry, size
+    preload_info: list[tuple[int, int]] = []
+    for spec in specs:
+        size = spec.size
+        if size is None:
+            size = Path(spec.path).stat().st_size
+        entry = preloader.inject_file(spec.path, spec.addr, size=size)
+        logger.info(
+            f"预加载载荷: {spec.path} -> 0x{entry:x} ({fmt_size(size)})"
+        )
+        preload_info.append((entry, size))
+    return preload_info
 
 
 def setup_entry_symbol(
@@ -174,10 +182,11 @@ def load_boot_images(ctx: BootContext, emu: Emulator) -> None:
     """
     ns = ctx.ns
     platform = ctx.platform
-    # 复位地址取预加载载荷的地址, 未给出载荷或其地址时取固件入口. 复位地址落在
+    preload_specs = ns.preload or []
+    # 复位地址取第一个预加载载荷的地址; 未给出载荷时取固件入口. 复位地址落在
     # 引导只读存储器内时从该存储器启动.
-    is_preload_boot = ns.preload is not None and ns.preload_addr is not None
-    reset_addr = ns.preload_addr if is_preload_boot else ctx.prog_cnt
+    is_preload_boot = bool(preload_specs)
+    reset_addr = preload_specs[0].addr if is_preload_boot else ctx.prog_cnt
     is_rom_boot = bool(platform.rom.base_addr) and platform.rom.contains(
         reset_addr
     )
@@ -187,18 +196,21 @@ def load_boot_images(ctx: BootContext, emu: Emulator) -> None:
         platform.rom.base_addr,
         is_rom_boot,
     )
+    # 地址语法已在参数解析阶段校验, 此处只做纯计算.
+    fdt_addr = fdt_load_addr(ns, default_addr)
     try:
-        fdt_addr = fdt_load_addr(ns, default_addr)
         # initramfs 必须先于设备树装入, 其区间范围写入 /chosen.
         if ns.initrd is not None:
-            initrd_addr = ns.initrd_addr
-            if initrd_addr is None:
-                initrd_addr = initrd_default_addr(
+            initrd_addr = (
+                ns.initrd_addr
+                if ns.initrd_addr is not None
+                else initrd_default_addr(
                     ns.initrd,
                     platform,
                     fdt_addr,
-                    ns.preload_addr,
+                    [spec.addr for spec in preload_specs],
                 )
+            )
             emu.load_initrd(ns.initrd, initrd_addr)
         if ctx.chip is not None:
             load_chip_fdt(emu, ctx.chip, fdt_addr)
@@ -227,9 +239,9 @@ def apply_entry(ctx: BootContext, emu: Emulator) -> None:
             emu, ctx.image, ctx.ns.entry_symbol
         )
     # 判定用 None 比较: 预加载载荷与入口符号都可以落在地址 0.
-    if ctx.preload_info is not None:
+    if ctx.preload_info:
         for h in emu.harts:
-            h.pc = ctx.preload_info[0]
+            h.pc = ctx.preload_info[0][0]
     elif ctx.target_entry is not None:
         for h in emu.harts:
             h.pc = ctx.target_entry

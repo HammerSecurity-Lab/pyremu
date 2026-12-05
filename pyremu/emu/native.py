@@ -160,14 +160,15 @@ class NativeOps:
         result = self._native.instr_group
         ring_empty = True
         if self._termio is not None:
-            rd = self._termio._rx_rd.value
-            wr = self._termio._rx_wr.value
+            rd = self._termio.rx_rd.value
+            wr = self._termio.rx_wr.value
             ring_empty = rd == wr
-        fifo_empty = self.uart is not None and len(self.uart._rx_fifo) == 0
+        uart = self.peripherals.get("uart")
+        fifo_empty = uart is not None and len(uart._rx_fifo) == 0
         if ring_empty and fifo_empty:
             self._native_ext_irq.pending = 0
         if self._termio is not None:
-            self._termio._rx_notify.value = 0
+            self._termio.rx_notify.value = 0
         for hid in range(len(self.harts)):
             self.harts[hid].unmarshall_from(self._native.hart_states[hid])
 
@@ -191,8 +192,8 @@ class NativeOps:
         self._native_unmarshall_virtio(virtio_ffi)
 
         all_exec_cnt = self._native_handle_exit(result, result.total_instrs)
-        if self.virtio_blk is not None:
-            self.virtio_blk.clear_notify_served()
+        if self.peripherals.get("virtio_blk") is not None:
+            self.peripherals.get("virtio_blk").clear_notify_served()
 
         return self._native_finalize(all_exec_cnt)
 
@@ -222,7 +223,7 @@ class NativeOps:
         挂起位与电平位均由引擎在单轮内直接修改; 设备线程经 set_irq 写的是同一批
         数组, 单轮内新到达的设备中断因此对引擎直接可见.
         """
-        plic = self.plic
+        plic = self.interrupts.plic
         if plic is None:
             return None
         return PlicInfo(
@@ -336,7 +337,7 @@ class NativeOps:
         Rust 的 sync_msip 比较本次与上次的次数来判定 MSIP 是否被改写; 只比较
         电平会漏掉 0 变 1 再变回 0 的写法.
         """
-        clint = self.clint
+        clint = self.interrupts.clint
         total = len(self.harts)
         self._native.clint_mtimecmp_arr = (ctypes.c_uint64 * total)()
         self._native.clint_msip_arr = (ctypes.c_uint8 * total)()
@@ -386,7 +387,7 @@ class NativeOps:
         MSIP 从 Rust 返回的编码值中提取电平由 0 变 1 的次数, 供下轮写入数组时
         使用; 仅电平位复制到 CLINT 的 msip.
         """
-        clint = self.clint
+        clint = self.interrupts.clint
         if clint is None:
             return
         for hid in range(len(self.harts)):
@@ -422,7 +423,7 @@ class NativeOps:
         """
         if (
             self._termio is None
-            or self.uart is None
+            or self.peripherals.get("uart") is None
             or self._native.uart_ffi is None
         ):
             return UartInfo(base=0)
@@ -430,7 +431,7 @@ class NativeOps:
         # 此处刷新 termio 持有的字段与 UART 基址; 寄存器字段由下一行的
         # uart._publish_native_regs() 写入.
         ctx = self._native.uart_ffi
-        ctx.base = self.uart.base_addr
+        ctx.base = self.peripherals.get("uart").base_addr
         ctx.tx_buf = ctypes.addressof(self._termio.tx_buf)
         ctx.tx_cap = len(self._termio.tx_buf)
         ctx.tx_wr = ctypes.addressof(self._termio.tx_wr)
@@ -438,8 +439,8 @@ class NativeOps:
         ctx.tx_stdout_fd = self._termio.tx_stdout_fd
         ctx.no_stdout = 1
         ctx.rx_notify = ctypes.addressof(self._termio.rx_notify)
-        self.uart._publish_native_regs()
-        return UartInfo(base=self.uart.base_addr, ffi=ctx)
+        self.peripherals.get("uart")._publish_native_regs()
+        return UartInfo(base=self.peripherals.get("uart").base_addr, ffi=ctx)
 
     def _native_flush_uart(self) -> None:
         """消费发送环形缓冲区: 记入 hart 日志并提交到标准输出.
@@ -447,7 +448,7 @@ class NativeOps:
         每个字节交给 UART 的待发送队列, 由它非阻塞提交; 环形缓冲区随之处
         于空状态, 不会因归档滞后而溢出.
         """
-        if self.uart is None or self._termio is None:
+        if self.peripherals.get("uart") is None or self._termio is None:
             return
         self._termio.drain_tx_logs()
 
@@ -462,7 +463,7 @@ class NativeOps:
         描述符、中断状态等动态寄存器会在跨轮时归零, 受调试程序看到的设备状态
         回退为未初始化.
         """
-        vblk = self.virtio_blk
+        vblk = self.peripherals.get("virtio_blk")
         if vblk is None:
             return VirtIOInfo(base=0)
         mmio = vblk.mmio
@@ -492,7 +493,7 @@ class NativeOps:
         - irq_maybe_lower 置位时调用 lower_irq_if_idle;
         - notify_pending 置位时处理队列, 清空后记录该次通知已处理.
         """
-        vblk = self.virtio_blk
+        vblk = self.peripherals.get("virtio_blk")
         if vblk is None or virtio_ffi is None:
             return
 

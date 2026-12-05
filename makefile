@@ -266,13 +266,14 @@ phony += test-build
 
 test: __pyenv-check test-build
 	$(MAKE) -C bsp/sittim test
-	ulimit -v 4194304 && PYTHONUNBUFFERED=1 PYTHON_GIL=0 uv run pytest -v -x
+	ulimit -v 4194304 && PYTHONUNBUFFERED=1 PYTHON_GIL=0 PYTEST_ADDOPTS="-n 2" \
+	uv run pytest -v -x
 phony += test
 
 cov-test: __pyenv-check test-build
 	find pyremu tests ex. -type d -name __pycache__ -prune -exec rm -rf {} +
-	ulimit -v 4194304 && PYTHONUNBUFFERED=1 PYTHON_GIL=0 uv run pytest -v -x \
-		--cov=pyremu --cov-report=term --full-trace
+	ulimit -v 4194304 && PYTHONUNBUFFERED=1 PYTHON_GIL=0 PYTEST_ADDOPTS="-n 2" \
+	uv run pytest -v -x --cov=pyremu --cov-report=term --full-trace
 phony += cov-test
 
 .PHONY: $(phony)

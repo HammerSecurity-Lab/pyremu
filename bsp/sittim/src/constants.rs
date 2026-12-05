@@ -7,10 +7,6 @@ use core::num::NonZeroU64;
 // ---- 由 Makefile 从 config.mk 生成 ----
 include!("configs_gen.rs");
 
-//  配置取值的检查
-//
-// 以下取值由 config.mk 注入, 不合法时编译失败, 不进入运行期。
-
 /// 每秒的时钟源计数值。取值为 0 时任何计数值都换算不出秒, 故由 NonZeroU64 在编译期
 /// 排除该取值。
 pub const TIMER_FREQ_NONZERO: NonZeroU64 = match NonZeroU64::new(TIMER_FREQ) {
@@ -51,8 +47,6 @@ const _: () = assert!(
 	"SCHED_FREQ in config.mk must be at least 167 and less than TIMER_FREQ"
 );
 
-//  PTE 标志位
-
 pub const PTE_V: u64 = 1 << 0;
 pub const PTE_R: u64 = 1 << 1;
 pub const PTE_W: u64 = 1 << 2;
@@ -77,8 +71,6 @@ pub const LEVEL_MEGA: u8 = 1; // 2 MiB 超级页
 pub const LEVEL_PAGE: u8 = 2; // 4 KiB 普通页
 
 pub const SV39_VPN_LEN: u8 = 9;
-
-//  陷态原因
 
 /// U 模式的 ecall: 可信应用发起系统调用.
 pub const SCAUSE_ECALL_FROM_UMODE: u64 = 0x8;
@@ -108,45 +100,62 @@ pub const fn is_unmatched_access_fault(scause: u64) -> bool {
 	)
 }
 
-//  飞地扩展 ID 与函数号
-
 pub const ENCLAVE_EXT_ID: u64 = 0x2022_1222;
 
 pub const ENCLAVE_CALL_SUSPEND: u64 = 404;
 pub const ENCLAVE_CALL_SHUTDOWN: u64 = 403;
-/// 申请内存: a1 = 分区数, a2 = 类别;
+/// 申请内存.
+///   a1 = 分区数,
+///   a2 = 类别.
 /// 返回 (已分配分区数, 物理起始地址).
 pub const ENCLAVE_CALL_MEM_ALLOC: u64 = 500;
-/// 设置一段内存的类别: a0 = 分区起始物理地址, a1 = 分区数, a2 = 新类别;
+/// 设置一段内存的类别.
+///   a0 = 分区起始物理地址,
+///   a1 = 分区数,
+///   a2 = 新类别.
 /// 返回 0 表示成功, 其余取值为 SBI 错误码.
 pub const ENCLAVE_CALL_SET_MEM_CLASS: u64 = 510;
 pub const ENCLAVE_CALL_GET_ID: u64 = 407;
 pub const ENCLAVE_CALL_GET_HARTID: u64 = 408;
 pub const ENCLAVE_CALL_GET_AVAILABLE_MEM: u64 = 409;
-/// 转发访问故障: a0 = 故障虚拟地址, a1 = 故障的 scause.
+/// 转发访问故障.
+///   a0 = 故障虚拟地址,
+///   a1 = 故障的 scause.
 /// 返回 0 表示 M 模式已加载该地址所属的区域, 重试原访问即可;
 /// 返回 M 模式 enclave_types.h 的 SBI_ERR_ENCLAVE_ACCESS_UNRECOVERABLE, 取值为 -17,
 /// 表示该次访问不可恢复, 重试不会成功.
 pub const ENCLAVE_CALL_UNMATCHED_ACC_FAULT: u64 = 506;
-/// 取随机字节: a0 = 目标物理地址, a1 = 字节数; 返回实际写入的字节数.
+/// 取随机字节.
+///   a0 = 目标物理地址,
+///   a1 = 字节数.
+/// 返回实际写入的字节数.
 pub const ENCLAVE_CALL_GET_RAND_NUM: u64 = 507;
 pub const ENCLAVE_CALL_REQUEST_SHUTDOWN: u64 = 410;
 pub const ENCLAVE_CALL_QUERY_REQUESTS: u64 = 411;
 
-/// 取回本飞地模块请求的结果: a0 = 交付结果,
-/// a1 = 宿主报告的映像字节数, a2 = 映像起始处的物理地址,
-/// a3 = 宿主实际写入的字节数. 读取后 M 模式把交付结果复位为 ENCLAVE_MODULE_STATUS_NONE.
+/// 取回本飞地模块请求的结果.
+/// 返回
+///   a0 = 交付结果,
+///   a1 = 宿主报告的映像字节数,
+///   a2 = 映像起始处的物理地址,
+///   a3 = 宿主实际写入的字节数.
+/// 读取后 M 模式把交付结果复位为 ENCLAVE_MODULE_STATUS_NONE.
 pub const ENCLAVE_CALL_MODULE_RESULT: u64 = 508;
 
-/// 登记模块映像接收缓冲区: a0 = 缓冲区的起始虚拟地址, a1 = 缓冲区的字节数;
+/// 登记模块映像接收缓冲区.
+///   a0 = 缓冲区的起始虚拟地址,
+///   a1 = 缓冲区的字节数.
 /// 返回 0 表示登记成功, 非 0 为 SBI 错误码.
 pub const ENCLAVE_CALL_MODULE_IMG_RECV_BUF: u64 = 509;
 
-/// 批量装载: 取回清单. 返回 (物理地址, 字节数, 项数).
+/// 多载荷装载: 取回清单. 返回 (物理地址, 字节数, 项数).
 pub const ENCLAVE_CALL_GET_TA_MANIFEST: u64 = 518;
-/// 批量装载: 交回校验结论. a0 = 0 表示全部通过, 非 0 表示取消.
+/// 多载荷装载: 交回校验结论.
+///   a0 = 0 表示全部通过, 非 0 表示取消.
 pub const ENCLAVE_CALL_TA_VERDICT: u64 = 519;
-/// 批量装载: 取回一项. a0 = 项索引, 返回 (基址, 字节数, argv 基址, argc).
+/// 多载荷装载: 取回一项.
+///   a0 = 项索引.
+/// 返回 (基址, 字节数, argv 基址, argc).
 pub const ENCLAVE_CALL_GET_TA_ITEM: u64 = 520;
 
 /// 2 MiB 分区的类别: 该分区只承载数据访问.
@@ -161,11 +170,11 @@ pub const ENCLAVE_SUSPEND_VOLUNTARY: u64 = 0;
 /// SUSPEND 让出原因: 时间片耗尽, 由 M 模式调度器决定切换或就地续期.
 /// 数值与 M 模式 enclave_types.h 的 ENCLAVE_SUSPEND_* 一一对应, 修改需两侧同步.
 pub const ENCLAVE_SUSPEND_QUOTA: u64 = 1;
-/// SUSPEND 让出原因: 请求宿主报告模块映像的字节数. 让出原因占 a0 的低 32 位,
-/// 高 32 位为模块编号.
+/// SUSPEND 让出原因: 请求宿主报告模块映像的字节数.
+/// 让出原因占 a0 的低 32 位, 高 32 位为模块编号.
 pub const ENCLAVE_SUSPEND_MODULE_SIZE: u64 = 2;
-/// SUSPEND 让出原因: 请求宿主交付模块映像的字节. 让出原因占 a0 的低 32 位,
-/// 高 32 位为模块编号.
+/// SUSPEND 让出原因: 请求宿主交付模块映像的字节.
+/// 让出原因占 a0 的低 32 位, 高 32 位为模块编号.
 pub const ENCLAVE_SUSPEND_MODULE_LOAD: u64 = 3;
 /// SUSPEND 让出原因: 本飞地内已无可运行线程, 交还宿主运行. 飞地停驻在让出的 hart 上,
 /// 网卡中断到达时由 M 模式把该 hart 交回, 飞地在此让出处恢复执行.

@@ -3,8 +3,10 @@ use core::arch::asm;
 use core::ptr;
 
 use crate::csr;
+use crate::ecall_aux;
 use crate::println;
 
+use super::fatal;
 use super::frame::TrapGprs;
 use super::get_trap_reason;
 
@@ -30,6 +32,19 @@ fn fault_halt_enable_irq() -> ! {
 	hang();
 }
 
+/// 冻结挂起并保持中断打开, 由宿主终止本飞地.
+pub fn park() -> ! {
+	fault_halt_enable_irq()
+}
+
+/// 按本飞地的批成员身份处置不可恢复故障.
+fn halt_or_exit() -> ! {
+	match fatal::current_fatal_action() {
+		fatal::FatalAction::Exit(code) => ecall_aux::enclave_call_exit(code),
+		fatal::FatalAction::Park => park(),
+	}
+}
+
 /// 挂起并输出启动参数及失败原因
 pub fn fault_halt_boot(args: &crate::boot::BootArgs, end_pa: u64, msg: &str) -> ! {
 	println!(
@@ -47,10 +62,10 @@ pub fn fault_halt_boot(args: &crate::boot::BootArgs, end_pa: u64, msg: &str) -> 
 	fault_halt(msg)
 }
 
-/// 冻结挂起并输出陷态现场
+/// 输出故障原因并按本飞地的批成员身份处置.
 pub fn fault_halt(msg: &str) -> ! {
 	println!("{msg}\n");
-	fault_halt_enable_irq();
+	halt_or_exit();
 }
 
 /// 冻结挂起并输出 S 模式陷态现场。
@@ -110,5 +125,5 @@ pub fn fault_halt_exc(gprs: &TrapGprs, scause: u64, stval: u64, sepc: u64) -> ! 
 		gprs.t5(),
 		gprs.t6()
 	);
-	fault_halt_enable_irq();
+	halt_or_exit();
 }

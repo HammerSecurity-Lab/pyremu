@@ -73,19 +73,6 @@ class Device(AddrRange, ABC):
         """
 
 
-def ranges_overlap(
-    st_a: int,
-    ed_a: int,
-    st_b: int,
-    ed_b: int,
-) -> bool:
-    """左闭右开区间 [st_a, ed_a) 与 [st_b, ed_b) 是否重叠.
-
-    端点相接不算重叠.
-    """
-    return st_a < ed_b and st_b < ed_a
-
-
 class BootRom(Device):
     """引导只读存储器 — 存放零阶段引导程序与交付给下一级的设备树.
 
@@ -335,7 +322,7 @@ class Bus:
 
     设备地址的读写保证:
     - 不经过 L2 缓存, 直接访问设备
-    - 由调用方 mem_check_aux.translate_addr 保证这些地址不插入 TLB
+    - 由调用方 mmu_ops.translate_addr 保证这些地址不插入 TLB
     - 通过 is_device_addr() 供外部判断
     """
 

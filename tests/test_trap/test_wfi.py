@@ -310,7 +310,7 @@ class TestWfi:
             ),
         )
         # 替换 CLINT 为我们的实例
-        emu.clint = clint
+        emu.interrupts.clint = clint
         emu.harts[0].interrupt_ctrl = clint
         hart = emu.harts[0]
         hart.pc = 0x80000000
@@ -363,7 +363,7 @@ class TestWfi:
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
         )
-        emu.clint = clint
+        emu.interrupts.clint = clint
         emu.harts[0].interrupt_ctrl = clint
         hart = emu.harts[0]
         hart.pc = 0x80000000
@@ -405,7 +405,7 @@ class TestWfi:
             ram_size=1024 * 1024,
             clint_base=0x0200_0000,
         )
-        emu.clint = clint
+        emu.interrupts.clint = clint
         for h in emu.harts:
             h.interrupt_ctrl = clint
             h.mode = RiscvMode.M
@@ -442,7 +442,7 @@ class TestWfi:
         assert hart0.pc == 0x80000004, "hart 0 PC 应越过 WFI"
 
         # 发送 IPI 到 hart 0
-        emu.clint.send_ipi(0)
+        emu.interrupts.clint.send_ipi(0)
 
         # step 2: hart 0 被 IPI 唤醒
         emu.step()
@@ -481,7 +481,7 @@ class TestWfi:
             )
 
         # 仅向 hart 0 发送 IPI
-        emu.clint.send_ipi(0)
+        emu.interrupts.clint.send_ipi(0)
 
         # step 2: hart 0 唤醒, 其余继续等待
         emu.step()
@@ -510,7 +510,7 @@ class TestWfi:
         # 第一轮: WFI -> IPI -> 唤醒
         emu.step()
         assert hart0._waiting, f"第一轮: 应进入等待 (harts_num={harts_num})"
-        emu.clint.send_ipi(0)
+        emu.interrupts.clint.send_ipi(0)
         emu.step()
         assert not hart0._waiting, f"第一轮: 应被唤醒 (harts_num={harts_num})"
 
@@ -518,7 +518,7 @@ class TestWfi:
         # deliver_trap 从 WFI 唤醒时已置位 _wfi_woken; MRET 不再清除它.
         # 因此 handle_wfi 会将首次 WFI 视为 NOP (推进 PC),
         # 允许 while (!cond) wfi() 循环在 trap handler 返回后重新检查条件.
-        emu.clint.clear_ipi(0)
+        emu.interrupts.clint.clear_ipi(0)
         hart0.csrs["mip"].val &= ~(1 << 3)
         hart0._waiting = False
         # _wfi_woken 保持 True (MRET 已不再清除此标记)
@@ -542,7 +542,7 @@ class TestWfi:
         # 第二轮 step 2: _wfi_woken=False -> WFI 正常进入等待.
         emu.step()
         assert hart0._waiting, f"第二轮: 应再次进入等待 (harts_num={harts_num})"
-        emu.clint.send_ipi(0)
+        emu.interrupts.clint.send_ipi(0)
         emu.step()
         assert not hart0._waiting, (
             f"第二轮: 应再次被唤醒 (harts_num={harts_num})"
@@ -577,7 +577,7 @@ class TestWfi:
         wfi_pc_after = h.pc  # handle_sys 返回 4, step() 将 PC+4
 
         # Phase 2: IPI -> 从 WFI 唤醒 (deliver_trap 置位 _wfi_woken)
-        emu.clint.send_ipi(0)
+        emu.interrupts.clint.send_ipi(0)
         emu.step()  # check_pending_interrupts -> deliver_trap(MSI)
         assert h._waiting is False, "IPI 应唤醒 hart"
         assert h._wfi_woken is True, (
@@ -588,7 +588,7 @@ class TestWfi:
         # Phase 3: 执行 MRET (trap handler 唯一指令)
         # MRET 不应该清除 _wfi_woken (该标记只能由 handle_wfi NOP 路径消费).
         # 清除 MSIP 以免 check_pending_interrupts 在 MRET 之后立即再次触发 trap.
-        emu.clint.clear_ipi(0)
+        emu.interrupts.clint.clear_ipi(0)
         h.csrs["mip"].val &= ~(1 << 3)
         emu.step()
         assert h.pc == wfi_pc_after, (
@@ -601,7 +601,7 @@ class TestWfi:
         # Phase 4: 模拟 while 循环分支回到 WFI (条件仍不满足 -> 重新 WFI)
         # 此时 _wfi_woken=True -> WFI 视为 NOP -> PC 推进, _wfi_woken=False
         h.pc = 0x80000000  # 模拟分支回到 WFI
-        emu.clint.clear_ipi(0)
+        emu.interrupts.clint.clear_ipi(0)
         h.csrs["mip"].val &= ~(1 << 3)
         emu.step()  # WFI NOP 路径
         assert h._waiting is False, (
@@ -617,7 +617,7 @@ class TestWfi:
         h.pc = 0x80000000
         emu.step()  # WFI -> 正常等待
         assert h._waiting is True, "_wfi_woken=False -> WFI 应正常进入等待"
-        emu.clint.send_ipi(0)
+        emu.interrupts.clint.send_ipi(0)
         emu.step()  # 再次唤醒
         assert h._waiting is False, (
             "_wfi_woken=False 的 WFI 仍可被 IPI 正常唤醒"
@@ -755,7 +755,7 @@ class TestWfiWakeupByStimecmp:
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
         )
-        emu.clint = self.clint
+        emu.interrupts.clint = self.clint
         hart = emu.harts[0]
         hart.interrupt_ctrl = self.clint
 
@@ -779,7 +779,7 @@ class TestWfiWakeupByStimecmp:
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
         )
-        emu.clint = self.clint
+        emu.interrupts.clint = self.clint
         hart = emu.harts[0]
         hart.interrupt_ctrl = self.clint
         hart.csrs["stimecmp"].val = 0
@@ -797,7 +797,7 @@ class TestWfiWakeupByStimecmp:
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
         )
-        emu.clint = self.clint
+        emu.interrupts.clint = self.clint
         hart = emu.harts[0]
         hart.interrupt_ctrl = self.clint
 
@@ -830,7 +830,7 @@ class TestWfiWakeupByStimecmp:
                 periph=PeripheralConfig(clint_base=0x0200_0000),
             ),
         )
-        emu.clint = self.clint
+        emu.interrupts.clint = self.clint
         hart = emu.harts[0]
         hart.interrupt_ctrl = self.clint
         # M-mode (绕过 S-mode PMP 默认拒绝), 但使用 STIE 以测试

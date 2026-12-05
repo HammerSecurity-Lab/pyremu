@@ -5,7 +5,7 @@
 # 调试器命令历史文件的路径; 为空时写入用户主目录下的 .pyremu_history.
 PYREMU_HISTORY_FILE ?=
 
-# 调试器 run/continue 的时钟源超时 (秒), 0 = 禁用
+# 调试器 run/continue 的时钟源超时。单位为s, 为零则禁用
 DEFAULT_TIMEOUT      ?= 36000
 
 # virtio 单次 _process_queue 最多处理描述符数, 拆小批避免长时间占用主线程

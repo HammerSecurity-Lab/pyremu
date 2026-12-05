@@ -1,5 +1,5 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
-"""芯片设备树到外设配置的装配."""
+"""从芯片设备树派生平台配置."""
 
 from __future__ import annotations
 
@@ -11,20 +11,15 @@ from pyremu import configs_gen
 from pyremu.interrupt.consts import CLINT_SIZE
 from pyremu.interrupt.plic import plic_mem_range
 from pyremu.peripheral.consts import VIRTIO_MMIO_SIZE
-from pyremu.platform.specs import (
-    DEVICE_SPECS,
-    DeviceSpec,
-    PeripheralConfig,
-    PlatformParams,
-    spec_named,
-    UnsupportedDevice,
-)
+from pyremu.platform.specs import DEVICE_SPECS, DeviceSpec, spec_named
+from pyremu.platform.types import PeripheralConfig, UnsupportedDevice
 
 if TYPE_CHECKING:
+    from pyremu.platform.types import PlatformParams
     from pyremu.utils.dev_tree.chip import ChipDt, DtRegion
 
 
-def _chip_region(
+def _device_region(
     chip: ChipDt,
     source: tuple[str, str],
 ) -> DtRegion | None:
@@ -35,7 +30,7 @@ def _chip_region(
     return getattr(chip.periph, field)
 
 
-def _place_controller(
+def _place_missing_interrupt_controller(
     chip: ChipDt,
     periph: PeripheralConfig,
     spec: DeviceSpec,
@@ -103,7 +98,7 @@ def periph_from_chip(
     for spec in DEVICE_SPECS:
         if spec.chip_source is None:
             continue
-        region = _chip_region(chip, spec.chip_source)
+        region = _device_region(chip, spec.chip_source)
         setattr(
             periph,
             f"{spec.name}_base",
@@ -118,9 +113,11 @@ def periph_from_chip(
     # 芯片设备树没有关机与复位请求设备的节点.
     periph.power_base = 0
     reserved: list[tuple[int, int]] = []
-    _place_controller(chip, periph, spec_named("clint"), CLINT_SIZE, reserved)
+    _place_missing_interrupt_controller(
+        chip, periph, spec_named("clint"), CLINT_SIZE, reserved
+    )
     if not is_aia:
-        _place_controller(
+        _place_missing_interrupt_controller(
             chip,
             periph,
             spec_named("plic"),
@@ -140,7 +137,7 @@ def periph_from_chip(
     return periph
 
 
-def enable_missing_block_device(
+def add_missing_block_device(
     periph: PeripheralConfig,
     chip: ChipDt,
     platform: PlatformParams,

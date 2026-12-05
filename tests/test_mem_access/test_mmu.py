@@ -25,7 +25,9 @@ from pyremu.memory.consts import (
 )
 from pyremu.memory.mmu import (
     MemAccessMode,
+    PageWalkAccess,
     PTE,
+    reject_ad_update,
     sv39_decompose_va,
     sv39_vpn,
     sv39_walk,
@@ -592,7 +594,7 @@ class TestSv39AccessedDirty:
         pointer_ptes = (self.ROOT_PTE, self.L1_PTE)
         roots = {pa: self._raw(read_fn, pa) for pa in pointer_ptes}
         ok, _pa, _perm = translate_va(
-            self.VA, satp, read_fn, write_fn, is_write=True
+            self.VA, satp, read_fn, write_fn, PageWalkAccess(is_write=True)
         )
         assert ok
         for pa, before in roots.items():
@@ -629,11 +631,43 @@ class TestSv39AccessedDirty:
     def test_without_writer_leaves_ad_clear(self, ram_ctx):
         """不提供写回调时不置位 A 位与 D 位 (调试器的只读查询路径)."""
         satp, read_fn, _write_fn = ram_ctx
-        ok, _pa, _perm = translate_va(self.VA, satp, read_fn, is_write=True)
+        ok, _pa, _perm = translate_va(
+            self.VA, satp, read_fn, access=PageWalkAccess(is_write=True)
+        )
         assert ok
         for pa in (self.ROOT_PTE, self.L1_PTE, self.L2_PTE):
             raw = self._raw(read_fn, pa)
             assert not raw & (PTE_A | PTE_D)
+
+    def test_read_without_svadu_does_not_set_accessed(self, ram_ctx):
+        """未声明 Svadu 时读取 A=0 的页按缺页处理, 且不置位 A."""
+        satp, read_fn, write_fn = ram_ctx
+        ok, _pa, _perm = translate_va(
+            self.VA,
+            satp,
+            read_fn,
+            write_fn,
+            PageWalkAccess(ad_update=reject_ad_update),
+        )
+        assert not ok, "A=0 must page fault without Svadu"
+        leaf = self._raw(read_fn, self.L2_PTE)
+        assert not leaf & PTE_A, "the walk must not set A without Svadu"
+
+    def test_write_without_svadu_does_not_set_dirty(self, ram_ctx):
+        """未声明 Svadu 时写 D=0 的页按缺页处理, 且不置位 D."""
+        satp, read_fn, write_fn = ram_ctx
+        raw = self._raw(read_fn, self.L2_PTE) | PTE_A
+        write_fn(self.L2_PTE, raw.to_bytes(8, "little"))
+        ok, _pa, _perm = translate_va(
+            self.VA,
+            satp,
+            read_fn,
+            write_fn,
+            PageWalkAccess(is_write=True, ad_update=reject_ad_update),
+        )
+        assert not ok, "a clean page must fault on a store without Svadu"
+        leaf = self._raw(read_fn, self.L2_PTE)
+        assert leaf & PTE_A and not leaf & PTE_D
 
     def test_existing_a_bit_not_rewritten(self, ram_ctx):
         """A 位已置位的叶子页表项不产生写入."""
@@ -658,7 +692,7 @@ class TestSv39AccessedDirty:
         satp = (SATP_MODE_SV39 << 60) | self.ROOT_PPN
 
         ok, _pa, _perm = translate_va(
-            self.VA, satp, read_fn, write_fn, is_write=True
+            self.VA, satp, read_fn, write_fn, PageWalkAccess(is_write=True)
         )
         assert ok
         raw = self._raw(read_fn, self.L1_PTE)

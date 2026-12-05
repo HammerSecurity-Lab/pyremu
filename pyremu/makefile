@@ -1,4 +1,3 @@
-
 CONFIG_GEN = configs_gen.py
 
 $(CONFIG_GEN): $(wildcard ../mk/*.mk) FORCE
@@ -18,7 +17,7 @@ $(CONFIG_GEN): $(wildcard ../mk/*.mk) FORCE
 	@echo 'ROM_SIZE = $(ROM_SIZE)' >> $@.tmp
 	@echo 'ROM_DTB_OFFSET = $(ROM_DTB_OFFSET)' >> $@.tmp
 	@echo 'RAM_DTB_OFFSET = $(RAM_DTB_OFFSET)' >> $@.tmp
-	@echo 'RAM_PRELOAD_OFFSET = $(RAM_PRELOAD_OFFSET)' >> $@.tmp
+	@echo 'RAM_INITRD_TOP_OFFSET = $(RAM_INITRD_TOP_OFFSET)' >> $@.tmp
 	@echo 'BOOT_REGS_ADDR = $(BOOT_REGS_ADDR)' >> $@.tmp
 	@echo 'BOOT_REGS_SIZE = $(BOOT_REGS_SIZE)' >> $@.tmp
 	@echo 'PROG_CNT = $(PROG_CNT)' >> $@.tmp

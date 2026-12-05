@@ -19,6 +19,7 @@ MMIO 寄存器堆与 virtqueue 遍历由 [virtio_mmio](pyremu/peripheral/virtio_
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 import os
 
 from pyremu.memory.bus import Device
@@ -223,6 +224,22 @@ class VirtIOBlock(Device):
     def image_path(self) -> str:
         """本设备使用的镜像文件路径."""
         return self._image_path
+
+    def close(self) -> None:
+        """释放磁盘映像的文件描述符; 重复调用不产生效果."""
+        fd = self._fd
+        if fd < 0:
+            return
+        self._fd = -1
+        with suppress(OSError):
+            os.close(fd)
+
+    def stop(self) -> None:
+        """释放本设备占用的文件资源; 供 stoppable 能力视图调用."""
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
 
     def read(self, offset: int, size: int) -> bytes:
         return self.mmio.read(offset, size)

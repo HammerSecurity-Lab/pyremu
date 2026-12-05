@@ -152,8 +152,10 @@ class SetupOps:
             stdio_fds=(stdin_fd, stdout_fd),
             ext_irq=self._native_ext_irq,
             on_irq=self._irq_sink,
+            on_stop=self.notify_processor,
         )
-        console.termio = self._termio
+        # 运行循环每轮把终端输入搬运到 UART; 输入由 TerminalIO 的后端读取.
+        self._stdin_forward_callback = self._termio.drain_rx_feed_uart
         termio_set_emu_stop_flag(ctypes.addressof(self._exec.stop_flag))
         # 只置位停止标志不会唤醒停驻的看门狗、时钟线程与 WFI 中的 hart;
         # 注入引擎的唤醒函数, 使 Ctrl+Q 与设备中断走同一条唤醒路径.
@@ -196,11 +198,11 @@ class SetupOps:
         self._native.pmp_addr_snapshot: bytes = b""
         self._bind_pmp_buffers()
 
-        if self.uart is None:
+        if self.peripherals.get("uart") is None:
             return
         self._native.uart_ffi = FfiUartCtx()
         self._native.uart_ffi.tx_stdout_fd = -1
-        self.uart._ffi_ctx = self._native.uart_ffi
+        self.peripherals.get("uart")._ffi_ctx = self._native.uart_ffi
 
     def _bind_pmp_buffers(self) -> None:
         """把全部 hart 的 PMP 条目数组指向同一份共享缓冲区中的各自切片.

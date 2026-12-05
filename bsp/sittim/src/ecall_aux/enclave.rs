@@ -3,7 +3,7 @@
 use core::arch::asm;
 
 use crate::constants::*;
-use crate::trap::hang::fault_halt;
+use crate::trap::hang::park;
 
 use super::common::ecall_3;
 
@@ -64,7 +64,10 @@ pub fn enclave_call_exit(code: u64) -> ! {
 	unsafe {
 		ecall_3(ENCLAVE_EXT_ID, ENCLAVE_CALL_SHUTDOWN, code, 0, 0);
 	}
-	fault_halt("enclave_call_exit: ecall returned\n")
+	// 退出调用返回说明固件没有终止本飞地. 此处不再经 fault_halt 处置, 否则批成员
+	// 会再次走退出路径, 在退出与挂起之间反复; 统一冻结并保持中断打开.
+	crate::println!("enclave_call_exit: ecall returned\n");
+	park()
 }
 
 /// Returns a flags bitmask: bit0=SHUTDOWN_REQUESTED.

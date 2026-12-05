@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#define PAGE_SIZE 4096
 size_t array[5 * 1024];
 size_t hit_histogram[80];
 size_t miss_histogram[80];
@@ -33,13 +34,13 @@ int main(
 	memset(array, -1, 5 * 1024 * sizeof(size_t));
 	maccess(array + 2 * 1024);
 	sched_yield();
-	for (int i = 0; i < 4 * 1024 * 1024; ++i) {
+	for (int i = 0; i < 1024 * PAGE_SIZE; ++i) {
 		size_t d = just_reload(array + 2 * 1024);
 		hit_histogram[MIN(79, d / 5)]++;
 		sched_yield();
 	}
 	flush(array + 1024);
-	for (int i = 0; i < 4 * 1024 * 1024; ++i) {
+	for (int i = 0; i < 1024 * PAGE_SIZE; ++i) {
 		size_t d = flush_then_reload(array + 2 * 1024);
 		miss_histogram[MIN(79, d / 5)]++;
 		sched_yield();
@@ -59,13 +60,13 @@ int main(
 		}
 	}
 	if (miss_min_i > hit_max_i + 4) {
-		printf("Flush+Reload possible!\n");
+		puts("flush-reload: possible");
 	} else if (miss_min_i > hit_max_i + 2) {
-		printf("Flush+Reload probably possible!\n");
+		puts("flush-reload: probably possible");
 	} else if (miss_min_i < hit_max_i + 2) {
-		printf("Flush+Reload maybe not possible!\n");
+		puts("flush-reload: maybe not possible");
 	} else {
-		printf("Flush+Reload not possible!\n");
+		puts("flush-reload: impossible");
 	}
 	size_t min	 = -1UL;
 	size_t min_i = 0;

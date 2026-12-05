@@ -20,11 +20,10 @@ Usage:
     emu = Emulator(cfg)
 """
 
-from pyremu.platform.assembly import periph_from_chip
+from pyremu.platform.chip_config import periph_from_chip
 from pyremu.platform.config import PlatformConfig
-from pyremu.platform.specs import (
-    DEVICE_SPECS,
-    DeviceSpec,
+from pyremu.platform.specs import DEVICE_SPECS, DeviceSpec
+from pyremu.platform.types import (
     InterruptMode,
     PeripheralConfig,
     PlatformParams,

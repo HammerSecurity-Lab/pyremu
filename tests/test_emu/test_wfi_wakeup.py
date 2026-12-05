@@ -227,9 +227,10 @@ class TestMsipStoreInNativeBatch:
         self._run_until_pause(emu)
 
         raw = emu.bus.read(MARK_ADDR, 4)
+        msip = emu.interrupts.clint._msip
         assert struct.unpack("<I", raw)[0] == MARK_VALUE, (
             f"hart1 未在唤醒后写入标记: waiting={h1._waiting}, pc={h1.pc:#x}, "
-            f"mip={h1.mip_val:#x}, mie={h1.mie_val:#x}, msip={emu.clint._msip}"
+            f"mip={h1.mip_val:#x}, mie={h1.mie_val:#x}, msip={msip}"
         )
 
 
@@ -263,7 +264,7 @@ class TestWfiCrossHartWake:
         h1._waiting = True
         set_mie(h1, 1 << 3)
         h1.mode = RiscvMode.M
-        emu.clint._msip[1] = 1
+        emu.interrupts.clint._msip[1] = 1
 
         emu.step()
         assert not h1._waiting, f"native batch 后 H1 _waiting={h1._waiting}"
@@ -303,7 +304,7 @@ class TestWfiWakeupMsipNeedsMsie:
         h.mode = RiscvMode.M
         h.mstatus_val |= MSTATUS_MIE
         set_mie(h, 0)  # MSIE=0
-        set_msip(emu.clint, 0, 1)
+        set_msip(emu.interrupts.clint, 0, 1)
 
         # 手工置 WFI 等待
         h._waiting = True
@@ -325,7 +326,7 @@ class TestWfiWakeupMsipNeedsMsie:
         h.mode = RiscvMode.M
         h.mstatus_val |= MSTATUS_MIE
         set_mie(h, 0)  # MSIE=0
-        set_msip(emu.clint, 0, 1)
+        set_msip(emu.interrupts.clint, 0, 1)
         h._waiting = True
 
         h.sync_pending_interrupts()
@@ -342,7 +343,7 @@ class TestWfiWakeupMsipNeedsMsie:
         self._setup_msip_handler(emu)
         h = emu.harts[0]
         set_mie(h, 0)
-        set_msip(emu.clint, 0, 1)
+        set_msip(emu.interrupts.clint, 0, 1)
         h._waiting = True
 
         h.sync_pending_interrupts()
@@ -358,7 +359,7 @@ class TestWfiWakeupMsipNeedsMsie:
         mcause = h.mcause_val
         assert mcause >> 63 == 1, "mcause 的中断位应为 1"
         assert (mcause & 0x7FFF_FFFF) == 3, "mcause 的中断码应为 MSIP"
-        assert emu.clint._msip[0] == 1, "投递不改变 CLINT 的 MSIP"
+        assert emu.interrupts.clint._msip[0] == 1, "投递不改变 CLINT 的 MSIP"
 
     @pytest.mark.parametrize("use_native", [False, True])
     def test_wfi_wakeup_msie_enabled_no_spurious_halt(self, use_native):
@@ -371,7 +372,7 @@ class TestWfiWakeupMsipNeedsMsie:
         emu.bus.write_ram_direct(0x8000000C, (0x10500073).to_bytes(4, "little"))
 
         set_mie(h, 1 << 3)  # MSIE=1
-        set_msip(emu.clint, 0, 1)
+        set_msip(emu.interrupts.clint, 0, 1)
 
         emu.step()
 
@@ -386,7 +387,7 @@ class TestWfiWakeupMsipNeedsMsie:
         h.mode = RiscvMode.M
         h.mstatus_val |= MSTATUS_MIE
         set_mie(h, 1 << 3)  # MSIE=1
-        set_msip(emu.clint, 0, 1)
+        set_msip(emu.interrupts.clint, 0, 1)
         h._waiting = True
 
         h.sync_pending_interrupts()
@@ -400,7 +401,7 @@ class TestWfiWakeupMsipNeedsMsie:
         h.mode = RiscvMode.M
         h.mstatus_val |= MSTATUS_MIE
         set_mie(h, 1 << 3)  # MSIE=1
-        set_msip(emu.clint, 0, 0)  # MSIP=0
+        set_msip(emu.interrupts.clint, 0, 0)  # MSIP=0
         h._waiting = True
 
         h.sync_pending_interrupts()

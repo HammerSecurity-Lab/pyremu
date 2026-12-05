@@ -31,10 +31,13 @@ fn read_user_u32(addr: u64) -> u32 {
 	unsafe { ptr::read_volatile(addr as *const u32) }
 }
 
-/// futex 系统调用入口
-/// futex(uaddr = a0, op = a1, val = a2, timeout = a3, uaddr2 = a4)。
-/// REQUEUE 的第 4 参数实为 nr_requeue ; 超时语义本运行时
-/// 未实现, 等待均按无限阻塞处理。
+/// futex 系统调用入口.
+///   a0 = uaddr,
+///   a1 = op,
+///   a2 = val,
+///   a3 = timeout, REQUEUE 时为 nr_requeue,
+///   a4 = uaddr2.
+/// 超时语义本运行时未实现, 等待均按无限阻塞处理。
 pub fn futex(uaddr: u64, op: u64, val: u64, arg3: u64, uaddr2: u64) -> u64 {
 	match op & FUTEX_OP_MASK {
 		FUTEX_WAIT => futex_wait(uaddr, val),

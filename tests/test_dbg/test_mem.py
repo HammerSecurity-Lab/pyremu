@@ -240,6 +240,13 @@ DEVICE_SPECS = (
 )
 
 
+def _device_of(emu, name: str):
+    """按名称取中断控制器或外设."""
+    if name in ("clint", "plic", "imsic", "aplic"):
+        return getattr(emu.interrupts, name)
+    return emu.peripherals.get(name)
+
+
 class TestTryReadPa:
     def test_reads_physical_bytes(self):
         dbg, emu, _ = make_test_dbg_buffered(
@@ -266,7 +273,7 @@ class TestTryReadPa:
             is_code_loaded=False,
             **{base_field: base},
         )
-        dev = getattr(dbg._emu, dev_name)
+        dev = _device_of(dbg._emu, dev_name)
         assert dev is not None
         assert dev.base_addr == base
         assert dbg._try_read_pa(base, 4) is not None

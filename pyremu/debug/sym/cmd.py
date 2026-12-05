@@ -13,7 +13,7 @@ from rich.text import Text
 from pyremu import configs_gen
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.sym import cmd_files, cmd_modules
-from pyremu.debug.types import ImageKind
+from pyremu.preload import get_image, ImageKind
 from pyremu.utils.str_aux import group_order
 
 # 按前缀过滤的结果超过该条目数时改为列出下一级子组
@@ -218,7 +218,7 @@ def print_sym_help(dbg) -> None:
 
 def _kernel_addr_hint(dbg) -> str:
     """按当前配置给出内核 Image 的预载地址."""
-    kernel_image = dbg._bins_images.get(ImageKind.KERNEL)
+    kernel_image = get_image(dbg._emu, ImageKind.KERNEL)
     if kernel_image is None:
         kernel_pa = dbg._emu.bus.ram_base + configs_gen.FW_RESERVED_MEM_SIZE
     else:
