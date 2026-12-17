@@ -1,5 +1,5 @@
 // SPDX-LICENSE-IDENTIFIER: MIT
-// OpenSBI 风格彩票启动 — 多 hart 竞争互斥锁 (AMOSWAP)
+// OpenSBI 风格彩票启动: 多 hart 竞争互斥锁 (AMOSWAP)
 //
 //   冷启动 hart (抢到锁):
 //     1. 打印 "[hart N] cold boot"
@@ -23,7 +23,7 @@
 .equ UART_TXCTRL,    0x08
 
 // ============================================================
-//  _start — 彩票启动主入口 (必须在 .text 最前面以保证正确对齐)
+//  _start: 彩票启动主入口 (必须在 .text 最前面以保证正确对齐)
 // ============================================================
 _start:
     // 启用 UART TX
@@ -39,7 +39,7 @@ _start:
 
     // ========================================================
     //  彩票锁: AMOSWAP 原子获取 boot_lock
-    //  公平性由仿真器保证 — hart 执行顺序每周期随机打乱.
+    //  公平性由仿真器保证: hart 执行顺序每周期随机打乱.
     // ========================================================
     la   t0, boot_lock
     li   t1, 1
@@ -86,7 +86,7 @@ idle:
 //  UART 辅助 (必须在 _start 之后, 避免影响入口对齐)
 // ============================================================
 
-// uart_putc — 发送单个字符 (a0 = char)
+// uart_putc: 发送单个字符 (a0 = char)
 uart_putc:
     li   t0, UART_BASE
     li   t2, 0x80000000
@@ -97,7 +97,7 @@ uart_putc:
     sb   a0, UART_TXDATA(t0)
     ret
 
-// uart_puts — 发送字符串 (a0 = ptr)
+// uart_puts: 发送字符串 (a0 = ptr)
 uart_puts:
     addi sp, sp, -16
     sd   ra, 0(sp)
@@ -115,7 +115,7 @@ uart_puts:
     addi sp, sp, 16
     ret
 
-// uart_putdec — 输出整数十进制 (a0 = value)
+// uart_putdec: 输出整数十进制 (a0 = value)
 uart_putdec:
     addi sp, sp, -48
     sd   ra, 0(sp)
@@ -148,7 +148,7 @@ putdec_out:
     addi sp, sp, 48
     ret
 
-// print_hart_id — 输出 "[hart N] "
+// print_hart_id: 输出 "[hart N] "
 print_hart_id:
     addi sp, sp, -16
     sd   ra, 0(sp)

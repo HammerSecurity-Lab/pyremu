@@ -133,58 +133,6 @@ pub(crate) fn ram_store_conditional(
 	is_ok
 }
 
-/// 把 `val` 的 `size` 个字节写入 RAM 的物理地址 `pa`, 按小端序组织.
-/// 地址对齐的 4 字节与 8 字节写入使用 Release 保证并发安全. 写入生效之前先清除全部
-/// LR 预留, 避免 ABA 情形.
-#[inline]
-pub(crate) fn ram_write(ctx: &WalkCtx, pa: u64, val: u64, size: u8) -> bool {
-	let off = access::ram_offset(
-		pa,
-		size as u32,
-		ctx.ram_base,
-		ctx.ram_size,
-		ctx.shadow_base,
-		ctx.shadow_size,
-	);
-	if off.is_none() {
-		return false;
-	}
-	lr_clear_all(ctx);
-	std::sync::atomic::fence(Ordering::SeqCst);
-	let ptr = unsafe { ctx.ram.add(off.unwrap() as usize) };
-	match size {
-		1 => unsafe {
-			*ptr = val as u8;
-		},
-		2 => unsafe {
-			*ptr = val as u8;
-			*ptr.add(1) = (val >> 8) as u8;
-		},
-		4 if (pa & 3) == 0 => {
-			let a = unsafe { &*(ptr as *const AtomicU32) };
-			a.store(val as u32, Ordering::Release);
-		}
-		4 => unsafe {
-			*ptr = val as u8;
-			for i in 1..4 {
-				*ptr.add(i) = (val >> (i << 3)) as u8;
-			}
-		},
-		8 if (pa & 7) == 0 => {
-			let a = unsafe { &*(ptr as *const AtomicU64) };
-			a.store(val, Ordering::Release);
-		}
-		8 => unsafe {
-			*ptr = val as u8;
-			for i in 1..8 {
-				*ptr.add(i) = (val >> (i << 3)) as u8;
-			}
-		},
-		_ => return false,
-	}
-	true
-}
-
 //  页表遍历的 RAM 访问
 
 /// 计算 RAM 内的偏移; 地址超出范围时返回 None.

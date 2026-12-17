@@ -1,7 +1,7 @@
 // SPDX-LICENSE-IDENTIFIER: MIT
 // (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-// U 模式 n-Queens — 基于 src-alg/n-queen.cc 改写为固定数组, 无 STL / 无 libc.
+// U 模式 n-Queens: 基于 src-alg/n-queen.cc 改写为固定数组, 无 STL / 无 libc.
 //
 // I/O 通过 ecall_wrappers.s 中定义的汇编函数 (ecall_putc/ecall_puts 等),
 // 避免 C 内联 asm 的寄存器分配歧义.

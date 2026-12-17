@@ -13,7 +13,7 @@ from __future__ import annotations
 
 
 class MemoryAccessError(Exception):
-    """内存访问异常基类 — mem_read / mem_write 投递陷阱后的控制流哨兵.
+    """内存访问异常基类: mem_read / mem_write 投递陷阱后的控制流哨兵.
 
     所有 handler 必须允许子类异常传播至 ``exec_instr``,
     后者捕获并返回 0 (PC 已重定向).
@@ -56,7 +56,7 @@ class PageWalkDeniedError(Exception):
 
 
 class CsrAccessError(Exception):
-    """CSR 访问违例 — 特权级不足或写入只读寄存器."""
+    """CSR 访问违例: 特权级不足或写入只读寄存器."""
 
     def __init__(self, csr_id: int, reason: str) -> None:
         self.csr_id = csr_id

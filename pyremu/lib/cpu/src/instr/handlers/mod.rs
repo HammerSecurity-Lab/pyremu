@@ -6,24 +6,26 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use crate::consts::exit_reason;
+use crate::consts::riscv_mode;
+use crate::consts::CFG_HAS_SEMIHOSTING;
 use crate::csr;
 use crate::ffi::InstrToBeExec;
 use crate::instr::decode::{decode_compressed, CompressedFields, DecodedFields};
-use crate::instr::exec::{read_ram_cross_page, write_ram_cross_page};
-pub use crate::interrupt::clint::ClintCtx;
-pub(crate) use crate::interrupt::clint::clint_write_msip;
+use crate::instr::exec::{
+	read_ram_cross_page, read_ram_page, va_crosses_page, write_ram_cross_page,
+	write_ram_page,
+};
+pub(crate) use crate::instr::ExecCtx;
 use crate::mem::access;
 pub use crate::mem::pmp::{pmp_ok, PmpAccess, PmpCtx};
 pub(crate) use crate::mem::translate::{
-	lr_check, lr_clear_all, lr_set, ram_read, ram_store_conditional, ram_write,
-	rwx_read, rwx_write, translate_va, TranslateFault, TranslateResult, WalkCtx,
+	lr_check, lr_clear_all, lr_set, ram_read, ram_store_conditional, rwx_read,
+	rwx_write, translate_va, TranslateFault, TranslateResult, WalkCtx,
 };
-pub(crate) use crate::instr::ExecCtx;
 pub(crate) use crate::peripheral::bus::{BusRead, BusWrite};
 pub use crate::peripheral::{is_device_addr, DevCtx};
-use crate::state::{
-	exit_reason, read_gpr, riscv_mode, write_gpr, HartState, CFG_HAS_SEMIHOSTING,
-};
+use crate::state::{read_gpr, write_gpr, HartState};
 use crate::trap::{deliver_illegal_instruction, deliver_trap, exc_code, mcause_val};
 use crate::utils::arith::{sext, sext32};
 
@@ -54,45 +56,5 @@ pub mod amo;
 pub mod compressed;
 pub mod semihosting;
 pub mod system;
-#[cfg(test)]
-mod tests;
-
 pub(crate) use compressed::handle_compressed;
 pub(crate) use semihosting::{semihosting_match, try_semihosting, SH_SYS_EXIT};
-
-//  CLINT 的 MMIO 访问处理
-
-//  CLINT 的 MMIO 访问处理
-
-/// 可能由 CLINT 直接处理的一次访存描述。
-///
-/// 所有字段均为 ``u64``, 避免因内存对齐问题造成运行期间的程序异常。
-/// ``is_write`` 为 0 表示读取, 为 1 表示写入。
-#[repr(C)]
-#[allow(dead_code)]
-pub(crate) struct MemAccess {
-	pub(crate) pa: u64,
-	pub(crate) is_write: u64,
-	pub(crate) write_data: u64,
-	pub(crate) size: u64,
-}
-
-#[allow(dead_code)]
-impl MemAccess {
-	pub(crate) fn read(pa: u64, size: u8) -> Self {
-		Self {
-			pa,
-			is_write: 0,
-			write_data: 0,
-			size: size as u64,
-		}
-	}
-	pub(crate) fn write(pa: u64, size: u8, data: u64) -> Self {
-		Self {
-			pa,
-			is_write: 1,
-			write_data: data,
-			size: size as u64,
-		}
-	}
-}

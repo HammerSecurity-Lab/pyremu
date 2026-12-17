@@ -6,11 +6,13 @@
 """rvdbg 的命令行参数与日志初始化."""
 
 import argparse
-import sys
 
-from loguru import logger
-
+from pyremu.cli import add_log_level, build_parser
+from pyremu.platform import ReservedMemoryRequest
 from pyremu.preload.preloader import PreloadSpec
+from pyremu.utils.wrapper import raise_as
+
+RESERVED_MEM_GRAMMAR = "item ::= BASE ':' SIZE (':' NAME (':' PURPOSE)?)?"
 
 
 def parse_fdt_file_arg(value: str) -> str:
@@ -30,8 +32,57 @@ def parse_fdt_file_arg(value: str) -> str:
     return value
 
 
+def parse_reserved_mem_arg(
+    value: str,
+) -> tuple[ReservedMemoryRequest, ...]:
+    """解析保留内存声明.
+
+    文法::
+
+        reserved ::= item (',' item)*
+        item     ::= BASE ':' SIZE (':' NAME (':' PURPOSE)?)?
+    """
+    specs: list[ReservedMemoryRequest] = []
+    for raw_item in value.split(","):
+        item = raw_item.strip()
+        if not item:
+            raise argparse.ArgumentTypeError("保留内存声明为空")
+        parts = item.split(":", 3)
+        if len(parts) < 2:
+            raise argparse.ArgumentTypeError(
+                f"保留内存声明不符合 {RESERVED_MEM_GRAMMAR}: {item}"
+            )
+        with raise_as(
+            ValueError,
+            argparse.ArgumentTypeError(f"保留内存声明的地址或大小非法: {item}"),
+        ):
+            base = int(parts[0], 0)
+            size = int(parts[1], 0)
+        if base < 0 or size <= 0:
+            raise argparse.ArgumentTypeError(
+                f"保留内存声明的地址不能为负, 大小须大于 0: {item}"
+            )
+        name = parts[2] if len(parts) >= 3 else ""
+        purpose = parts[3] if len(parts) == 4 else ""
+        specs.append(
+            ReservedMemoryRequest(
+                name or f"reserved-{len(specs)}",
+                base,
+                size,
+                purpose,
+            )
+        )
+    return tuple(specs)
+
+
 def parse_preload_arg(value: str) -> tuple[PreloadSpec, ...]:
-    """解析 PATH:ADDR[:SIZE] 形式的预加载请求, 逗号分隔可给出多个."""
+    """解析预加载请求.
+
+    文法::
+
+        preload ::= item (',' item)*
+        item    ::= PATH ':' ADDR (':' SIZE)?
+    """
     specs: list[PreloadSpec] = []
     for raw_item in value.split(","):
         item = raw_item.strip()
@@ -57,6 +108,21 @@ def parse_preload_arg(value: str) -> tuple[PreloadSpec, ...]:
     return tuple(specs)
 
 
+class AppendReservedMem(argparse.Action):
+    """累积多个 --need-reserved-memory, 并把逗号分隔的声明展开到同一列表."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: tuple[ReservedMemoryRequest, ...],
+        option_string: str | None = None,
+    ) -> None:
+        specs = list(vars(namespace).get(self.dest, None) or [])
+        specs.extend(values)
+        setattr(namespace, self.dest, specs)
+
+
 class AppendPreload(argparse.Action):
     """累积多个 --preload, 并把逗号分隔的请求展开到同一列表."""
 
@@ -67,16 +133,15 @@ class AppendPreload(argparse.Action):
         values: tuple[PreloadSpec, ...],
         option_string: str | None = None,
     ) -> None:
-        specs = list(getattr(namespace, self.dest, None) or [])
+        specs = list(vars(namespace).get(self.dest, None) or [])
         specs.extend(values)
         setattr(namespace, self.dest, specs)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     """构建命令行参数解析器."""
-    p = argparse.ArgumentParser(
+    p = build_parser(
         description="RISC-V Interactive Debugger (rvdbg)",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Examples:\n"
         "  %(prog)s firmware.bin\n"
         "  %(prog)s firmware.elf --entry-symbol main\n"
@@ -94,28 +159,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--prog-cnt",
         type=lambda x: int(x, 0),
         default=None,
-        help="程序计数器 — 每个 hart 的开始执行地址",
+        help="程序计数器: 每个 hart 的开始执行地址",
     )
     p.add_argument(
         "--ram-base",
         type=lambda x: int(x, 0),
         default=None,
-        help="物理内存基址",
+        help="物理内存基址, 支持十进制与 0x 前缀十六进制",
     )
     p.add_argument(
         "--rom-base",
         type=lambda x: int(x, 0),
         default=None,
-        help="引导只读存储器基址",
+        help="引导只读存储器基址, 支持十进制与 0x 前缀十六进制",
     )
     p.add_argument(
         "--rom-size",
         type=lambda x: int(x, 0),
         default=None,
-        help="引导只读存储器大小",
+        help="引导只读存储器大小, 支持十进制与 0x 前缀十六进制",
     )
     p.add_argument(
-        "--fdt",
+        "--fdt-addr",
         type=lambda x: int(x, 0) if x else None,
         default=-1,
         nargs="?",
@@ -150,35 +215,36 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="hart 数量",
     )
     p.add_argument(
+        "--need-reserved-memory",
+        type=parse_reserved_mem_arg,
+        action=AppendReservedMem,
+        default=None,
+        metavar="RESERVED",
+        help=(
+            "声明本次启动所需的保留内存区间, 可重复或以逗号分隔; "
+            "给出时取代平台默认的固件区与飞地内存池. "
+            "--need-reserved-memory[=]item (',' item)*; "
+            f"{RESERVED_MEM_GRAMMAR}"
+        ),
+    )
+    p.add_argument(
         "--ram-size",
         type=str,
         default=None,
-        help="RAM 大小",
+        help="RAM 大小, 支持 128M、123 MiB、4GB 与 0x08000000 等写法。"
+        "无单位时按字节计",
     )
-    p.add_argument(
-        "--log-level",
-        type=str,
-        default="INFO",
-        choices=[
-            "TRACE",
-            "DEBUG",
-            "INFO",
-            "SUCCESS",
-            "WARNING",
-            "ERROR",
-            "CRITICAL",
-        ],
-        help="日志级别",
-    )
+    add_log_level(p)
     p.add_argument(
         "--preload",
         type=parse_preload_arg,
         action=AppendPreload,
         default=[],
-        metavar="PATH:ADDR[:SIZE][,...]",
+        metavar="PRELOAD",
         help=(
-            "预加载载荷、加载地址与占用字节数; 可重复, 每项可用逗号分隔"
-            " 多个载荷. 第一项的入口为执行起点"
+            "可重复统计预加载载荷路径、加载地址与占用字节数."
+            "--preload[=]item (',' item)*; "
+            "item ::= PATH ':' ADDR (':' SIZE)?;"
         ),
     )
     p.add_argument(
@@ -244,18 +310,3 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="将各 hart 的串口输出另存到 DIR/hart<N>.log",
     )
     return p
-
-
-def setup_logger(level: str) -> None:
-    """配置 loguru: 彩色输出到 stdout."""
-    logger.remove()
-    logger.add(
-        sys.stdout,
-        format=(
-            "<green>{time:HH:mm:ss}</green> "
-            "[<yellow>{file}:{line}</yellow>|<level>{level}</level>] "
-            "<level>{message}</level>"
-        ),
-        colorize=True,
-        level=level,
-    )

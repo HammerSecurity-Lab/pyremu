@@ -362,7 +362,7 @@ class TestPageFault:
             bytes(ram[self.DATA_PA + 0xFF8 : self.DATA_PA + 0x1000]) == old
         ), "第二页缺页时第一页不得被修改"
 
-    # ---- 有效映射 — 不触发 PageFault ----
+    # ---- 有效映射: 不触发 PageFault ----
 
     def test_ld_succeeds_valid_mapping(self, hart):
         """完整 Sv39 映射下 load 应成功."""
@@ -400,7 +400,7 @@ class TestPageFault:
         assert data == val
         assert hart.mcause_val == 0
 
-    # ---- Bare 模式 — 无 PageFault ----
+    # ---- Bare 模式: 无 PageFault ----
 
     def test_bare_mode_no_page_fault(self, hart):
         """Bare 模式: VA = PA, 不做翻译, 不触发缺页异常."""
@@ -457,7 +457,7 @@ class TestPageFault:
 
 
 class TestPtePermissionEnforcement(TestPageFault):
-    """PTE 权限位检查回归 — mem_read/mem_write/check_instruction_fetch.
+    """PTE 权限位检查回归: mem_read/mem_write/check_instruction_fetch.
 
     回归: ``translate_addr`` 曾将 dtlb 条目 perm 硬编码为 0xF 且从不调用
     ``_check_pte_perm``, 导致 X=0 页可读、W=0 页可写、S 模式无 SUM 可读 U 页、

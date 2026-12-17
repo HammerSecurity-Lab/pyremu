@@ -529,7 +529,7 @@ mod tests {
 		// 必须不同。若相同, 则说明代码实现混淆了 32 位运算与 64 位运算
 		assert_ne!(
 			r64, r32,
-			"REM and REMW MUST differ for this operand — bit-width confusion?"
+			"REM and REMW MUST differ for this operand: bit-width confusion?"
 		);
 	}
 

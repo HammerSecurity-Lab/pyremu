@@ -59,7 +59,7 @@ class TestCRNGEntropy:
         assert rng.read(CRNG_REG_DATA, 8) != rng.read(CRNG_REG_DATA, 8)
 
     def test_no_seed_uses_os_urandom(self):
-        """seed=None 走 os.urandom 路径 — 仅验证长度与两次读通常不同."""
+        """seed=None 走 os.urandom 路径: 仅验证长度与两次读通常不同."""
         rng = CRNG()
         data = rng.read(CRNG_REG_DATA, 8)
         assert len(data) == 8
@@ -94,7 +94,7 @@ class TestCRNGRegisters:
         assert rng.read(0x20, 8) == b"\x00" * 8
 
     def test_write_is_noop(self, rng):
-        """写入无副作用 (纯被动设备) — 状态与后续读不变."""
+        """写入无副作用 (纯被动设备): 状态与后续读不变."""
         before_status = rng.read(CRNG_REG_STATUS, 4)
         before_id = rng.read(CRNG_REG_ID, 4)
         rng.write(CRNG_REG_DATA, b"\xff\xff\xff\xff")

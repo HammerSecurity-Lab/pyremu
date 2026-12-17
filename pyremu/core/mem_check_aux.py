@@ -13,7 +13,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pyremu.basic_types.exceptions import AccessFaultError, PageFaultError
+from pyremu.basic_types import AddrRange
+from pyremu.basic_types.exceptions import (
+    AccessFaultError,
+    MemoryAccessError,
+    PageFaultError,
+)
 from pyremu.core.csr_ops import CsrOps
 from pyremu.core.mmu_ops import MMUOps
 from pyremu.core.priv_defs import RiscvMode
@@ -32,8 +37,6 @@ class MemoryAccessOps(MMUOps, CsrOps):
     组合 MMUOps 与 CsrOps, 并提供两者依赖的内存后端、总线判定与
     hart 状态成员.
     """
-
-    #  虚拟内存读写
 
     def _is_device_addr(
         self,
@@ -57,13 +60,54 @@ class MemoryAccessOps(MMUOps, CsrOps):
             or (is_write and self._bus.is_rom_addr(pa))
         )
 
+    def _translate_or_fault(
+        self,
+        va: int,
+        is_write: bool,
+        error: type[MemoryAccessError],
+    ) -> int:
+        """翻译虚拟地址; 失败时投递 Ld/StPageFault 并抛出 *error*."""
+        ok, pa = self.translate_addr(va, is_write=is_write, is_execute=False)
+        if ok:
+            return pa
+        page_fault = TrapType.StPageFault if is_write else TrapType.LdPageFault
+        self.deliver_trap(page_fault, tval=va, is_interrupt=False)
+        raise error
+
+    def _check_access(
+        self,
+        access: AddrRange,
+        is_write: bool,
+        tval: int,
+        error: type[MemoryAccessError],
+    ) -> None:
+        """检查 PMP 与 PMA; 拒绝时投递 Ld/StAccessFault 并抛出 *error*."""
+        if self._pmp.check(
+            PmpAccessInfo(
+                pa=access.base_addr,
+                size=access.size,
+                mode_val=self.mode.value,
+                mstatus_val=self.mstatus_val,
+                is_write=is_write,
+                pmpsplit=self.pmpsplit_val,
+                mdid=self.mdid_val,
+            )
+        ) and not self._is_bus_access_denied(
+            access.base_addr, access.size, is_write
+        ):
+            return
+        access_fault = (
+            TrapType.StAccessFault if is_write else TrapType.LdAccessFault
+        )
+        self.deliver_trap(access_fault, tval=tval, is_interrupt=False)
+        raise error
+
     def _translate_cross_page(
         self,
         addr: int,
         size: int,
-        *,
         is_write: bool,
-    ) -> list[tuple[int, int]]:
+    ) -> list[AddrRange]:
         """跨页访问: 将 [addr, addr+size) 拆为两页并逐页翻译 + PMP + PMA 检查.
 
         供 mem_read / mem_write 共用 (二者仅 is_write 与陷态类型不同)。
@@ -71,45 +115,28 @@ class MemoryAccessOps(MMUOps, CsrOps):
         抛异常。
 
         Returns:
-            [(pa1, size1), (pa2, size2)] 供调用方拼接读取或分段写入.
+            两段物理地址区间, 供调用方拼接读取或分段写入.
         """
-        page_fault = TrapType.StPageFault if is_write else TrapType.LdPageFault
-        access_fault = (
-            TrapType.StAccessFault if is_write else TrapType.LdAccessFault
-        )
-
         page_end = (addr & ~0xFFF) + 0x1000
         first_size = page_end - addr
         second_size = size - first_size
 
-        chunks: list[tuple[int, int]] = []
+        chunks: list[AddrRange] = []
         for va, chunk_size in (
             (addr, first_size),
             (addr + first_size, second_size),
         ):
-            ok, pa = self.translate_addr(
-                va, is_write=is_write, is_execute=False
+            pa = self._translate_or_fault(
+                va, is_write=is_write, error=PageFaultError
             )
-            if not ok:
-                self.deliver_trap(page_fault, tval=va, is_interrupt=False)
-                raise PageFaultError
-            if not self._pmp.check(
-                PmpAccessInfo(
-                    pa=pa,
-                    size=chunk_size,
-                    mode_val=self.mode.value,
-                    mstatus_val=self.mstatus_val,
-                    is_write=is_write,
-                    pmpsplit=self.pmpsplit_val,
-                    mdid=self.mdid_val,
-                )
-            ):
-                self.deliver_trap(access_fault, tval=addr, is_interrupt=False)
-                raise AccessFaultError
-            if self._is_bus_access_denied(pa, chunk_size, is_write):
-                self.deliver_trap(access_fault, tval=addr, is_interrupt=False)
-                raise AccessFaultError
-            chunks.append((pa, chunk_size))
+            chunk = AddrRange(pa, chunk_size)
+            self._check_access(
+                chunk,
+                is_write=is_write,
+                tval=addr,
+                error=AccessFaultError,
+            )
+            chunks.append(chunk)
         return chunks
 
     def mem_read(
@@ -132,53 +159,28 @@ class MemoryAccessOps(MMUOps, CsrOps):
                 f"no memory backend attached"
             )
 
-        # 跨页边界检查: M/D 模式与 Bare 模式下 VA==PA, 无需拆分.
-        # 仅 S/U 模式且 MMU 使能时 VA->PA 映射可能不连续.
         _mmu_active = (
             self.mode not in (RiscvMode.M, RiscvMode.D)
             and self.mmu_mode != SATP_MODE_BARE
         )
         page_end = (addr & ~0xFFF) + 0x1000
         if _mmu_active and size > 1 and addr + size > page_end:
-            (pa1, first_size), (pa2, second_size) = self._translate_cross_page(
-                addr, size, is_write=False
-            )
-            return self.mem_read_phy(pa1, first_size) + self.mem_read_phy(
-                pa2, second_size
+            chunks = self._translate_cross_page(addr, size, is_write=False)
+            return b"".join(
+                self.mem_read_phy(chunk.base_addr, chunk.size)
+                for chunk in chunks
             )
 
         # 单页快速路径
-        ok, pa = self.translate_addr(addr, is_write=False, is_execute=False)
-        if not ok:
-            self.deliver_trap(
-                TrapType.LdPageFault, tval=addr, is_interrupt=False
-            )
-            raise PageFaultError
-
-        # PMP 检查 — 物理内存保护 (对 M 模式且 MPRV=0 自动放行)
-        if not self._pmp.check(
-            PmpAccessInfo(
-                pa=pa,
-                size=size,
-                mode_val=self.mode.value,
-                mstatus_val=self.mstatus_val,
-                is_write=False,
-                pmpsplit=self.pmpsplit_val,
-                mdid=self.mdid_val,
-            )
-        ):
-            self.deliver_trap(
-                TrapType.LdAccessFault, tval=addr, is_interrupt=False
-            )
-            raise AccessFaultError
-
-        # PMA 检查 — 物理地址必须落在有效区域 (RAM 或已注册设备)
-        if self._is_bus_access_denied(pa, size, is_write=False):
-            self.deliver_trap(
-                TrapType.LdAccessFault, tval=addr, is_interrupt=False
-            )
-            raise AccessFaultError
-
+        pa = self._translate_or_fault(
+            addr, is_write=False, error=PageFaultError
+        )
+        self._check_access(
+            AddrRange(pa, size),
+            is_write=False,
+            tval=addr,
+            error=AccessFaultError,
+        )
         return self.mem_read_phy(pa, size)
 
     def mem_write(
@@ -210,45 +212,24 @@ class MemoryAccessOps(MMUOps, CsrOps):
         )
         page_end = (addr & ~0xFFF) + 0x1000
         if _mmu_active and size > 1 and addr + size > page_end:
-            (pa1, first_size), (pa2, second_size) = self._translate_cross_page(
-                addr, size, is_write=True
-            )
+            chunks = self._translate_cross_page(addr, size, is_write=True)
             self.clear_all_reservations()
-            self.mem_write_phy(pa1, data[:first_size])
-            self.mem_write_phy(pa2, data[first_size:])
+            offset = 0
+            for chunk in chunks:
+                self.mem_write_phy(
+                    chunk.base_addr, data[offset : offset + chunk.size]
+                )
+                offset += chunk.size
             return
 
         # 单页快速路径
-        ok, pa = self.translate_addr(addr, is_write=True, is_execute=False)
-        if not ok:
-            self.deliver_trap(
-                TrapType.StPageFault, tval=addr, is_interrupt=False
-            )
-            raise PageFaultError
-
-        # PMP 检查
-        if not self._pmp.check(
-            PmpAccessInfo(
-                pa=pa,
-                size=size,
-                mode_val=self.mode.value,
-                mstatus_val=self.mstatus_val,
-                is_write=True,
-                pmpsplit=self.pmpsplit_val,
-                mdid=self.mdid_val,
-            )
-        ):
-            self.deliver_trap(
-                TrapType.StAccessFault, tval=addr, is_interrupt=False
-            )
-            raise AccessFaultError
-
-        # PMA 检查
-        if self._is_bus_access_denied(pa, size, is_write=True):
-            self.deliver_trap(
-                TrapType.StAccessFault, tval=addr, is_interrupt=False
-            )
-            raise AccessFaultError
+        pa = self._translate_or_fault(addr, is_write=True, error=PageFaultError)
+        self._check_access(
+            AddrRange(pa, size),
+            is_write=True,
+            tval=addr,
+            error=AccessFaultError,
+        )
 
         # RISC-V 规范 §8.2: 任一 hart 的存储使全部 hart 的 LR/SC 预留失效.
         # 各 hart 交错执行时, 只清除本 hart 的预留会让另一个 hart 在 LR 之后、
@@ -307,7 +288,7 @@ class MemoryAccessOps(MMUOps, CsrOps):
 
     @property
     def pmpsplit_val(self) -> int:
-        """读取 pmpsplit CSR — PMP 条目拆分点.
+        """读取 pmpsplit CSR: PMP 条目拆分点.
 
         PMP 条目 [0, split) 归 host (mdid==0) 使用,
         [split, N) 归飞地 (mdid!=0) 使用.

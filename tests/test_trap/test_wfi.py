@@ -50,7 +50,7 @@ class TestWfi:
         )
 
     # ============================================================
-    #  NOP — 中断已挂起时立即返回
+    # 中断已挂起时立即返回
     # ============================================================
 
     def test_wfi_nop_when_interrupt_pending(self):
@@ -192,6 +192,67 @@ class TestWfi:
             f"应为 MSI, 实际 mcause={cause:#018x}"
         )
 
+    def test_wfi_wake_by_ssip_only(self):
+        """只有软件写入的 SSIP 时, WFI 也应被唤醒并投递 SSI.
+
+        CLINT 与外部中断源都没有挂起; 旧实现以硬件源是否挂起作为提前
+        返回条件, 会在硬件源为空时忽略 SSIP.
+        """
+        clint = CLINT(harts_num=1)
+        h = Hart(id=0)
+        h.pc = 0x1000
+        h.mode = RiscvMode.S
+        h.mstatus_val = MSTATUS_SIE
+        h.csrs["stvec"].val = 0x80004000
+        h.csrs["mie"].val = 1 << 1  # SSIE
+        h.csrs["mideleg"].val = 1 << 1  # 委派 SSI 到 S 模式
+        h.interrupt_ctrl = clint
+
+        bus = Bus(ram_size=1024 * 1024, ram_base=0x8000_0000)
+        h.mem_read_phy = bus.read
+        h.mem_write_phy = bus.write
+        h.bus = bus
+
+        h.exec_instr(self.WFI_INSTR)
+        assert h._waiting
+
+        h.csrs["mip"].val |= 1 << 1  # SSIP
+        h.sync_pending_interrupts()
+        assert h.wake_hart_from_wfi(), "软件中断应唤醒 WFI"
+        assert not h._waiting
+        assert h.check_pending_interrupts()
+        assert h.pc == 0x80004000
+        assert h.csrs["scause"].val == (1 << 63) | 1, "应为 SSI"
+
+    def test_mmode_wfi_ignores_delegated_interrupt(self):
+        """M 模式下已委派的中断不得唤醒 WFI.
+
+        委派中断在 M 模式不会被投递, 唤醒只会让 WFI 与跳过反复发生;
+        与加速执行引擎的唤醒判定一致.
+        """
+        clint = CLINT(harts_num=1)
+        h = Hart(id=0)
+        h.pc = 0x1000
+        h.mode = RiscvMode.M
+        h.mstatus_val = MSTATUS_MIE
+        h.csrs["mie"].val = 1 << 9  # SEIE
+        h.csrs["mideleg"].val = 1 << 9  # 委派 SEI 到 S 模式
+        h.csrs["mtvec"].val = 0x80000000
+        h.interrupt_ctrl = clint
+        h._imsic = StubImsic(1 << 9)
+
+        bus = Bus(ram_size=1024 * 1024, ram_base=0x8000_0000)
+        h.mem_read_phy = bus.read
+        h.mem_write_phy = bus.write
+        h.bus = bus
+
+        h.exec_instr(self.WFI_INSTR)
+        assert h._waiting
+
+        h.sync_pending_interrupts()
+        assert not h.wake_hart_from_wfi(), "已委派中断不得在 M 模式唤醒 WFI"
+        assert h._waiting
+
     def test_wfi_stays_waiting_no_interrupt(self):
         """无中断时 check_pending_interrupts 不唤醒 hart."""
         clint = CLINT(harts_num=1)
@@ -213,7 +274,7 @@ class TestWfi:
         assert h._waiting, "无中断应继续等待"
 
     # ============================================================
-    #  TW (Timeout Wait) — 非 M 模式下 mstatus.TW=1 -> IllInstr
+    #  TW (Timeout Wait): 非 M 模式下 mstatus.TW=1 -> IllInstr
     # ============================================================
 
     def test_wfi_tw_trap_smode(self):
@@ -554,9 +615,9 @@ class TestWfi:
         循环能在 trap handler 返回后重新检查状态条件, 而非立即重回睡眠.
 
         此回归测试锁定两个根因:
-        1. trap_mret / trap_sret 不应清除 _wfi_woken — 该标记由 deliver_trap
+        1. trap_mret / trap_sret 不应清除 _wfi_woken: 该标记由 deliver_trap
            在从 WFI 唤醒时置位, 必须由 handle_wfi (NOP 路径) 消费.
-        2. Rust 侧 marshall 同步缺失 — _wfi_woken 必须在 Python ↔ Rust 间
+        2. Rust 侧 marshall 同步缺失: _wfi_woken 必须在 Python ↔ Rust 间
            正确地封送, 否则 Rust WFI handler 无法识别该标记.
         """
         emu = self._make_msie_emu(1)

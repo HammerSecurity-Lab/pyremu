@@ -1,0 +1,129 @@
+/* 端点载荷的公共辅助函数实现. */
+
+#include "common.h"
+
+#include <stdarg.h>
+
+static int set_iface_addr(
+	int fd,
+	const char *name,
+	int request,
+	const char *value
+) {
+	struct ifreq ifr;
+	struct sockaddr_in *addr;
+
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+	addr			 = (struct sockaddr_in *)&ifr.ifr_addr;
+	addr->sin_family = AF_INET;
+	if (inet_pton(AF_INET, value, &addr->sin_addr) != 1) {
+		return -1;
+	}
+	return ioctl(fd, request, &ifr);
+}
+
+int configure_interface(
+	const char *name,
+	const char *ip
+) {
+	struct ifreq ifr;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+
+	if (fd < 0 || set_iface_addr(fd, name, SIOCSIFADDR, ip) < 0) {
+		if (fd >= 0) {
+			close(fd);
+		}
+		return -1;
+	}
+	if (set_iface_addr(fd, name, SIOCSIFNETMASK, NETMASK) < 0) {
+		close(fd);
+		return -1;
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+	if (ioctl(fd, SIOCGIFFLAGS, &ifr) < 0) {
+		close(fd);
+		return -1;
+	}
+	ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+	if (ioctl(fd, SIOCSIFFLAGS, &ifr) < 0) {
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
+int bring_interface_up(const char *name) {
+	struct ifreq ifr;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+
+	if (fd < 0) {
+		return -1;
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+	if (ioctl(fd, SIOCGIFFLAGS, &ifr) < 0) {
+		close(fd);
+		return -1;
+	}
+	ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+	if (ioctl(fd, SIOCSIFFLAGS, &ifr) < 0) {
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
+int read_interface_mac(
+	const char *name,
+	uint8_t mac[6]
+) {
+	struct ifreq ifr;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+
+	if (fd < 0) {
+		return -1;
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+	if (ioctl(fd, SIOCGIFHWADDR, &ifr) < 0) {
+		close(fd);
+		return -1;
+	}
+	memcpy(mac, ifr.ifr_hwaddr.sa_data, 6);
+	close(fd);
+	return 0;
+}
+
+int parse_mac(
+	const char *text,
+	uint8_t mac[6]
+) {
+	unsigned int values[6];
+	int index;
+
+	if (sscanf(
+			text, "%x:%x:%x:%x:%x:%x", &values[0], &values[1], &values[2],
+			&values[3], &values[4], &values[5]
+		) != 6) {
+		return -1;
+	}
+	for (index = 0; index < 6; index++) {
+		mac[index] = (uint8_t)values[index];
+	}
+	return 0;
+}
+
+void set_recv_timeout(
+	int fd,
+	int milliseconds
+) {
+	struct timeval timeout;
+
+	timeout.tv_sec	= milliseconds / 1000;
+	timeout.tv_usec = (milliseconds % 1000) * 1000;
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+}

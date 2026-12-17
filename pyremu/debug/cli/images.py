@@ -18,10 +18,9 @@ from pyremu.debug.cli.context import BootContext
 from pyremu.defaults.paths import DEFAULT_DISK_IMAGE
 from pyremu.emulator import Emulator
 from pyremu.platform import PlatformParams
-from pyremu.preload.binaries import ImageKind, register_image
 from pyremu.utils import dev_tree
 from pyremu.utils.parse_bin import FirmwareImage, parse_firmware
-from pyremu.utils.str_aux import fmt_size
+from pyremu.utils.type_aux.string import fmt_size
 
 
 def image_in_rom(
@@ -55,8 +54,8 @@ def load_firmware_image(
     """
     if rom is None:
         rom = AddrRange(configs_gen.ROM_BASE, configs_gen.ROM_SIZE)
-    if not Path(fw_path).exists():
-        logger.error(f"文件不存在: {fw_path}")
+    if not Path(fw_path).is_file():
+        logger.error(f"固件不存在或不是普通文件: {fw_path}")
         sys.exit(1)
 
     logger.info(f"正在解析固件: {fw_path}")
@@ -153,10 +152,20 @@ def load_kernel_image(
     """预载内核 Image 到 RAM, 并登记到已加载映像列表."""
     if kernel_path is None:
         return
+    path = Path(kernel_path)
+    if not path.is_file():
+        logger.error(f"内核文件不存在或不是普通文件: {path}")
+        sys.exit(1)
+    data = path.read_bytes()
+    if not data:
+        logger.error(f"内核文件为空: {path}")
+        sys.exit(1)
     addr = kernel_addr if kernel_addr is not None else default_addr
-    data = Path(kernel_path).read_bytes()
-    emu.bus.write_ram_direct(addr, data)
-    register_image(emu, ImageKind.KERNEL, kernel_path, addr, len(data))
+    try:
+        emu.load_kernel(data, addr, kernel_path)
+    except ValueError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
     logger.info(
         f"内核已预载: {kernel_path} -> PA 0x{addr:x} ({fmt_size(len(data))})"
     )
@@ -173,8 +182,8 @@ def resolve_disk_image(
     Raises:
         SystemExit: 镜像文件不存在.
     """
-    if chip is None:
-        return ns.disk
+    if chip is None and ns.disk is None:
+        return None
     path = Path(ns.disk) if ns.disk else DEFAULT_DISK_IMAGE
     if not path.is_file():
         logger.error(

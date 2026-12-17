@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# 编译 bsp/linux 内核树 (riscv64), 产出 Image 与 vmlinux。
+# 编译 bsp/os/linux 内核树 (riscv64), 产出 Image 与 vmlinux。
 #
-#   - 配置来源: bsp/.linux-config
+#   - 配置来源: bsp/configs/linux/base.config
+#               叠加 bsp/configs/linux/*.config 的配置分片
 #   - 产物:     arch/riscv/boot/Image
 #               vmlinux
 #
@@ -11,6 +12,9 @@
 #   custom-llvm  厂商定制 clang 22 + lld
 #
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/toolchain.sh"
 
 usage() {
     cat <<EOF
@@ -38,10 +42,10 @@ for arg in "$@"; do
 done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LINUX="$ROOT/bsp/linux"
-CONFIG_REF="$ROOT/bsp/.linux-config"
+LINUX="$ROOT/bsp/os/linux"
+CONFIG_REF="$ROOT/bsp/configs/linux/base.config"
 
-# 默认 8 路并行, 与 .linux-config 头注释的 -j8 一致; 可 JOBS=N ./build-linux.sh 覆盖。
+# 默认 8 路并行, 与 base.config 头注释的 -j8 一致; 可 JOBS=N ./build-linux.sh 覆盖。
 JOBS="${JOBS:-8}"
 # 默认 gcc
 TOOLCHAIN="${TOOLCHAIN:-gcc}"
@@ -58,15 +62,18 @@ fi
 
 case "$TOOLCHAIN" in
     gcc)
+        require_commands riscv64-linux-gnu-gcc riscv64-linux-gnu-ld
         MAKE_FLAGS=(HOSTCC=gcc ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu-)
         ;;
     clang)
+        require_commands clang clang++ ld.lld
         MAKE_FLAGS=(LLVM=1 HOSTCC=gcc ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu-)
         ;;
     custom-llvm)
+        check_llvm_bindir "$CUSTOM_LLVM_BIN"
         MAKE_FLAGS=(LLVM=1 HOSTCC=gcc ARCH=riscv \
-            "LLVM_PREFIX=/opt/custom-llvm/bin/" \
-            "PATH=/opt/custom-llvm/bin:$PATH" \
+            "LLVM_PREFIX=$CUSTOM_LLVM_BIN/" \
+            "PATH=$CUSTOM_LLVM_BIN:$PATH" \
             CROSS_COMPILE=riscv64-unknown-linux-gnu-)
         ;;
     *)
@@ -80,10 +87,18 @@ cd "$LINUX"
 # olddefconfig 重跑 Kconfig, 使编译器探测
 # 符号如CONFIG_CC_IS_GCC / CONFIG_CC_IS_CLANG 等与所选工具链一致。
 cp "$CONFIG_REF" .config
+# 配置分片按文件名顺序追加; Kconfig 以最后一次赋值为准.
+for fragment in "$ROOT"/bsp/configs/linux/*.config; do
+    [ -f "$fragment" ] || continue
+    if [ "$fragment" = "$CONFIG_REF" ]; then
+        continue
+    fi
+    cat "$fragment" >> .config
+done
 make "${MAKE_FLAGS[@]}" olddefconfig
 
 # 编译内核。
-# 与 .linux-config 头注释的命令一致
+# 与 base.config 头注释的命令一致
 # 传参则透传给 make，例如 `./build-linux.sh Image`。
 make "${MAKE_FLAGS[@]}" -j"$JOBS" "$@"
 

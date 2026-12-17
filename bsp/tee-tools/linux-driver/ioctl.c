@@ -30,19 +30,19 @@ long tee_ioctl(
 	case TEE_IOC_ENTER:
 		return tee_ioctl_enter(arg);
 	case TEE_IOC_GET_ID:
-		return tee_ioctl_get_id(arg);
+		return tee_ioctl_get_enclave_id(arg);
 	case TEE_IOC_GET_MEM:
-		return tee_ioctl_get_mem(arg);
+		return tee_ioctl_get_available_mem(arg);
 	case TEE_IOC_GET_CAPACITY:
-		return tee_ioctl_get_cap(arg);
+		return tee_ioctl_get_capacity(arg);
 	case TEE_IOC_TA_BATCH_BEGIN:
-		return tee_ioctl_ta_batch(arg);
+		return tee_ioctl_as_one_begin(arg);
 	case TEE_IOC_TA_ADD:
-		return tee_ioctl_ta_add(arg);
+		return tee_ioctl_as_one_add(arg);
 	case TEE_IOC_TA_QUERY:
-		return tee_ioctl_ta_query(arg);
+		return tee_ioctl_as_one_query(arg);
 	case TEE_IOC_ENTER_BATCH:
-		return tee_ioctl_enter_batch(arg);
+		return tee_ioctl_as_one_enter(arg);
 	case TEE_IOC_RUN:
 		return tee_ioctl_run(arg);
 	case TEE_IOC_BATCH_BEGIN:

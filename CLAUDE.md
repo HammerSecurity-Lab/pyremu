@@ -8,13 +8,19 @@ Pyremu 是一个用 Python (CPython 3.15.0) 编写的 RISC-V 模拟器, 模拟�
 
 **已实现**: RV64 I/M/A/F/D/C; Zicsr, Zifencei, Zbb, Sstc; FENCE/FENCE.I, ECALL/EBREAK/MRET/SRET, WFI, SFENCE.VMA; Sv39 三级页表 (4 KiB 页, 2 MiB 与 1 GiB 超级页; 平台声明 Svadu 时由硬件更新 A/D, 未声明时按缺页处理); 陷态委派 (medeleg/mideleg); PMP (NAPOT/NA4/TOR, 锁定条目, MPRV); 可配置 PMA; PLIC 与 AIA (IMSIC M/S 文件, APLIC S/M 域); virtio-mmio 块设备与网卡; 终端输入输出桥接; 看门狗、随机数发生器、关机与复位请求设备、启动地址寄存器; 引导 ROM; FDT/DTB 生成; RV64 反汇编器; 交互式调试器; 平台配置 (dataclass 预设与 JSON/TOML/YAML 反序列化); 磁盘映像格式的只读解析.
 
-**未实现**: RVV 1.0 向量扩展 (opcode 0x57); H 扩展的两阶段地址翻译与 IMSIC 的虚拟化支持. H 模式 CSR 已定义, 由 `mk/emu-feats.mk` 的 `PYREMU_H_EXT` 控制, 默认关闭. 设计见 [docs/plans/04-hypervisor-extension.md](docs/plans/04-hypervisor-extension.md).
+**未实现**: RVV 1.0 向量扩展 (opcode 0x57); H 扩展的两阶段地址翻译与 IMSIC 的虚拟化支持. H 模式 CSR 已定义, 由 `mk/pyremu-feats-defs.mk` 的 `PYREMU_H_EXT` 控制, 默认关闭. 设计见 [docs/plans/04-hypervisor-extension.md](docs/plans/04-hypervisor-extension.md).
 
 ## Commands
 
 ```bash
 # 全部测试 (先构建测试固件, 再运行 pyremu 与 bsp/sittim 的用例)
 make test
+
+# 启动 Linux; custom-opensbi 缺失时使用 bsp/firm/opensbi 标准固件, 不构建 sittim
+make emu-linux-sh
+
+# UEFI 启动 FreeBSD; 镜像缺省由 bsp/build-freebsd.sh 交叉构建
+make emu-freebsd FREEBSD_DISK=/path/to/freebsd.img
 
 # 单个测试文件 / 单个用例
 uv run pytest tests/test_trap/test_delivery.py
@@ -42,6 +48,9 @@ pyremu/
   configs_aux.py            # 配置辅助 — 环境变量优先, 回退到 configs_gen
   configs_gen.py            # 由 mk/ 下的配置分片生成 (生成物, 不手工编辑)
   check_configs.py          # mk/ 常量的合法性检查、设备区间分配与保留区间校验
+
+  cli/                      # 命令行公共参数与日志初始化
+    common.py               # build_parser, add_log_level, setup_logger
 
   platform/
     types.py                # InterruptMode、PlatformParams、PeripheralConfig 与 UnsupportedDevice
@@ -81,6 +90,10 @@ pyremu/
     mmu.py                  # PTE、Sv39 页表遍历、translate_va()
     tlb.py, cache_base.py, l2cache.py, pmp.py
 
+  proto_diff/               # 网络协议栈测试 — packet, event_log, model, trace,
+                            # compare, broker, endpoint, transport, shm_link,
+                            # protocols/eth/, protocols/ble/, cli.py
+
   interrupt/
     controller.py, fabric.py, clint.py, plic.py, imsic.py, aplic.py, aia.py,
     irq_sink.py
@@ -100,8 +113,8 @@ pyremu/
   termio/                   # bridge.py (TerminalIO), rings.py, fallback.py, keys.py
   preload/                  # Preloader (preloader.py) 与已加载映像登记 (binaries.py)
   disasm/                   # RV64 反汇编器, 按指令类别分模块 (alu, atom, branch, ...)
-  utils/                    # parse_bin, mask, str_aux, wrapper, isa, tick, counter,
-                            # math, file_ops, dev_tree/
+  utils/                    # parse_bin, mask, str_aux, bytes_aux, wrapper, isa,
+                            # tick, counter, math, file_ops, dev_tree/
     dev_tree/               # parser/, chip.py, rewrite.py, build.py, fdt_node.py,
                             # dts_props.py
 
@@ -116,16 +129,16 @@ pyremu/
 
   lib/                      # Rust 加速执行引擎与终端守护线程
     cpu/src/                # concurrent, shared, clock, hart_sched, state, trap,
-                            # csr, ffi, consts
+                            # csr, ffi, consts, tests/
       instr/                # alu, atom_instr, check_ext_isa, decode, exec, fetch,
                             # fpu, op_dispatcher, handlers/
       mem/                  # access, mmu, pmp, translate/ (mod, sv39, tlb, ram)
       interrupt/            # clint, imsic, wfi
       peripheral/           # plic, uart, virtio
-      utils/                # arith, str_aux
-    termio/                 # 终端输入输出线程、环形缓冲区与 Python 回退轮询
+      utils/                # arith, str_aux, cache
+    termio/                 # 终端输入输出线程: ffi, handle, io, rx, term,
+                            # threads, tx, tests/
     defs_aux.py             # 从 LLVM IR 的 DI 元数据生成 FFI 定义
-    export_lib_syms.py      # 给 ctypes 函数对象赋值生成物给出的签名
     ffi_spec.json           # 生成物 — 结构体与导出函数声明 (不入版本库)
     defs_gen.py             # 生成物 — ctypes 结构体与函数签名 (不入版本库)
 ```
@@ -248,7 +261,7 @@ hart.mem_read(va, size) / hart.mem_write(va, data)
 
 ## Debugger (rvdbg)
 
-入口为 [debugger.py](pyremu/debugger.py), 实现在 [pyremu/debug/](pyremu/debug/) 中由多个操作类组合而成. 依赖 `prompt_toolkit` (REPL: 方向键历史, Tab 补全, FileHistory 持久化) 与 `rich` (Console, Table, Panel). 命令历史写入 `PYREMU_HISTORY_FILE`, 该路径在 [mk/emu-feats.mk](mk/emu-feats.mk) 中配置; 未配置时为 `~/.pyremu_history`.
+入口为 [debugger.py](pyremu/debugger.py), 实现在 [pyremu/debug/](pyremu/debug/) 中由多个操作类组合而成. 依赖 `prompt_toolkit` (REPL: 方向键历史, Tab 补全, FileHistory 持久化) 与 `rich` (Console, Table, Panel). 命令历史写入 `PYREMU_HISTORY_FILE`, 该路径在 [mk/pyremu-feats-defs.mk](mk/pyremu-feats-defs.mk) 中配置; 未配置时为 `~/.pyremu_history`.
 
 **设计原则**: Emulator 是纯执行引擎, 不承担 I/O; Debugger 负责全部用户界面与状态呈现.
 
@@ -262,7 +275,7 @@ hart.mem_read(va, size) / hart.mem_write(va, data)
 - 视图: `tlb [vpn]`, `cache [set] [way]`, `tlbflush`, `pt`, `show`, `pmp`/`pmps`
 - 内存: `mem <addr> [size]`, `vmem`, `disasm <addr> [len]`, `vdisasm`
 - 栈回溯: `stack`/`bt`/`frame`/`f` — GDB 风格, 从 #01 起始编号, `frame N` 切换当前帧并显示其栈内存
-- 符号: `sym`, `symbols`
+- 符号: `sym` (chdir/ls/load/detail/rm/info/count/list/help), `symbols`
 - 设备与映像: `devices`/`dev`; `bins-info`; `disk-info`
 - 断点: `b`/`bp`
 - 配置: `hart <id>`, `help`/`?`, `q`/`quit`
@@ -296,24 +309,27 @@ hart.mem_read(va, size) / hart.mem_write(va, data)
 
 ## Testing
 
-共 3692 个用例, 分布于 10 个顶层测试文件 (254 个用例) 与 12 个测试子目录, 计数取自 `pytest --collect-only`. 测试子目录仅在该子系统的测试源达到 1000 行及以上时建立; 未达到时合并为单个顶层文件, 文件名不带方向后缀.
+共 3770 个用例, 分布于 9 个顶层测试文件 (254 个用例) 与 13 个测试子目录, 计数取自 `pytest --collect-only`. 测试子目录仅在该子系统的测试源达到 1000 行及以上时建立; 未达到时合并为单个顶层文件, 文件名不带方向后缀.
 
 | 目录 | 用例数 | 覆盖内容 |
 |------|-------|---------|
-| test_dbg/ | 1127 | 断点, TLB 与 L2 缓存视图, 寄存器读写, 状态与 CSR 位域显示, 执行与快照回滚, 页表视图, 栈回溯, 数据类型, 设备总线区间, 符号与映像 |
+| test_dbg/ | 1157 | 断点, TLB 与 L2 缓存视图, 寄存器读写, 状态与 CSR 位域显示, 执行与快照回滚, 页表视图, 栈回溯, 数据类型, 设备总线区间, 符号与映像 |
 | test_calc/ | 450 | 压缩指令及其与非压缩等效指令的差分, Zbb/Zba/Zbs, LR/SC 与 AMO, 整数与 F/D 浮点运算 |
 | test_ops/ | 369 | 纯 Python 路径的算术与回退分支, 非法编码与扩展开关, 访存与跨页访问, 压缩指令差分, 与加速执行引擎的随机差分, FFI 结构布局, generic_ops 与 sock 的导入边界 |
 | test_trap/ | 327 | cause code 编解码, 投递与委派, mtvec/stvec, ECALL/EBREAK/MRET/SRET, CSR 特权级检查, 访存故障与缺页, 定时器与 MSIP, WFI, 栈溢出 |
-| test_peripheral/ | 305 | virtio 块设备与网卡, 描述符链成环保护, UART, 总线与 PMA, 关机与复位请求, CRNG, 看门狗, 网卡设备树节点 |
+| test_peripheral/ | 314 | virtio 块设备与网卡, 描述符链成环保护, 链路帧后端与可替换网卡后端, 网卡 MAC 配置, UART, 总线与 PMA, 关机与复位请求, CRNG, 看门狗, 网卡设备树节点 |
 | test_interrupt/ | 252 | IMSIC, PLIC, APLIC, CLINT, IPI 投递链与 MSIP 清除, AIA 配置与 CSR 门控, 加速执行引擎的 PLIC 状态同步 |
 | test_mem_access/ | 196 | PTE 与 Sv39 遍历, 超级页, Bare 模式, 逐 hart 的 satp, PMP 编解码与多 hart 隔离, counteren 门控与跨页访问 |
 | test_cache/ | 146 | MDID CSR 与域隔离, L2 MESI 状态与回写, TLB 查找/替换/刷新, 跨核 TLB shootdown |
 | test_utils/ | 90 | ISA 解析, 异常装饰器与上下文管理器, 位宽掩码, 格式化, 文件路径, 寄存器名称, 时钟, 计数器 |
 | test_dev_tree/ | 73 | 芯片设备树回写为 DTB, `/memory` 与 `/reserved-memory` 的 reg 编码, initramfs 接入 |
-| test_emu/ | 86 | 初始化与对象回收, 执行循环与状态导出, 固件装载, 超时与时钟源, WFI 空闲等待与跨 hart 唤醒, 加速执行缓冲区, 终端按键转换 |
+| test_emu/ | 89 | 初始化与对象回收, 执行循环与状态导出, 固件装载, 超时与时钟源, WFI 空闲等待与跨 hart 唤醒, 加速执行缓冲区, 终端按键转换 |
+| test_proto_diff/ | 36 | 报文头提取, 事件日志, 五种链路动作, TCP/UDP 与 HCI/L2CAP 轨迹归一化、差分比较, Broker、共享内存链路、最小端点、最小控制器、HCI-over-Ethernet 隧道与部署矩阵 |
 | test_tools/ | 17 | 调试统计输出、DTB 转储与性能分析的解析 |
 
-顶层文件: `test_disasm.py` 95, `test_sock.py` 46, `test_check_configs.py` 22, `test_parse_elf.py` 17, `test_configs_aux.py` 17, `test_preload.py` 18, `test_crypto.py` 14, `test_lottery_boot.py` 11, `test_preempt.py` 8, `test_multihart.py` 6.
+网络组件测试的部署工具与客户机载荷位于 [bsp/trig_proto/](bsp/trig_proto/). Linux 与 FreeBSD 源码树位于 [bsp/os/linux/](bsp/os/linux/) 与 [bsp/os/freebsd/](bsp/os/freebsd/). 固件源码位于 [bsp/firm/](bsp/firm/), 其中 `uboot/` 预留给 U-Boot 子模块. 内核与镜像的构建脚本为 `bsp/build-*.sh`, 工具链检查共用 [bsp/toolchain.sh](bsp/toolchain.sh).
+
+顶层文件: `test_disasm.py` 95, `test_sock.py` 46, `test_config.py` 39, `test_parse_elf.py` 17, `test_preload.py` 18, `test_crypto.py` 14, `test_lottery_boot.py` 11, `test_preempt.py` 8, `test_multihart.py` 6.
 
 ## Peripheral devices
 
@@ -327,7 +343,7 @@ hart.mem_read(va, size) / hart.mem_write(va, data)
 - **GPIO**: INPUT_VAL, INPUT_EN, OUTPUT_EN, OUTPUT_VAL; 每个引脚可独立配置方向, 外部引脚值经 `set_pin()` 注入.
 - **virtio-mmio 传输层** ([virtio_mmio.py](pyremu/peripheral/virtio_mmio.py)): 0x000 至 0x0FF 为设备寄存器, 0x100 起为配置空间; 负责描述符链、可用环推进与已用环回写. 描述符链遍历中某一索引第二次出现即判定为环, 链长同时以队列长度为上界, 两种情况都返回失败. 块设备与网卡共用该层, 各自只保留设备语义.
 - **virtio 块设备**: [virtio_blk.py](pyremu/peripheral/virtio_blk.py), 中断号 `VIRTIO_BLK_IRQ = 1`.
-- **virtio 网卡**: [virtio_net.py](pyremu/peripheral/virtio_net.py), 队列 0 接收、队列 1 发送; 后端当前只实现回环. `VIRTIO_NET_S_IRQ = 2` 为宿主侧 (S 模式接受), `VIRTIO_NET_M_IRQ = 3` 为飞地侧 (M 模式接受); 同号会使两张卡在 PLIC 上无法区分.
+- **virtio 网卡**: [virtio_net.py](pyremu/peripheral/virtio_net.py), 队列 0 接收、队列 1 发送; 后端当前只实现回环. 各实例是同一设备模型, 经平台 MMIO 槽位挂接. `net0` 使用标准 S 模式中断路径; `net1` 的中断进入 M 域, 由 APLIC M 与 IMSIC M 文件接受, 供飞地运行时使用. 设备模型不感知执行特权级; `net1` 需要独立中断源、APLIC M 绑定与 PMP 授权, 且不进入 Linux 设备树.
 - **看门狗**: WDOG_CTRL, WDOG_TIMEOUT, WDOG_COUNT, WDOG_KICK; 每个 hart 一段, 步长 0x10. 计数单位是 `TIMER_FREQ` 个 tick, 依据宿主单调时钟, 由设备自带的守护线程等待至最早的到期时刻. 任一 hart 到期时拉高中断线, 中断源编号 `WATCHDOG_IRQ = 4`, 由 PLIC 或 APLIC 投递, 设备不写 CLINT 的 msip.
 - **随机数发生器**: DATA (0x00, 只读), STATUS (0x04, bit0 恒为 1), ID (0x0C, 取值 0x43524E47); DATA 按访问宽度返回 1、2、4 或 8 字节.
 - **关机与复位请求设备** ([power_ctrl.py](pyremu/peripheral/power_ctrl.py)): 向 CTRL (0x00) 写入 0x5555 请求关机, 写入 0x7777 请求复位; 请求一经置位即保持, 由 `PowerCtrl.request` 读出; 请求置位时置位引擎的停止标志与唤醒事件, 连续执行以 `RunStopReason.SHUTDOWN` 或 `REBOOT` 停止. 设备树中声明为 `compatible = "syscon"`, 其下 `poweroff` 与 `reboot` 子节点供 OpenSBI 或 Linux 的 regmap 驱动写入.
@@ -351,7 +367,7 @@ hart.mem_read(va, size) / hart.mem_write(va, data)
 | SPI0 / I2C0 / GPIO0 | 0, 即禁用 | 4 KiB |
 | WDOG0 | 0, 即禁用 | 按 hart 数计算 |
 | CRNG0 | 0, 即禁用 | 4 KiB |
-| virtio-net 宿主侧 / 飞地侧 | 0, 即禁用 | 512 B |
+| virtio-net net0 / net1 | 0, 即禁用 | 512 B |
 | IMSIC / APLIC | 0, 即禁用 | 按 hart 数计算 |
 
 中断控制器的基址同为本配置的字段: `plic_base`, `imsic_m_base`, `imsic_s_base`, `aplic_s_base`, `aplic_m_base`. `PYREMU_AIA=1` 时 `PlatformConfig.__post_init__` 把中断模式切换为 AIA 并采用 `configs_gen` 给出的 IMSIC 与 APLIC 基址.

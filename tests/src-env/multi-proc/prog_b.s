@@ -1,4 +1,4 @@
-// U 模式程序 B — 输出 'B' 200 次, 然后 exit(0).
+// U 模式程序 B: 输出 'B' 200 次, 然后 exit(0).
 // 用于抢占测试的最简样例.
 
 .section .uprog.text, "ax", @progbits

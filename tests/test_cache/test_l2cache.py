@@ -203,7 +203,7 @@ class TestL2Invalidate:
     def test_invalidate_without_ram_writeback(self, l2):
         """无 RAM backend 时 M 状态 invalidate 不崩溃."""
         l2_no_ram = L2Cache(size=4 * 1024, line_size=64, ways=4)
-        # 无 set_ram_backend — 模拟设备 MMIO 旁路场景
+        # 无 set_ram_backend: 模拟设备 MMIO 旁路场景
         l2_no_ram._ram_read = lambda a, s: b"\x00" * s
         l2_no_ram.read(0x1000, 8)
         l2_no_ram.write(0x1000, b"\xff" * 8)  # M 状态

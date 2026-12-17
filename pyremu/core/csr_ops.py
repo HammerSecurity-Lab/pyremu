@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""CSR 访问操作类 — 合法性校验、读取与写入.
+"""CSR 访问操作类: 合法性校验、读取与写入.
 
 CsrOps 由 MemoryAccessOps 组合, 方法以 hart 自身为接收者. 带副作用的写入
 依赖 TrapOps 提供的 sstatus、sie 与 sip 视图写入方法.
@@ -143,7 +143,7 @@ class CsrOps(TrapOps):
         if csr is None:
             return -1
         csr_name = csr.name
-        # 硬件计数器 — 从 CLINT 动态读取
+        # 硬件计数器: 从 CLINT 动态读取
         # RISC-V 规范: time / timeh 是内存映射 CLINT mtime 的只读 CSR 镜像
         if csr_name in ("time", "timeh") and self._interrupt_ctrl:
             return self._read_time_csr(csr_name)
@@ -154,7 +154,7 @@ class CsrOps(TrapOps):
             return view & SSTATUS_MASK if csr_name == "sstatus" else view
         if csr_name in ("mip", "sie", "sip"):
             return self._read_ip_csr(csr_name)
-        # AIA IMSIC CSRs — indirect register access via miselect/mireg
+        # AIA IMSIC CSRs: indirect register access via miselect/mireg
         if self._imsic is not None:
             val = self._read_imsic_csr(csr_name)
             if val is not None:
@@ -171,9 +171,7 @@ class CsrOps(TrapOps):
         self._require_csr(csr_name)
         self.csrs[csr_name].val = mask64(val)
 
-    def write_csr(
-        self, csr_id: int, val: int, *, write_mask: int | None = None
-    ):
+    def write_csr(self, csr_id: int, val: int, write_mask: int | None = None):
         """写入 CSR; write_mask 为指令实际改写的位, None 表示全部位."""
         csr = self.csr_by_addr[csr_id & 0xFFF]
         if csr is None:
@@ -224,12 +222,13 @@ class CsrOps(TrapOps):
             is_locked = self._pmp.is_cfg_group_locked(cfg_reg)
         else:
             entry_idx = int(csr_name[len("pmpaddr") :])
-            is_locked = self._pmp.is_entry_locked(entry_idx)
+            is_locked = self._pmp.is_addr_locked(entry_idx)
         if is_locked:
             return
         self._csr_write_raw(csr_name, val)
         self._pmp.invalidate_cache()
         for h in self._all_harts or ():
-            if h is not self:
-                h._csr_write_raw(csr_name, val)
-                h._pmp.invalidate_cache()
+            if h is self:
+                continue
+            h._csr_write_raw(csr_name, val)
+            h._pmp.invalidate_cache()

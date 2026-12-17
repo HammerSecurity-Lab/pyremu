@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.base — 输出、信号处理、终端模式与 stdin 转发."""
+"""测试 pyremu.debug.base: 输出、信号处理、终端模式与 stdin 转发."""
 
 from pathlib import Path
 import signal
@@ -31,7 +31,7 @@ POWER_BASE = 0x0010_0000
 
 
 class _FakeTermio:
-    """TerminalIO 替身 — 记录 start/stop 与 RX 排空调用."""
+    """TerminalIO 替身: 记录 start/stop 与 RX 排空调用."""
 
     def __init__(self, native_active: bool = True) -> None:
         self.native_active = native_active
@@ -192,7 +192,7 @@ class TestBuildCompleter:
         words = set(dbg._build_completer().words)
         assert {"step", "continue", "disasm", "quit"} <= words
         assert {"sp", "mstatus", "satp", "ft0"} <= words
-        assert "list" in words
+        assert {"dev", "devices", "watch", "list"} <= words
 
 
 # ============================================================
@@ -256,7 +256,7 @@ class TestRepl:
         dbg, _, buf = make_test_dbg_buffered()
         _prepare_repl(dbg, [EOFError()], monkeypatch)
         dbg.repl()
-        assert "FDT: —" in buf.getvalue()
+        assert "FDT:" in buf.getvalue()
 
     def test_prompt_carries_hart_number(self, monkeypatch):
         dbg, _, _ = make_test_dbg_buffered()

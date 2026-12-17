@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.tlb_cache — TLB/Cache 显示."""
+"""测试 pyremu.debug.tlb_cache: TLB/Cache 显示."""
 
 import io
 
@@ -27,7 +27,7 @@ class _TestTlbDbg(DbgTestBase, TlbCacheOps):
 
 
 def _make_tlbdbg():
-    emu = Emulator(prog_cnt=0x1000)
+    emu = Emulator(ram_size=0x10000, ram_base=0, prog_cnt=0x1000)
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestTlbDbg(emu)
 
@@ -111,7 +111,7 @@ class TestHexdumpBytes:
 
 
 class TestCmdTlb:
-    """cmd_tlb — 默认/全部/范围/VPN 查找."""
+    """cmd_tlb: 默认/全部/范围/VPN 查找."""
 
     def test_default_shows_both_tlbs(self):
         dbg = _make_tlbdbg()
@@ -167,7 +167,7 @@ class TestCmdTlb:
 
 
 class TestCmdTlbflush:
-    """cmd_tlbflush — 全部/单 VPN 刷新."""
+    """cmd_tlbflush: 全部/单 VPN 刷新."""
 
     def test_flush_all(self):
         dbg = _make_tlbdbg()
@@ -184,7 +184,7 @@ class TestCmdTlbflush:
 
 
 class TestCmdCache:
-    """cmd_cache — L2 缓存显示."""
+    """cmd_cache: L2 缓存显示."""
 
     def test_no_l2_cache(self):
         """无 L2 缓存时显示提示."""
@@ -193,23 +193,43 @@ class TestCmdCache:
 
     def test_with_l2_cache(self):
         """有 L2 缓存时显示统计."""
-        emu = Emulator(ram_size=0x100000, use_l2_cache=True, prog_cnt=0x1000)
+        emu = Emulator(
+            ram_size=0x100000,
+            ram_base=0,
+            use_l2_cache=True,
+            prog_cnt=0x1000,
+        )
         emu.load_code(0x1000, b"\x13\x00\x00\x00")
         dbg = _TestTlbDbg(emu)
         dbg.cmd_cache()
 
     def test_with_l2_cache_set_range(self):
-        emu = Emulator(ram_size=0x100000, use_l2_cache=True, prog_cnt=0x1000)
+        emu = Emulator(
+            ram_size=0x100000,
+            ram_base=0,
+            use_l2_cache=True,
+            prog_cnt=0x1000,
+        )
         dbg = _TestTlbDbg(emu)
         dbg.cmd_cache("0-3")
 
     def test_with_l2_cache_single_set(self):
-        emu = Emulator(ram_size=0x100000, use_l2_cache=True, prog_cnt=0x1000)
+        emu = Emulator(
+            ram_size=0x100000,
+            ram_base=0,
+            use_l2_cache=True,
+            prog_cnt=0x1000,
+        )
         dbg = _TestTlbDbg(emu)
         dbg.cmd_cache("0")
 
     def test_with_l2_cache_set_way(self):
-        emu = Emulator(ram_size=0x100000, use_l2_cache=True, prog_cnt=0x1000)
+        emu = Emulator(
+            ram_size=0x100000,
+            ram_base=0,
+            use_l2_cache=True,
+            prog_cnt=0x1000,
+        )
         dbg = _TestTlbDbg(emu)
         dbg.cmd_cache("0 0")
 

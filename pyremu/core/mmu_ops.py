@@ -38,6 +38,7 @@ from pyremu.memory.consts import (
 )
 from pyremu.memory.mmu import PageWalkAccess, reject_ad_update, translate_va
 from pyremu.memory.pmp import PmpAccessInfo
+from pyremu.memory.tlb import TlbAttrs
 from pyremu.utils.mask import mask16, mask64
 
 if TYPE_CHECKING:
@@ -48,7 +49,6 @@ def _check_pte_perm(
     effective_mode: int,
     perm: int,
     mstatus: int,
-    *,
     is_write: bool = False,
     is_execute: bool = False,
 ) -> bool:
@@ -168,7 +168,6 @@ class MMUOps(TrapOps):
     def _is_ad_satisfied(
         self,
         perm: int,
-        *,
         is_write: bool,
     ) -> bool:
         """缓存翻译保存的 A/D 是否满足本次访问; 声明 Svadu 时恒为真."""
@@ -180,7 +179,6 @@ class MMUOps(TrapOps):
 
     def _page_access(
         self,
-        *,
         is_write: bool,
     ) -> PageWalkAccess:
         """本次页表访问的属性与缺 A/D 时的处置.
@@ -195,7 +193,6 @@ class MMUOps(TrapOps):
     def _deliver_page_walk_fault(
         self,
         va: int,
-        *,
         is_write: bool,
         is_execute: bool,
     ) -> None:
@@ -217,7 +214,6 @@ class MMUOps(TrapOps):
         self,
         va: int,
         eff_mode: int,
-        *,
         is_write: bool,
         is_execute: bool,
     ) -> tuple[bool, int] | None:
@@ -248,7 +244,6 @@ class MMUOps(TrapOps):
         self,
         va: int,
         reader: Callable[[int, int], bytes],
-        *,
         is_write: bool,
         is_execute: bool,
     ) -> tuple[bool, int]:
@@ -283,7 +278,7 @@ class MMUOps(TrapOps):
         ):
             return False, 0
 
-        # MMIO 地址不可缓存 — 跳过 TLB 插入
+        # MMIO 地址不可缓存: 跳过 TLB 插入
         # 设备寄存器读写有副作用, 缓存会导致重复读写时绕过设备
         if self._is_device_addr(pa):
             return True, pa
@@ -294,9 +289,11 @@ class MMUOps(TrapOps):
             va >> 12,
             pa >> 12,
             perm=perm,
-            level=0,
-            mdid=self.mdid_val,
-            asid=mask16(self.satp_val >> 44),
+            attrs=TlbAttrs(
+                level=0,
+                mdid=self.mdid_val,
+                asid=mask16(self.satp_val >> 44),
+            ),
         )
 
         return True, pa
@@ -304,7 +301,6 @@ class MMUOps(TrapOps):
     def translate_addr(
         self,
         va: int,
-        *,
         is_write: bool = False,
         is_execute: bool = False,
         is_hart_access: bool = True,
@@ -321,14 +317,14 @@ class MMUOps(TrapOps):
         位.
 
         Returns:
-            (success, pa) — success=False 表示翻译失败或权限检查失败
+            (success, pa): success=False 表示翻译失败或权限检查失败
             (调用方投递 trap).
         """
         if self.mmu_mode == SATP_MODE_BARE:
             return True, mask64(va)
 
         # M 模式 (无 MPRV 或 MPP=M) 与 D 模式绕过 MMU, 走 Bare 直通。
-        # 例外 — MPRV (mstatus bit 17): 置位且 MPP=S/U 时, M-mode loads/stores
+        # 例外: MPRV (mstatus bit 17): 置位且 MPP=S/U 时, M-mode loads/stores
         # 按 MPP 指示的特权级翻译与检查 (sbi_unpriv 系列 API 依赖).
         eff_mode = self._effective_mode()
         if eff_mode is None:
@@ -361,7 +357,7 @@ class MMUOps(TrapOps):
         换算得出物理地址.
 
         Returns:
-            (success, pa) — success=False 表示页表项无效或未挂载物理内存
+            (success, pa): success=False 表示页表项无效或未挂载物理内存
             读取回调.
         """
         if self.mem_read_phy is None:
@@ -375,7 +371,6 @@ class MMUOps(TrapOps):
         self,
         addr: int,
         size: int,
-        *,
         is_write: bool,
     ) -> list[tuple[int, int]]:
         """跨页访问: 将 [addr, addr+size) 拆为两页并逐页翻译 + PMP + PMA 检查.
@@ -440,7 +435,7 @@ class MMUOps(TrapOps):
         与数据侧的 ``translate_addr`` 平行: 取指用 itlb, 读写用 dtlb.
 
         Returns:
-            (ok, pa, perm) — perm 供调用方做 SUM 权限检查.
+            (ok, pa, perm): perm 供调用方做 SUM 权限检查.
         """
         vpn = va >> 12
         _asid = (
@@ -460,7 +455,7 @@ class MMUOps(TrapOps):
             pa = mask64((ppn << 12 | offset))
             return True, pa, perm
 
-        # itlb miss — 执行页表遍历
+        # itlb miss: 执行页表遍历
         if self.mem_read_phy is None:
             self.deliver_trap(
                 TrapType.InstrPageFault, tval=va, is_interrupt=False
@@ -494,9 +489,11 @@ class MMUOps(TrapOps):
                 new_vpn,
                 new_ppn,
                 perm=perm,
-                level=0,
-                mdid=self.mdid_val,
-                asid=_asid,
+                attrs=TlbAttrs(
+                    level=0,
+                    mdid=self.mdid_val,
+                    asid=_asid,
+                ),
             )
         return True, pa, perm
 
@@ -525,7 +522,7 @@ class MMUOps(TrapOps):
             if not ok:
                 return False, 0
             # PTE 权限: 取指要求 X=1; S 模式不得从 U=1 页取指
-            # RISC-V §4.3.2 基础规则, 与 SUM 无关 — 见 _check_pte_perm 的
+            # RISC-V §4.3.2 基础规则, 与 SUM 无关: 见 _check_pte_perm 的
             # is_execute 分支.
             if not _check_pte_perm(
                 self.mode.value,
@@ -539,7 +536,7 @@ class MMUOps(TrapOps):
                 )
                 return False, 0
 
-        # PMP 检查 — 所有模式均需通过, is_execute=True
+        # PMP 检查: 所有模式均需通过, is_execute=True
         # RISC-V spec §3.1.6.3: 取指无视 MPRV, 始终用当前特权级.
         # 清除 MPRV 位确保 M 模式取指绕过 PMP (无需关心 MPP).
         # MPRV=0 for instruction fetch
@@ -560,7 +557,7 @@ class MMUOps(TrapOps):
             )
             return False, 0
 
-        # PMA 检查 — 取指按 32 位指令的宽度要求整个区间落在同一范围内
+        # PMA 检查: 取指按 32 位指令的宽度要求整个区间落在同一范围内
         if self._is_bus_access_denied(pa, 4, is_write=False):
             self.deliver_trap(
                 TrapType.InstrAccessFault, tval=va, is_interrupt=False

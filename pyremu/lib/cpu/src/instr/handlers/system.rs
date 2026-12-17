@@ -1,6 +1,7 @@
 //! 特权指令、ECALL 与 SBI 调用。
 
 use super::*;
+use crate::interrupt::clint::{clint_write_msip, ClintCtx};
 
 //  系统指令处理
 
@@ -332,7 +333,6 @@ pub fn handle_system(
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::interrupt::clint::ClintCtx;
 	use crate::state::HartState;
 	use std::cell::Cell;
 

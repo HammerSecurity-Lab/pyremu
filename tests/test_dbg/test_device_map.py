@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.device_map — 物理地址区间列表."""
+"""测试 pyremu.debug.device_map: 物理地址区间列表."""
 
 import io
 from types import SimpleNamespace
@@ -11,9 +11,9 @@ from rich.console import Console
 
 from pyremu.debug.device_map import DeviceMapOps
 from pyremu.memory.bus import Bus
-from pyremu.peripheral.virtio_net import VirtIONet
+from pyremu.peripheral.virtio.net import VirtIONet
 from pyremu.platform.types import UnsupportedDevice
-from pyremu.utils.str_aux import hex_addr
+from pyremu.utils.type_aux.string import hex_addr
 from tests.conftest import DbgTestBase, make_test_dbg_buffered, make_test_emu
 
 
@@ -84,6 +84,23 @@ class TestCmdDevices:
         assert bus.device_entries() == ()
         out = _capture(_TestDeviceDbg(SimpleNamespace(bus=bus)))
         assert "未注册任何虚拟设备" in out
+
+    def test_reports_no_device_message_with_unsupported_ranges(self):
+        """只有未支持区间时仍说明没有注册虚拟设备."""
+        periph = SimpleNamespace(
+            unsupported_devices=(
+                UnsupportedDevice(
+                    "/foo@1c000000", "vendor,foo", 0x1C000000, 0x1000
+                ),
+            )
+        )
+        emu = SimpleNamespace(
+            bus=Bus(),
+            config=SimpleNamespace(periph=periph),
+        )
+        out = _capture(_TestDeviceDbg(emu))
+        assert "未注册任何虚拟设备" in out
+        assert "未支持: 芯片设备树声明" in out
 
     def test_shows_irq_of_device_holding_one(self):
         """virtio-net 持有中断源编号, 中断源一列给出该编号."""

@@ -37,7 +37,9 @@ case "${1:-}" in
         ;;
 esac
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/toolchain.sh"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MUSL_SRC="$ROOT/vendor/musl"
 SYSROOT="$ROOT/bsp/musl-gc-sysroot"
 
@@ -61,13 +63,7 @@ ELF_GCC_DIR="$(dirname "$("$ELF_GCC" -march=rv64iafd -mabi=lp64d -print-file-nam
 MUSL_CFLAGS="--target=riscv64-linux-musl -march=rv64gc -mabi=lp64d -fuse-ld=lld"
 
 # 前置检查, 工具链缺一即报错.
-for cc in "$CLANG" "$LLVM_AR" "$LLVM_RANLIB" "$GCC" "$ELF_GCC"; do
-    if ! command -v "$cc" >/dev/null 2>&1; then
-        echo "错误: 缺少工具链 $cc" >&2
-        echo "  安装: apt install clang lld gcc-riscv64-linux-gnu gcc-riscv64-unknown-elf" >&2
-        exit 1
-    fi
-done
+require_commands "$CLANG" "$LLVM_AR" "$LLVM_RANLIB" "$GCC" "$ELF_GCC"
 
 cd "$MUSL_SRC"
 

@@ -1,0 +1,39 @@
+# IEEE 802.15.4 MAC 帧头 (短地址与扩展地址).
+name: ieee802154
+endian: le
+container: [ieee802154]
+min_size: 3
+fields:
+  - name: frame_control
+    size: 2
+    internal: true
+    bitfields:
+      - {name: frame_type, bits: 3}
+      - {name: security, bits: 1, internal: true}
+      - {name: frame_pending, bits: 1, internal: true}
+      - {name: ack_request, bits: 1}
+      - {name: pan_compression, bits: 1}
+      - {name: reserved, bits: 3, internal: true}
+      - {name: dest_mode, bits: 2, internal: true}
+      - {name: version, bits: 2, internal: true}
+      - {name: src_mode, bits: 2, internal: true}
+  - {name: seq, size: 1}
+  - {name: dest_pan, size: 2, when: "dest_mode != 0"}
+  - name: dest_addr
+    size: "2 if dest_mode == 2 else 8"
+    format: hex_bytes
+    when: "dest_mode != 0"
+  - name: src_pan
+    size: 2
+    internal: true
+    when: "src_mode != 0 and pan_compression == 0"
+  - name: src_addr
+    size: "2 if src_mode == 2 else 8"
+    format: hex_bytes
+    when: "src_mode != 0"
+computed:
+  - {name: payload_length, value: "max(frame_length - cursor, 0)"}
+rules:
+  - when: "dest_mode != 0 and dest_mode != 2 and dest_mode != 3 or src_mode != 0 and src_mode != 2 and src_mode != 3"
+    status: unsupported
+    stop: true

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.mem — 读写语义、地址解析、反汇编与内存显示."""
+"""测试 pyremu.debug.mem: 读写语义、地址解析、反汇编与内存显示."""
 
 import pytest
 
@@ -619,7 +619,7 @@ class TestCtrlFlowKind:
         C2 quad funct3=100 编码族内, rs2=0 才是跳转 (C.JR/C.JALR/C.EBREAK),
         rs2≠0 是 C.MV / C.ADD 普通指令.
         """
-        instr16 = 0x8512  # c.mv x10, x4 — 真实触发 bug 的编码
+        instr16 = 0x8512  # c.mv x10, x4: 真实触发 bug 的编码
         assert Debugger._ctrl_flow_kind_compressed(instr16) == "normal"
 
     def test_c_add_is_normal_not_term(self):
@@ -1029,8 +1029,8 @@ class TestCmdDisasm:
         """ref_pc 与 disasm 地址相距甚远时不挂死, 且不显示步数."""
         dbg = make_test_dbg()
         dbg._disasm_ref_pc = 0x80000000  # kernel 入口
-        dbg.cmd_disasm("0x10000000", "32")  # UART 地址 — 远在 ref_pc 之上
-        # 不应挂死 — 到达这里即通过
+        dbg.cmd_disasm("0x10000000", "32")  # UART 地址: 远在 ref_pc 之上
+        # 到达这里即通过
         assert dbg._disasm_base_step is None
 
     def test_count_instrs_empty_range(self):
@@ -1105,7 +1105,7 @@ class TestCmdDisasm:
         hart.mode = RiscvMode.S
         hart.satp_val = (8 << 60) | 0x100  # 任意 root PPN, 不影响 PA 直读
 
-        # disasm 物理地址 — 直接读 PA, 不翻译
+        # disasm 物理地址: 直接读 PA, 不翻译
         dbg.cmd_disasm(hex(target_pa), "2")
 
         # 验证下一条地址: 两条 4 字节指令 = 8 字节后
@@ -1129,7 +1129,7 @@ class TestCmdDisasm:
         """vdisasm 在 2 MiB 超级页下正确计算 VA->PA.
 
         验证两项修复:
-        1. PPN 掩码 9-bit (∼0x1FF) 而非 10-bit (∼0x3FF) — bit 9 保留.
+        1. PPN 掩码 9-bit (∼0x1FF) 而非 10-bit (∼0x3FF): bit 9 保留.
         2. sv39_walk 返回 PPN, 调用方必须计算 PA = (ppn << 12) | page_off.
         """
         dbg = make_test_dbg(ram_size=0x400000)
@@ -1178,7 +1178,7 @@ class TestCmdDisasm:
         )
 
     def test_vdisasm_ppn_not_pa(self):
-        """sv39_walk 返回 PPN 而非 PA — vdisasm 必须经 << 12 | offset 换算.
+        """sv39_walk 返回 PPN 而非 PA: vdisasm 必须经 << 12 | offset 换算.
 
         若调用方将 sv39_walk 的第二个返回值当作 PA 直接使用,
         读出的物理地址会少 12 个 bit, 读到全零或错误数据.

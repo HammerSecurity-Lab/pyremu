@@ -24,12 +24,20 @@ LIB_NAMES = ("libdecode.so", "libtermio.so")
 
 PURE_WHEEL = os.environ.get("PYREMU_PURE_WHEEL") == "1"
 CARGO_OFFLINE = os.environ.get("PYREMU_CARGO_OFFLINE") == "1"
+ROOT_PYTHONPATH = {"PYTHONPATH": str(ROOT)}
 
 
-def _run(cmd: list[str], purpose: str) -> None:
+def _run(
+    cmd: list[str],
+    purpose: str,
+    extra_env: dict[str, str] | None = None,
+) -> None:
     print(" ".join(cmd), flush=True)
+    env = os.environ.copy()
+    if extra_env is not None:
+        env.update(extra_env)
     try:
-        subprocess.run(cmd, cwd=ROOT, check=True)
+        subprocess.run(cmd, cwd=ROOT, check=True, env=env)
     except FileNotFoundError:
         raise SystemExit(
             f"missing build tool {cmd[0]!r}: required to {purpose}; "
@@ -86,7 +94,7 @@ class PyremuBuildPy(build_py):
         self._build_generated_sources()
         super().run()
         if PURE_WHEEL:
-            self._drop_native_libs()
+            self._drop_libs()
 
     def _build_generated_sources(self) -> None:
         mk_sources = _mk_sources()
@@ -101,7 +109,8 @@ class PyremuBuildPy(build_py):
         if _is_stale(DEFS_PY, rust_sources + [CONFIGS_RS]):
             _run(
                 [sys.executable, str(NATIVE_DIR / "defs_aux.py")],
-                "generate pyremu/_native/defs_gen.py",
+                "generate pyremu/lib/defs_gen.py",
+                ROOT_PYTHONPATH,
             )
         if PURE_WHEEL:
             return
@@ -115,8 +124,8 @@ class PyremuBuildPy(build_py):
                     NATIVE_DIR / "target" / "release" / name, NATIVE_DIR
                 )
 
-    def _drop_native_libs(self) -> None:
-        build_native = Path(self.build_lib) / "pyremu" / "_native"
+    def _drop_libs(self) -> None:
+        build_native = Path(self.build_lib) / "pyremu" / "lib"
         for name in LIB_NAMES:
             (build_native / name).unlink(missing_ok=True)
 

@@ -19,7 +19,7 @@ import pyfshfs
 from pyremu.basic_types.exceptions import DiskFormatError
 from pyremu.disk.base import DiskRegion, DiskSummary
 from pyremu.utils.math import is_power_of_two_in
-from pyremu.utils.str_aux import flag_names, join_names
+from pyremu.utils.type_aux.string import flag_names, join_names
 
 FORMAT_NAME = "hfsplus"
 

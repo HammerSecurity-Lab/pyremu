@@ -20,8 +20,8 @@ const SEMIHOSTING_POST: u32 = 0x40705013;
 
 /// 操作码。
 pub(super) const SH_SYS_OPEN: u64 = 0x01;
-pub(super) const SH_SYS_WRITEC: u64 = 0x03;
-pub(super) const SH_SYS_WRITE: u64 = 0x05;
+pub(crate) const SH_SYS_WRITEC: u64 = 0x03;
+pub(crate) const SH_SYS_WRITE: u64 = 0x05;
 pub(super) const SH_SYS_ISTTY: u64 = 0x09;
 /// SYS_EXIT: 停机序列的操作码。
 pub(crate) const SH_SYS_EXIT: u64 = 0x18;

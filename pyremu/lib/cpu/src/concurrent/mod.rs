@@ -10,11 +10,8 @@ pub(crate) static RUN_LOCK: Mutex<()> = Mutex::new(());
 /// 常驻工作线程池; hart 数变化时重建.
 static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 
-mod pool;
+pub(crate) mod pool;
 mod scheduler;
-
-#[cfg(test)]
-mod tests;
 
 use std::sync::{
 	atomic::{AtomicU64, Ordering},
@@ -23,12 +20,26 @@ use std::sync::{
 
 use pool::{Batch, Pool};
 
+use crate::consts::exit_reason;
 use crate::ffi::{
-	FfiBpCtx, FfiClintCtx, FfiDevicesCtx, FfiHartCtx, FfiInterruptCtx, FfiMemCtx,
-	FfiTlbCtx, FfiWatchdogCtx, InstrToBeExec, FFI_DEV_KIND_WATCHDOG,
+	FfiBpCtx, FfiClintCtx, FfiDevicesCtx, FfiExtIrqCtx, FfiHartCtx, FfiInterruptCtx,
+	FfiMemCtx, FfiTlbCtx, FfiWatchdogCtx, InstrToBeExec, FFI_DEV_KIND_WATCHDOG,
 };
 use crate::shared::{IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx};
-use crate::state::{exit_reason, HartState};
+use crate::state::HartState;
+
+/// 一个 hart 工作线程在本轮执行中的输入.
+pub(crate) struct HartRun<'a> {
+	pub hart_id: u8,
+	pub mem: SharedMemCtx,
+	pub pmp: SharedPmpCtx,
+	pub dev: SharedDevCtx,
+	pub clint: &'a IrqCtx,
+	pub module: &'a ModuleState,
+	pub breakpoints: &'a [u64],
+	pub stop_flag: *const u8,
+	pub ext_irq: *mut FfiExtIrqCtx,
+}
 
 //  FFI 入口辅助函数
 
@@ -69,7 +80,7 @@ unsafe fn build_bps(bp: *const FfiBpCtx) -> &'static [u64] {
 }
 
 /// 由常驻线程池执行本轮; hart 数变化时重建线程池, 等待全部线程返回.
-unsafe fn run_harts(batch: Batch) {
+pub(crate) unsafe fn run_harts(batch: Batch) {
 	let _run_guard = RUN_LOCK.lock().unwrap();
 	// 本批的 PLIC 状态由 Python 重新编组, 各 hart 线程沿用上一批的仲裁缓存
 	// 会读到旧结果.

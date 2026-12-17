@@ -21,7 +21,7 @@
 3. **注入 ZSBL.** 调试器把 `--preload PATH:ADDR[:SIZE]` 指定的裸二进制注入引导只读存储器, 起始地址取 `ADDR`,
    即 `rom_base = 0x4000_0000`. 该选项可重复, 单个参数内也可用逗号分隔多项;
    第一项的入口作为各 hart 的 PC. 该文件由
-   [bsp/kei-boot/kei.sav.S](../bsp/kei-boot/kei.sav.S) 构建, 链接基址为 0, 全部地址取
+   [bsp/firm/kei-boot/kei.sav.S](../bsp/firm/kei-boot/kei.sav.S) 构建, 链接基址为 0, 全部地址取
    PC 相对寻址, 故装入地址即其运行地址. 引导只读存储器的窗口由
    `PlatformConfig.rom_base` 与 `rom_size` 给出, `rom_base` 取 0 时不注册该设备.
    该设备接受读取, 经总线的写入触发访问故障, 装载经 `BootRom.load` 完成. 全部 hart 的
@@ -137,14 +137,14 @@
 make kei-sav
 python -m pyremu.debugger \
     --preload=build/firm-bin/kei.sav:0x40000000 \
-    --fdt -1 \
+    --fdt-addr -1 \
     --ram-base=0x80000000 \
     build/elf/custom_opensbi_fw_payload.elf
 ```
 
 `make emu` 使用内存基址与零阶段引导程序的同一组参数, 并另加 `--harts` 与
-`--hart-logs`; 它不传递 `--fdt`, 需要交付设备树时在 `pyargs` 之外另行给出.
-零阶段引导程序的路径与装入地址集中在 `mk/pyremu-args.mk` 的 `zsbl_args`, 各启动目标
+`--hart-logs`; 它不传递 `--fdt-addr`, 需要交付设备树时在 `pyargs` 之外另行给出.
+零阶段引导程序的路径与装入地址集中在 `mk/args-defs.mk` 的 `zsbl_args`, 各启动目标
 共用. `make emu-linux-sh` 改用 `fw_jump` 固件, 并追加 `--kernel`、`--sym-dir=build/sym`、
-`--fdt -1`、`--chip-dts` (`chip_dts` 非空时给出)、`--disk` 与内核命令行参数. 内核符号
+`--fdt-addr -1`、`--chip-dts` (`chip_dts` 非空时给出)、`--disk` 与内核命令行参数. 内核符号
 不再随命令行自动加载; 启动后执行 `sym ls` 与 `sym load vmlinux pa:<内核加载地址>` 登记.

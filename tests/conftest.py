@@ -6,13 +6,13 @@ import sys
 import pytest
 from rich.console import Console
 
-from pyremu.configs_aux import force_config
+from pyremu.configs_aux import examed_elf_dir, force_config, path_join
 from pyremu.debug import Debugger
 from pyremu.debug.local.backend import LocalBackend
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.platform import PeripheralConfig, PlatformConfig
-from pyremu.utils.parse_bin import FirmwareImage
+from pyremu.utils.parse_bin import FirmwareImage, parse_firmware
 
 AIA_IMSIC_M_BASE = 0x2400_0000
 AIA_IMSIC_S_BASE = 0x2800_0000
@@ -89,6 +89,35 @@ def make_test_config(
     if pmp_entries is not None:
         config.pmp_entries = pmp_entries
     return config
+
+
+@pytest.fixture
+def emu_factory():
+    """按给定配置构造 Emulator, 并在用例结束后关闭本用例创建的全部实例."""
+    created: list[Emulator] = []
+
+    def create(config: PlatformConfig, **kwargs) -> Emulator:
+        emu = Emulator(config, **kwargs)
+        created.append(emu)
+        return emu
+
+    yield create
+    for emu in reversed(created):
+        emu.close()
+
+
+@pytest.fixture
+def multi_hart_emu():
+    """装载多 hart 内核的 2-hart 模拟器."""
+    config = PlatformConfig.basic_machine()
+    config.harts_num = 2
+    # 时钟源取固定值, 使 mtime 的推进量与项目的编译选项无关.
+    config.timebase_freq = 10_000_000
+    emu = Emulator(config)
+    kernel = parse_firmware(path_join(examed_elf_dir(), "kernel.elf"))
+    assert kernel is not None, "kernel.elf 解析失败"
+    emu.load_firmware(kernel)
+    return emu
 
 
 def make_test_emu(
@@ -197,7 +226,7 @@ def make_test_dbg(
         prog_cnt=prog_cnt,
         **periph_fields,
     )
-    if is_code_loaded:
+    if is_code_loaded and emu.bus.is_accessible(prog_cnt, 4):
         emu.load_code(prog_cnt, b"\x13\x00\x00\x00")
     return Debugger(
         emulator=emu, hart_id=0, image=image, backend=LocalBackend(emu)

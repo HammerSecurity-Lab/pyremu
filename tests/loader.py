@@ -3,14 +3,14 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""多程序加载器 — 将多个 U 模式程序注入内核进程表.
+"""多程序加载器: 将多个 U 模式程序注入内核进程表.
 
 内核 (kernel.s) 在 BSS 中定义了 process_table (PCB 数组) 和
 num_processes. 本模块通过 FirmwareImage 符号表解析这些地址,
 在固件加载后填充 PCB, 使内核调度器可以启动多个用户进程.
 
 PCB 布局 (每进程 296 字节, 与 kernel.s 中 PCB_*_OFF 常量一致):
-    offset 0:   state        (4B, uint32) — 0=EMPTY, 1=READY, 2=RUNNING
+    offset 0:   state        (4B, uint32): 0=EMPTY, 1=READY, 2=RUNNING
     offset 4:   填充         (4B, 使 entry_pc 8 字节对齐)
     offset 8:   entry_pc     (8B, uint64)
     offset 16:  stack_top    (8B, uint64)
@@ -46,7 +46,7 @@ from pyremu.emulator import Emulator
 from pyremu.peripheral.uart import UART
 from pyremu.utils.parse_bin import FirmwareImage
 
-# PCB 字段偏移 (与 kernel.s 保持一致 — 含对齐 padding)
+# PCB 字段偏移 (与 kernel.s 保持一致: 含对齐 padding)
 PCB_STATE_OFF = 0
 PCB_ENTRY_OFF = 8  # +4B padding for 8B-alignment
 PCB_STACK_OFF = 16
@@ -72,7 +72,7 @@ RUN_TIMEOUT_S = 120.0
 
 
 class MultiProgramLoader:
-    """多程序加载器 — 填充内核进程表并运行调度器."""
+    """多程序加载器: 填充内核进程表并运行调度器."""
 
     def __init__(
         self,
@@ -117,7 +117,7 @@ class MultiProgramLoader:
         entry_pc = self._image.symbols.get(entry_symbol)
         if entry_pc is None:
             raise KeyError(
-                f"未找到符号 '{entry_symbol}' — 确保用户程序已链接到内核 ELF"
+                f"未找到符号 '{entry_symbol}': 确保用户程序已链接到内核 ELF"
             )
 
         # 分配 U 栈: STACK_BASE_U + pid * 2 * PAGE_SIZE 为栈页基址.

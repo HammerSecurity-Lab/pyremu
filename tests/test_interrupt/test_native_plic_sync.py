@@ -7,7 +7,7 @@
 
 锁定修复: 加速执行引擎内部只同步 CLINT 的 MSIP 与 MTIP, 不感知 PLIC。
 `_step_native` 在 marshall 前必须调用 `_native_sync_plic_mip`, 把 PLIC 的
-MEIP bit11 与 SEIP bit9 外部中断挂起合并进各 hart 的 mip —— 否则 virtio
+MEIP bit11 与 SEIP bit9 外部中断挂起合并进各 hart 的 mip:— 否则 virtio
 等外设的完成中断永远到不了 hart, 即 S 模式 Linux 收不到 SEIP。
 
 修复前无此同步时, 在加速执行场景下 hart.mip 的 SEIP/MEIP 恒为 0。

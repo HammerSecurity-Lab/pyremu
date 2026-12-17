@@ -1,0 +1,14 @@
+# HCI-over-Ethernet 隧道帧.
+name: ble_tunnel
+endian: be
+container: [link]
+min_size: 14
+fields:
+  - {name: dst, key: dst_mac, size: 6, format: mac}
+  - {name: src, key: src_mac, size: 6, format: mac}
+  - {name: ethertype, size: 2}
+next:
+  field: ethertype
+  unmatched_status: unknown
+  map:
+    0x88B5: hci

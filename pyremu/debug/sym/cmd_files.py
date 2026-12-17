@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 import shlex
 
@@ -18,13 +19,11 @@ from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.sym import loader, model, registry
 from pyremu.debug.utils import parse_hex_addr
 from pyremu.utils.file_ops import (
-    file_size_bytes,
-    is_file_executable,
+    get_file_flags,
     is_file_readable,
-    is_file_writable,
     iter_regular_files,
 )
-from pyremu.utils.str_aux import fmt_display_name
+from pyremu.utils.type_aux.string import fmt_display_name
 from pyremu.utils.wrapper import raise_as
 
 LOAD_USAGE = "用法: sym load <#n|文件名> [pa:<addr>|va:<addr>]"
@@ -65,16 +64,16 @@ def sym_chdir(dbg, rest: str) -> None:
         dbg._err(escape(str(exc)))
         return
 
-    if not target:
-        if dbg._sym_mod_dir:
-            dbg._console.print(
-                Text.assemble(
-                    "候选目录: ",
-                    (fmt_display_name(dbg._sym_mod_dir), "green"),
-                )
+    if not target and dbg._sym_mod_dir:
+        dbg._console.print(
+            Text.assemble(
+                "候选目录: ",
+                (fmt_display_name(dbg._sym_mod_dir), "green"),
             )
-        else:
-            dbg._console.print(Text("未设置候选目录", style="dim"))
+        )
+        return
+    elif not target:
+        dbg._console.print(Text("未设置候选目录", style="dim"))
         return
 
     if not Path(target).is_absolute():
@@ -86,7 +85,7 @@ def sym_chdir(dbg, rest: str) -> None:
         return
 
     dbg._sym_mod_dir = target
-    _clear_candidates(dbg)
+    dbg._sym_avail_items = []
     dbg._console.print(
         Text.assemble(
             "候选目录设为 ",
@@ -114,7 +113,7 @@ def sym_ls(dbg) -> None:
     try:
         paths = iter_regular_files(dir_path)
     except OSError as exc:
-        _clear_candidates(dbg)
+        dbg._sym_avail_items = []
         dbg._err(
             escape(
                 f"无法列出目录 {fmt_display_name(dir_path)}: "
@@ -230,25 +229,23 @@ def _parse_addr_spec(addr_text: str) -> tuple[str | None, int | None]:
 
 def _make_item(dbg, number: int, path: Path) -> model.SymAvailItem:
     """为候选目录中的一项建立清单条目."""
-    try:
-        size = file_size_bytes(path)
-    except OSError:
-        size = 0
+    flags = get_file_flags(path)
     path_text = str(path)
+    info = (
+        asdict(flags)
+        if flags is not None
+        else {
+            "size": 0,
+            "is_readable": False,
+        }
+    )
     return model.SymAvailItem(
         number=number,
         name=path.name,
         path=path_text,
-        size=size,
-        is_readable=is_file_readable(path),
-        is_writable=is_file_writable(path),
-        is_executable=is_file_executable(path),
         is_loaded=registry.find_module_by_path(dbg, path_text) is not None,
+        **info,
     )
-
-
-def _clear_candidates(dbg) -> None:
-    dbg._sym_avail_items = []
 
 
 def _print_candidates(
@@ -292,9 +289,6 @@ def _print_candidates(
 
 
 def _perm_text(item: model.SymAvailItem) -> str:
-    """渲染权限列: 前三位为 r/w/x, 末位为加载状态 y 或 n."""
-    readable = "r" if item.is_readable else "-"
-    writable = "w" if item.is_writable else "-"
-    executable = "x" if item.is_executable else "-"
+    """渲染权限列: 前三位取 rwx, 末位为加载状态 y 或 n."""
     loaded = "y" if item.is_loaded else "n"
-    return readable + writable + executable + loaded
+    return item.perm_text + loaded

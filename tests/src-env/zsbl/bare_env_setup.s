@@ -20,11 +20,11 @@ _start:
 	csrw	mtvec, t0	// 设置异常基向量地址
 	csrr	t0, mstatus
 	li	t1, (0x3<<11)
-	/* 配置mstatus.MPP为M模式 */ 
+	/* 配置mstatus.MPP为M模式 */
 	or	t0, t0, t1
 	csrw	mstatus, t0
 	nop
-	/* 向各寄存器写入可区分的测试值, 供验证栈上保存情况 */ 
+	/* 向各寄存器写入可区分的测试值, 供验证栈上保存情况 */
 	li	ra, 0xDEADBEEF00000001
 	li	gp,  0xDEADBEEF00000003
 	li	tp,  0xDEADBEEF00000004
@@ -62,7 +62,7 @@ halt_label:
 	j	halt_label
 
 
-// 中断处理函数入口 — 完整 GPR 保存/恢复
+// 中断处理函数入口: 完整 GPR 保存/恢复
 m_mode_interrupt_dispatcher:
 	// 步骤 1: 暂存 x31 (t6) 到 mscratch
 	csrw	mscratch, t6
@@ -79,7 +79,7 @@ m_mode_interrupt_dispatcher:
 
 	// 步骤 5: 保存全部 GPR (slot 0 留给 x0, 但不写入)
 	sd	ra,   0(sp)
-	// slot 8: x2 (old sp) — 已在步骤 3 写入
+	// slot 8: x2 (old sp): 已在步骤 3 写入
 	sd	gp,  16(sp)
 	sd	tp,  24(sp)
 	sd	t0,  32(sp)

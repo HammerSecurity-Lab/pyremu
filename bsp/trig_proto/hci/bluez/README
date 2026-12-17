@@ -1,0 +1,6 @@
+Minimal subset of BlueZ 5.82 used by the HCI endpoint payload.
+Source: https://www.bluez.org/ (Debian bluez 5.82-1.1)
+Files: tools/l2test.c, lib/{bluetooth,hci}.c and headers, monitor/display.h,
+src/shared/util.h.  The l2test.c copy adds a small PROTO_ENDPOINT adapter for
+the endpoint harness (result disk, deterministic payload, single-shot listen).
+License: GPL-2.0-or-later / LGPL-2.1-or-later; see COPYING and COPYING.LIB.

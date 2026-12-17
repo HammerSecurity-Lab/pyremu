@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""调试器无状态工具 — 输入校验、常量与调试器侧的读取辅助.
+"""调试器无状态工具: 输入校验、常量与调试器侧的读取辅助.
 
 所有函数均为模块级, 不依赖 Debugger 实例.
 """
@@ -14,7 +14,8 @@ from pyremu.basic_types.exceptions import UsageError
 from pyremu.core import trap_def
 from pyremu.core.hart import RiscvMode
 from pyremu.disasm import Opc
-from pyremu.utils.math import check_rv64_addr
+from pyremu.memory.consts import PAGE_SIZE
+from pyremu.utils.math import check_range, check_rv64_addr
 
 if TYPE_CHECKING:
     from pyremu.core.hart import HartWithRegs
@@ -99,9 +100,12 @@ def read_pa_bytes(
         读到的字节; 地址不是整数, 超出 64 位范围或落在未定义的物理空间时
         返回 None.
     """
-    if not isinstance(pa, int) or pa < 0 or pa > MAX_ADDR:
-        return None
-    if not bus.is_valid_addr(pa):
+    if (
+        not isinstance(pa, int)
+        or pa < 0
+        or pa > MAX_ADDR
+        or not bus.is_valid_addr(pa)
+    ):
         return None
     return bus.try_read(pa, size)
 
@@ -119,7 +123,7 @@ def read_va_bytes(
     Returns:
         读到的字节; 翻译失败或读取失败时返回 None.
     """
-    if size <= 0 or size > 4096:
+    if not check_range(size, 1, PAGE_SIZE):
         return None
     if hart.mmu_mode == 0 or hart.mode == RiscvMode.M:
         return read_pa_bytes(bus, va, size)

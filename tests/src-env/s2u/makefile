@@ -1,6 +1,6 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
-# M -> S -> U 测试固件构建 — 用于 U 模式栈保护页测试
+# M -> S -> U 测试固件构建: 用于 U 模式栈保护页测试
 
 elf_dir=../../build/elf
 

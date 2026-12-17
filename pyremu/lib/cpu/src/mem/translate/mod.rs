@@ -11,12 +11,13 @@
 //! - MXR: mstatus 的 bit 19, 为 1 时 X=1 且 R=0 的页可以被读取, 不影响
 //!   写入与取指.
 
+use crate::consts::riscv_mode;
+use crate::consts::{CFG_NO_TLB, TLB_ENTRIES};
+use crate::instr::isa_ext::IsaExt;
 use crate::mem::access;
 use crate::mem::mmu::{pte_assemble_pa, pte_parse, sv39_decompose_va};
 use crate::mem::pmp::{pmp_ok, PmpAccess, PmpCtx};
-use crate::state::{
-	riscv_mode, HartState, IsaExt, TlbEntry, CFG_NO_TLB, TLB_ENTRIES,
-};
+use crate::state::HartState;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 //  页表遍历的上下文
@@ -26,6 +27,8 @@ mod ram;
 mod sv39;
 mod tlb;
 
+pub use self::tlb::TlbEntry;
+
 pub(crate) use self::sv39::ad_satisfied;
 #[cfg(test)]
 pub(crate) use self::sv39::{PTE_A, PTE_D, PTE_V};
@@ -33,7 +36,6 @@ pub(crate) use self::sv39::{PTE_R, PTE_U, PTE_W, PTE_X};
 
 pub(crate) use self::ram::{
 	lr_check, lr_clear_all, lr_set, ram_offset, ram_read, ram_store_conditional,
-	ram_write,
 };
 pub use self::sv39::sv39_walk;
 pub use self::tlb::{
@@ -42,7 +44,7 @@ pub use self::tlb::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) use self::tlb::{tlb_set, tlb_slot, TLB_SETS, TLB_WAYS};
 
 pub struct WalkCtx {
 	pub ram: *mut u8,
@@ -74,6 +76,35 @@ pub struct TranslateResult {
 pub enum TranslateFault {
 	PageFault(u64), // 原因编码: 取指 12, 读取 13, 写入 15
 	AccessFault,
+}
+
+/// 一次地址翻译的请求参数与判定上下文.
+pub(crate) struct TranslateRequest<'a> {
+	pub(crate) va: u64,
+	pub(crate) vpn: u64,
+	pub(crate) asid: u16,
+	pub(crate) eff_mode: u8,
+	pub(crate) mstatus: u64,
+	pub(crate) rwx: u8,
+	pub(crate) pmp: &'a PmpCtx,
+	pub(crate) tlb_flush_cnt: Option<&'a AtomicU64>,
+}
+
+impl TranslateRequest<'_> {
+	#[inline]
+	fn is_write(&self) -> bool {
+		has_write(self.rwx)
+	}
+
+	#[inline]
+	fn is_execute(&self) -> bool {
+		has_exec(self.rwx)
+	}
+
+	#[inline]
+	fn fault_code(&self) -> u64 {
+		fault_code(self.is_execute(), self.is_write())
+	}
 }
 
 //  访问类别
@@ -129,7 +160,7 @@ pub fn has_exec(rwx: u8) -> bool {
 /// 置位时同样不要求 R 位, 此时仅可执行的页可以被读取, R 位与 X 位同样在遍历
 /// 之后判定. 其余情形数据读取要求 R 位. 数据写入要求 R 位与 W 位, 与 MXR 无关.
 #[inline]
-fn pte_perm_needed(rwx: u8, is_mxr: bool) -> u64 {
+pub(crate) fn pte_perm_needed(rwx: u8, is_mxr: bool) -> u64 {
 	let mut need = 0u64;
 	if has_read(rwx) && !has_exec(rwx) && !is_mxr {
 		need |= PTE_R;
@@ -152,19 +183,29 @@ fn record_tlb_access(state: &mut HartState, is_execute: bool, is_hit: bool) {
 	*counter = counter.wrapping_add(1);
 }
 
+/// 本 hart 上次记录的刷新计数与该计数不相等时, 把指令 TLB 与数据 TLB 的条目
+/// 全部标为陈旧.
+pub(crate) fn mark_tlb_dirty_if_stale(
+	state: &mut HartState,
+	flush_cnt: &AtomicU64,
+	seen: &AtomicU64,
+) {
+	let current = flush_cnt.load(Ordering::Acquire);
+	if seen.load(Ordering::Relaxed) == current {
+		return;
+	}
+	tlb_mark_all_dirty(&mut state.itlb);
+	tlb_mark_all_dirty(&mut state.dtlb);
+	seen.store(current, Ordering::Relaxed);
+}
+
 /// 查询 TLB 并记录本次翻译结果, 供 translate_va 在未命中时继续页表遍历.
 ///
 /// CFG_NO_TLB 为真时不做查询也不记录, 一律按未命中处理.
-#[inline]
+#[inline(always)]
 fn tlb_probe_counted(
 	state: &mut HartState,
-	ctx: &WalkCtx,
-	va: u64,
-	vpn: u64,
-	asid: u16,
-	eff_mode: u8,
-	is_write: bool,
-	is_execute: bool,
+	request: &TranslateRequest,
 ) -> TlbProbeResult {
 	if CFG_NO_TLB {
 		// CFG_NO_TLB 为真时 TLB 查询与插入一并跳过, 每次地址翻译都完整遍历
@@ -173,26 +214,13 @@ fn tlb_probe_counted(
 		// 取同一值.
 		return TlbProbeResult::Walk(None);
 	}
+	let is_execute = request.is_execute();
 	let tlb = if is_execute {
 		&mut state.itlb
 	} else {
 		&mut state.dtlb
 	};
-	let probe = tlb_probe(
-		tlb,
-		vpn,
-		va,
-		asid,
-		if ctx.tlb_flush_cnt.is_null() {
-			None
-		} else {
-			Some(unsafe { &*ctx.tlb_flush_cnt })
-		},
-		eff_mode,
-		state.mstatus,
-		is_write,
-		is_execute,
-	);
+	let probe = tlb_probe(tlb, request);
 	let is_hit = !matches!(probe, TlbProbeResult::Walk(_));
 	record_tlb_access(state, is_execute, is_hit);
 	probe
@@ -203,7 +231,7 @@ fn tlb_probe_counted(
 /// 设置本 hart 的 LR. `pa` 为 0 表示没有预留.
 #[inline]
 
-fn effective_mode(state: &HartState) -> Option<u8> {
+pub(crate) fn effective_mode(state: &HartState) -> Option<u8> {
 	// D 模式与 M 模式一样无需使用 MMU.
 	if state.mode == riscv_mode::D {
 		return None;
@@ -222,13 +250,8 @@ fn effective_mode(state: &HartState) -> Option<u8> {
 /// 结合 SUM、MXR 与 U 位检查页表项的权限.
 ///
 /// 访问被允许时返回 `true`.
-fn check_pte_perm(
-	perm: u8,
-	eff_mode: u8,
-	mstatus: u64,
-	is_write: bool,
-	is_execute: bool,
-) -> bool {
+#[inline(always)]
+pub(crate) fn check_pte_perm(perm: u8, request: &TranslateRequest) -> bool {
 	let perm = perm as u64;
 	let pte_u = (perm & PTE_U) != 0;
 	let pte_r = (perm & PTE_R) != 0;
@@ -236,29 +259,29 @@ fn check_pte_perm(
 	let pte_x = (perm & PTE_X) != 0;
 
 	// U 位检查
-	if eff_mode == riscv_mode::U {
+	if request.eff_mode == riscv_mode::U {
 		if !pte_u {
 			return false;
 		}
-	} else if eff_mode == riscv_mode::S {
+	} else if request.eff_mode == riscv_mode::S {
 		// SUM=1 允许 S 模式数据访问 U=1 的页, 但取指永不放行: RISC-V §4.3.2
 		// 规定 S 模式不能从 U 页取指, 与 SUM 无关.
 		// 早期实现遗漏 is_execute 分支, 使 SUM 放行了 S 模式对 U 页的取指,
 		// 与 Python mmu_ops._check_pte_perm 分歧.
-		if pte_u && (is_execute || (mstatus & (1 << 18)) == 0) {
+		if pte_u && (request.is_execute() || (request.mstatus & (1 << 18)) == 0) {
 			return false;
 		}
 	}
 
-	if is_execute {
+	if request.is_execute() {
 		return pte_x;
 	}
-	if is_write {
+	if request.is_write() {
 		return pte_r && pte_w;
 	}
 	// MXR=1 时 X=1 且 R=0 的页可以被读取
 	if !pte_r {
-		if (mstatus & (1 << 19)) != 0 && pte_x {
+		if (request.mstatus & (1 << 19)) != 0 && pte_x {
 			return true;
 		}
 		return false;
@@ -268,7 +291,7 @@ fn check_pte_perm(
 
 /// 由 TLB 条目与虚拟地址合成物理地址.
 #[inline]
-fn reconstruct_tlb_pa(entry: &TlbEntry, va: u64) -> u64 {
+pub(crate) fn reconstruct_tlb_pa(entry: &TlbEntry, va: u64) -> u64 {
 	let offset = va & 0xFFF;
 	let pa = match entry.level {
 		// 1 GiB 超级页: PPN[17:0] 取自虚拟地址的 vpn1 与 vpn0
@@ -301,7 +324,7 @@ fn fault_code(is_execute: bool, is_write: bool) -> u64 {
 //  带 SFENCE.VMA 保护的 TLB 查询
 
 /// TLB 查询结果.
-enum TlbProbeResult {
+pub(crate) enum TlbProbeResult {
 	/// 命中, 直接返回该翻译.
 	Hit(TranslateResult),
 	/// 命中, 但权限检查未通过, 返回该故障.
@@ -310,37 +333,30 @@ enum TlbProbeResult {
 	Walk(Option<usize>),
 }
 
-/// 查询 `vpn` 对应的条目. `tlb_flush_cnt` 非空时, 在命中之后再次读取该计数:
-/// 两次取值不相等说明查询期间有别的 hart 改写了页表, 该条目作废并转页表遍历.
-/// 为空时按普通查询处理, 用于单 hart 路径.
-#[inline]
-fn tlb_probe(
+/// 查询 `request.vpn` 对应的条目. `request.tlb_flush_cnt` 非空时, 在命中之后
+/// 再次读取该计数: 两次取值不相等说明查询期间有别的 hart 改写了页表, 该条目
+/// 作废并转页表遍历. 为空时按普通查询处理, 用于单 hart 路径.
+#[inline(always)]
+pub(crate) fn tlb_probe(
 	tlb: &mut [TlbEntry],
-	vpn: u64,
-	va: u64,
-	asid: u16,
-	tlb_flush_cnt: Option<&AtomicU64>,
-	eff_mode: u8,
-	mstatus: u64,
-	is_write: bool,
-	is_execute: bool,
+	request: &TranslateRequest,
 ) -> TlbProbeResult {
-	let flush_cnt_before = tlb_flush_cnt.map(|g| g.load(Ordering::Acquire));
-	match tlb_lookup(tlb, vpn, asid) {
+	let flush_cnt_before = request.tlb_flush_cnt.map(|g| g.load(Ordering::Acquire));
+	match tlb_lookup(tlb, request.vpn, request.asid) {
 		TlbResult::Hit(idx) => {
-			if let Some(g) = tlb_flush_cnt {
+			if let Some(g) = request.tlb_flush_cnt {
 				if flush_cnt_before != Some(g.load(Ordering::Acquire)) {
 					tlb[idx].valid = 0; // 需使之失效并重新遍历
 					return TlbProbeResult::Walk(None);
 				}
 			}
 			let e = &tlb[idx];
-			if !check_pte_perm(e.perm, eff_mode, mstatus, is_write, is_execute) {
+			if !check_pte_perm(e.perm, request) {
 				return TlbProbeResult::Fault(TranslateFault::PageFault(
-					fault_code(is_execute, is_write),
+					request.fault_code(),
 				));
 			}
-			let pa = reconstruct_tlb_pa(e, va);
+			let pa = reconstruct_tlb_pa(e, request.va);
 			TlbProbeResult::Hit(TranslateResult {
 				pa,
 				perm: e.perm,
@@ -360,6 +376,7 @@ fn tlb_probe(
 /// `rwx_write` 与 `rwx_exec` 给出. 成功时返回 `Ok(TranslateResult)`, 含物理地址、
 /// 权限与页的级别; 失败时返回 `Err(TranslateFault)`. 遍历中读取页表页与置位 A 位、
 /// D 位的写入都先经 PMP 检查, 被拒绝时返回 `TranslateFault::AccessFault`.
+#[inline]
 pub fn translate_va(
 	state: &mut HartState,
 	ctx: &WalkCtx,
@@ -367,9 +384,6 @@ pub fn translate_va(
 	rwx: u8,
 	pmp: &PmpCtx,
 ) -> Result<TranslateResult, TranslateFault> {
-	let is_write = has_write(rwx);
-	let is_execute = has_exec(rwx);
-
 	// ---- Bare 模式与 M 模式绕过 MMU ----
 	if state.mmu_mode != 8 {
 		return Ok(TranslateResult {
@@ -394,27 +408,29 @@ pub fn translate_va(
 
 	// ---- TLB 查询 ----
 	let asid = ((state.satp >> 44) & 0xFFFF) as u16;
-
-	// 查询之前先记下刷新计数. 遍历期间别的 hart 若改写了页表, 本次取得的页表项
-	// 已经失效, 该次翻译不写入 TLB, 由写入之前的那次比较判定.
-	let flush_cnt_before = if ctx.tlb_flush_cnt.is_null() {
-		None
-	} else {
-		Some(unsafe { &*ctx.tlb_flush_cnt }.load(Ordering::Acquire))
+	let request = TranslateRequest {
+		va,
+		vpn,
+		asid,
+		eff_mode,
+		mstatus: state.mstatus,
+		rwx,
+		pmp,
+		tlb_flush_cnt: if ctx.tlb_flush_cnt.is_null() {
+			None
+		} else {
+			Some(unsafe { &*ctx.tlb_flush_cnt })
+		},
 	};
 
-	let reuse_idx = match tlb_probe_counted(
-		state, ctx, va, vpn, asid, eff_mode, is_write, is_execute,
-	) {
+	let reuse_idx = match tlb_probe_counted(state, &request) {
 		TlbProbeResult::Hit(result) => {
 			// 未声明 Svadu 时, 缓存下来的翻译也须按 A/D 复核: 读访问建立的
 			// 条目可能尚未置位 D 位, 写访问据此按缺页处理.
 			if !state.isa_exts.has(IsaExt::Svadu)
-				&& !ad_satisfied(result.perm, is_write)
+				&& !ad_satisfied(result.perm, request.is_write())
 			{
-				return Err(TranslateFault::PageFault(fault_code(
-					is_execute, is_write,
-				)));
+				return Err(TranslateFault::PageFault(request.fault_code()));
 			}
 			return Ok(result);
 		}
@@ -422,16 +438,38 @@ pub fn translate_va(
 		TlbProbeResult::Walk(reuse) => reuse,
 	};
 
+	translate_va_walk(state, ctx, &request, reuse_idx)
+}
+
+/// 页表遍历、权限复核与 TLB 写入, 只处理 TLB 未命中的路径.
+#[inline(never)]
+fn translate_va_walk(
+	state: &mut HartState,
+	ctx: &WalkCtx,
+	request: &TranslateRequest,
+	reuse_idx: Option<usize>,
+) -> Result<TranslateResult, TranslateFault> {
+	let is_execute = request.is_execute();
+
+	// 遍历之前先记下刷新计数. 遍历期间别的 hart 若改写了页表, 本次取得的页表项
+	// 已经失效, 该次翻译不写入 TLB, 由写入之前的那次比较判定.
+	let flush_cnt_before = request.tlb_flush_cnt.map(|g| g.load(Ordering::Acquire));
+
 	// ---- 页表遍历 ----
-	let result = match sv39_walk(ctx, state, pmp, state.satp, va, rwx)? {
+	let result = match sv39_walk(
+		ctx,
+		state,
+		request.pmp,
+		state.satp,
+		request.va,
+		request.rwx,
+	)? {
 		Some(r) => r,
-		None => {
-			return Err(TranslateFault::PageFault(fault_code(is_execute, is_write)))
-		}
+		None => return Err(TranslateFault::PageFault(request.fault_code())),
 	};
 
-	if !check_pte_perm(result.perm, eff_mode, state.mstatus, is_write, is_execute) {
-		return Err(TranslateFault::PageFault(fault_code(is_execute, is_write)));
+	if !check_pte_perm(result.perm, request) {
+		return Err(TranslateFault::PageFault(request.fault_code()));
 	}
 
 	// ---- 遍历完成之后, 写入 TLB 之前, 再次比较刷新计数 ----
@@ -440,8 +478,7 @@ pub fn translate_va(
 	let is_flush_cnt_unchanged = match flush_cnt_before {
 		None => true,
 		Some(gb) => {
-			let ga = unsafe { &*ctx.tlb_flush_cnt }.load(Ordering::Acquire);
-			gb == ga
+			request.tlb_flush_cnt.map(|g| g.load(Ordering::Acquire)) == Some(gb)
 		}
 	};
 
@@ -455,12 +492,12 @@ pub fn translate_va(
 		tlb_insert(
 			tlb_mut,
 			reuse_idx,
-			vpn,
-			result.ppn_for_tlb(vpn),
+			request.vpn,
+			result.ppn_for_tlb(request.vpn),
 			result.perm,
 			result.level,
 			state.mdid,
-			asid,
+			request.asid,
 		);
 	}
 
@@ -471,7 +508,7 @@ impl TranslateResult {
 	/// 合成写入 TLB 的页号.
 	///
 	/// 超级页条目抹去取自虚拟地址的低位, 由 `reconstruct_tlb_pa` 在命中时补回.
-	fn ppn_for_tlb(&self, _vpn: u64) -> u64 {
+	pub(crate) fn ppn_for_tlb(&self, _vpn: u64) -> u64 {
 		match self.level {
 			2 => (self.pa >> 12) & 0xFFFF_FFFF_FFFC_0000,
 			1 => (self.pa >> 12) & 0xFFFF_FFFF_FFFF_FE00,
@@ -479,5 +516,3 @@ impl TranslateResult {
 		}
 	}
 }
-
-//  测试

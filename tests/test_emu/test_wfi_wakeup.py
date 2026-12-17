@@ -1,4 +1,4 @@
-"""WFI 被跨核 MSIP 唤醒的正确性测试 — 最小多核场景."""
+"""WFI 被跨核 MSIP 唤醒的正确性测试: 最小多核场景."""
 
 import struct
 import threading
@@ -368,7 +368,7 @@ class TestWfiWakeupMsipNeedsMsie:
         self._setup_msip_handler(emu)
         h = emu.harts[0]
 
-        # WFI @ 0x8000000C — 处理函数 mret 之后执行, 进入等待并退出批次
+        # WFI @ 0x8000000C: 处理函数 mret 之后执行, 进入等待并退出批次
         emu.bus.write_ram_direct(0x8000000C, (0x10500073).to_bytes(4, "little"))
 
         set_mie(h, 1 << 3)  # MSIE=1

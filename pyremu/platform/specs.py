@@ -1,7 +1,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
-"""设备窗口定义 — 各外设的窗口大小与芯片设备树来源.
+"""设备窗口定义: 各单实例外设的窗口大小与芯片设备树来源.
 
-每类外设由一条 :class:`DeviceSpec` 描述; 区间的分配、芯片设备树的取值与
+单实例外设由一条 :class:`DeviceSpec` 描述; 多实例设备的挂接点由
+:class:`pyremu.platform.types.MmioSlot` 描述. 区间的分配、芯片设备树的取值与
 中断源编号的读取都按这些定义进行.
 """
 
@@ -131,18 +132,6 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
         _watchdog_window,
         chip_source=("periph", "watchdog"),
         irq_source="watchdog",
-    ),
-    DeviceSpec(
-        "virtio_net_s",
-        VIRTIO_MMIO_SIZE,
-        chip_source=("periph", "virtio_net_s"),
-        irq_source="virtio_net_s",
-    ),
-    DeviceSpec(
-        "virtio_net_m",
-        VIRTIO_MMIO_SIZE,
-        chip_source=("periph", "virtio_net_m"),
-        irq_source="virtio_net_m",
     ),
     DeviceSpec(
         "virtio_blk",

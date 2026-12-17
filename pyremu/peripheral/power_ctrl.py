@@ -21,6 +21,9 @@ from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
     POWER_REG_CTRL,
 )
+from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.semantic import PeripheralModel
+from pyremu.utils.file_ops import ACCESS_WRITE_ONLY
 
 
 class PowerRequest(IntEnum):
@@ -41,7 +44,6 @@ class PowerCtrl(Device):
         self,
         base: int = 0x0010_0000,
         size: int = 0x1000,
-        *,
         stop_flag: ctypes.c_uint8 | None = None,
         wake_event: threading.Event | None = None,
     ) -> None:
@@ -61,6 +63,22 @@ class PowerCtrl(Device):
     def clear_request(self) -> None:
         """撤销已置位的请求, 使设备重新接受控制寄存器的写入."""
         self._request = None
+
+    def snapshot_state(self) -> dict:
+        """导出已置位的关机或复位请求."""
+        return {
+            "request": None
+            if self._request is None
+            else int(self._request.value)
+        }
+
+    def restore_state(self, state: dict) -> None:
+        """恢复请求状态; 不重新置位停止标志与唤醒事件."""
+        value = state.get("request")
+        if value is None:
+            self._request = None
+            return
+        self._request = PowerRequest(int(value))
 
     # ---- Device 接口 ----
 
@@ -88,3 +106,32 @@ class PowerCtrl(Device):
             self._stop_flag.value = 1
         if self._wake_event is not None:
             self._wake_event.set()
+
+
+class PowerCtrlModel(PeripheralModel):
+    """关机与复位请求设备的模型."""
+
+    name = "power_ctrl"
+    description = "关机与复位请求设备"
+
+    def registers(self) -> tuple[Register, ...]:
+        return (
+            Register(
+                "ctrl",
+                POWER_REG_CTRL,
+                access=ACCESS_WRITE_ONLY,
+                description="关机与复位请求",
+            ),
+        )
+
+    def fields(self) -> tuple[RegisterField, ...]:
+        return (
+            RegisterField(
+                "ctrl_request",
+                "ctrl",
+                0,
+                16,
+                ACCESS_WRITE_ONLY,
+                "请求编码",
+            ),
+        )

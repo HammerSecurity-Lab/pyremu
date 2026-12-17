@@ -68,7 +68,7 @@ class HartGroup:
 
 
 class GprFile:
-    """GPR 寄存器文件 — 32 个 64-bit 整数, x0 硬连线为 0.
+    """GPR 寄存器文件: 32 个 64-bit 整数, x0 硬连线为 0.
 
     用法与 ``list[int]`` 一致: ``gprs[10]`` 读, ``gprs[10] = v`` 写.
     x0 (索引 0) 写入被静默丢弃, 读取恒返回 0.
@@ -172,7 +172,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         for addr, csr in csr_bank.items():
             self.csr_by_addr[addr] = self.csrs[csr.name]
 
-        # 机器信息寄存器 — 只读, 复位时写入
+        # 机器信息寄存器: 只读, 复位时写入
         self.csrs["mhartid"].val = id
         self.csrs["mvendorid"].val = 0  # 非商业实现
         self.csrs["marchid"].val = 0  # 未指定架构 ID
@@ -187,25 +187,25 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self.itlb = TLB(size=int(TLB_ENTRIES))
         self.dtlb = TLB(size=int(TLB_ENTRIES))
 
-        # PMP: 物理内存保护 — 条目数为运行时只读的平台约束
+        # PMP: 物理内存保护: 条目数为运行时只读的平台约束
         # 超范围 CSR 访问在 _check_csr 中通过 _pmp_csr_valid 触发 IllInstr
         self._pmp = Pmp(
             self.csrs, num_entries=self.ratified_hart_attrs.pmp_entries
         )
 
-        # 物理内存后端 — 由装配方直接赋值
+        # 由装配方直接赋值
         # 调用约定: mem_read_phy(addr: int, size: int) -> bytes
         #           mem_write_phy(addr: int, data: bytes) -> None
         self.mem_read_phy: Callable[[int, int], bytes] | None = None
         self.mem_write_phy: Callable[[int, bytes], None] | None = None
 
-        # 共享总线引用 — 用于判断 MMIO 地址和预留失效
+        # 共享总线引用: 用于判断 MMIO 地址和预留失效
         self._bus: Bus | None = None
 
-        # 全 hart 引用 — 用于 mfence.did 等需要广播到所有 hart 的操作
+        # 全 hart 引用: 用于 mfence.did 等需要广播到所有 hart 的操作
         self._all_harts: HartGroup | None = None
 
-        # 中断控制器引用 — 每条指令执行后在指令边界检查是否有待处理中断
+        # 中断控制器引用，每条指令执行后在指令边界检查是否有待处理中断
         self._interrupt_ctrl: InterruptController | None = None
 
         # PLIC 维护外部中断 MEIP/SEIP
@@ -225,7 +225,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self._reservation_valid: bool = False
         self._reservation_value: int = 0
 
-        # 页表遍历模式 — 由 satp CSR 的 MODE 字段决定
+        # 页表遍历模式: 由 satp CSR 的 MODE 字段决定
         # Bare=0, Sv39=8, Sv48=9, Sv57=10, Sv64=11
         self._mmu_mode = 0
 
@@ -234,7 +234,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
 
         # mdid 缓存
         self._mdid_val: int = 0
-        # pmpsplit 缓存 — PMP 条目拆分
+        # pmpsplit 缓存: PMP 条目拆分
         # 低 [0, split) 归 host, 高 [split, N)归飞地
         self._pmpsplit_val: int = 0
 
@@ -242,12 +242,15 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         # 当 hart 执行 WFI 且无可处理中断时置位; 中断挂起且使能时硬件唤醒
         self._waiting: bool = False
 
-        # WFI 唤醒标记 — 从 WFI 被中断唤醒后置位, mret/sret 或重新进入 WFI 时
+        # WFI 唤醒标记: 从 WFI 被中断唤醒后置位, mret/sret 或重新进入 WFI 时
         # 清零. 此期间的指令不计入 _total_instrs, 以保证指令计数器反映的是
         # 固件实际执行的非中断上下文指令.
         self._wfi_woken: bool = False
 
-        # 每 hart 指令计数 — 该 hart 实际执行的指令数.
+        # semihosting 停机标记: 由 mret 之前的停机序列置位, 由执行循环消费.
+        self._semihosting_sys_exit: bool = False
+
+        # 每 hart 指令计数: 该 hart 实际执行的指令数.
         # 允许跨动态链接库调用时累加; 加速用动态链接库内通过 state.total_instrs
         # 更新, 纯 Python 路径中由 sync_counters 递增.
         self._total_instrs: int = 0
@@ -258,7 +261,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self._stip_deadline: int = 0
         self._mtip_deadline: int = 0
 
-        # 加速执行引擎的 TLB 计数 — 由引擎在地址翻译时累加, 从不清零, 跨批处理
+        # 加速执行引擎的 TLB 计数: 由引擎在地址翻译时累加, 从不清零, 跨批处理
         # 保留. 与 Python 侧 itlb/dtlb 的计数互不相干: 后者只统计本解释器完成的
         # 翻译.
         self._speedup_itlb_hits: int = 0
@@ -270,6 +273,77 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         # 外部中断线的取值另存于 csrs["mip"], 两者
         # 取或后共同构成 mip 的读出值.
         self._software_seip: int = 0
+
+    def snapshot_state(self) -> dict:
+        """导出 hart 的可序列化运行状态, 不包含 TLB 与加速引擎临时上下文."""
+        return {
+            "pc": int(self.pc),
+            "gprs": self.gprs.as_list(),
+            "fpr_bits": [int(v) for v in self.fpr_bits],
+            "mode": self.mode.value,
+            "csrs": {name: int(csr.val) for name, csr in self.csrs.items()},
+            "pmp": self._pmp.snapshot_state(),
+            "reservation_valid": bool(self._reservation_valid),
+            "reservation_addr": int(self._reservation_addr),
+            "reservation_value": int(self._reservation_value),
+            "mmu_mode": int(self._mmu_mode),
+            "halted": bool(self._halted),
+            "mdid": int(self._mdid_val),
+            "pmpsplit": int(self._pmpsplit_val),
+            "waiting": bool(self._waiting),
+            "wfi_woken": bool(self._wfi_woken),
+            "total_instrs": int(self._total_instrs),
+            "stip_deadline": int(self._stip_deadline),
+            "mtip_deadline": int(self._mtip_deadline),
+            "software_seip": int(self._software_seip),
+            "imsic_select_m": int(self._imsic_select_m),
+            "imsic_select_s": int(self._imsic_select_s),
+            "speedup_itlb_hits": int(self._speedup_itlb_hits),
+            "speedup_itlb_misses": int(self._speedup_itlb_misses),
+            "speedup_dtlb_hits": int(self._speedup_dtlb_hits),
+            "speedup_dtlb_misses": int(self._speedup_dtlb_misses),
+        }
+
+    def restore_state(self, state: dict) -> None:
+        """恢复快照中的 hart 状态; TLB 与引擎临时缓存清空后重新建立."""
+        self.pc = mask64(int(state["pc"]))
+        self.gprs.assign(int(v) for v in state["gprs"])
+        self.fpr_bits = [int(v) for v in state["fpr_bits"]]
+        self.mode = RiscvMode(int(state["mode"]))
+        csr_vals = state["csrs"]
+        satp_val = csr_vals.get("satp")
+        for name, value in csr_vals.items():
+            if name not in self.csrs:
+                continue
+            if name == "satp":
+                continue
+            self.csrs[name].val = int(value)
+        if satp_val is not None:
+            self.satp_val = int(satp_val)
+        self._pmp.restore_state(state["pmp"])
+        self._reservation_valid = bool(state["reservation_valid"])
+        self._reservation_addr = int(state["reservation_addr"])
+        self._reservation_value = int(state["reservation_value"])
+        self._mmu_mode = int(state["mmu_mode"])
+        self._halted = bool(state["halted"])
+        self._mdid_val = int(state["mdid"])
+        self._pmpsplit_val = int(state["pmpsplit"])
+        self._waiting = bool(state["waiting"])
+        self._wfi_woken = bool(state["wfi_woken"])
+        self._total_instrs = int(state["total_instrs"])
+        self._stip_deadline = int(state["stip_deadline"])
+        self._mtip_deadline = int(state["mtip_deadline"])
+        self._software_seip = int(state["software_seip"])
+        self._imsic_select_m = int(state["imsic_select_m"])
+        self._imsic_select_s = int(state["imsic_select_s"])
+        self._speedup_itlb_hits = int(state["speedup_itlb_hits"])
+        self._speedup_itlb_misses = int(state["speedup_itlb_misses"])
+        self._speedup_dtlb_hits = int(state["speedup_dtlb_hits"])
+        self._speedup_dtlb_misses = int(state["speedup_dtlb_misses"])
+        self._imsic_pre_m_eip = None
+        self._imsic_pre_s_eip = None
+        self.itlb.flush_all()
+        self.dtlb.flush_all()
 
     def read_gpr(self, reg_id: int) -> int:
         return self.gprs[reg_id & 0x1F]
@@ -349,10 +423,10 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
 
     @property
     def speedup_itlb_counts(self) -> tuple[int, int]:
-        """指令 TLB 的 (命中次数, 未命中次数) — 由加速执行引擎累计."""
+        """指令 TLB 的 (命中次数, 未命中次数): 由加速执行引擎累计."""
         return self._speedup_itlb_hits, self._speedup_itlb_misses
 
     @property
     def speedup_dtlb_counts(self) -> tuple[int, int]:
-        """数据 TLB 的 (命中次数, 未命中次数) — 由加速执行引擎累计."""
+        """数据 TLB 的 (命中次数, 未命中次数): 由加速执行引擎累计."""
         return self._speedup_dtlb_hits, self._speedup_dtlb_misses

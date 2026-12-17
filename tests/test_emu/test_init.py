@@ -9,9 +9,12 @@ import weakref
 
 import pytest
 
+from pyremu.configs_aux import examed_elf_dir, path_join
 from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator
 from pyremu.platform import PeripheralConfig, PlatformConfig
+from pyremu.utils.parse_bin import parse_firmware
+from tests.conftest import make_test_config
 from tests.hart_helpers import set_mie, set_mip
 
 
@@ -34,6 +37,26 @@ class TestEmulatorInit:
         emu = Emulator(harts_num=4)
         ids = {h.csrs["mhartid"].val for h in emu.harts}
         assert ids == {0, 1, 2, 3}
+
+    def test_request_host_service_sets_work_flag(self, emu_factory):
+        """请求主机服务时置位待服务标志并唤醒等待事件."""
+        emu = emu_factory(make_test_config())
+        emu._wake_event.clear()
+        emu._native_ext_irq.host_work = 0
+        emu.request_host_service()
+        assert emu._native_ext_irq.host_work == 1
+        assert emu._wake_event.is_set()
+
+    def test_request_device_service_does_not_exit_batch(self, emu_factory):
+        """请求设备服务只置位设备工作标志, 不置位主机退出标志."""
+        emu = emu_factory(make_test_config())
+        emu._wake_event.clear()
+        emu._native_ext_irq.host_work = 0
+        emu._native_ext_irq.device_work = 0
+        emu.request_device_service()
+        assert emu._native_ext_irq.device_work == 1
+        assert emu._native_ext_irq.host_work == 0
+        assert emu._wake_event.is_set()
 
     def test_clint_registered(self):
         """CLINT 已注册为 Bus 设备."""
@@ -197,3 +220,46 @@ class TestMultiStepConsistency:
         assert h1.mie_val == 0, f"10 步后 H1 mie={h1.mie_val:#x}"
         assert h1.mip_val == 0, f"10 步后 H1 mip={h1.mip_val:#x}"
         assert h1._mmu_mode == 0, f"10 步后 H1 _mmu_mode={h1._mmu_mode}"
+
+
+class TestMultiHartBoot:
+    """多 hart 基本启动: 仅启动 hart 进入 S 模式, 其余 hart 驻留等待."""
+
+    def test_boot_hart_boots_to_smode(self, multi_hart_emu):
+        """启动 hart 从 M 模式进入 S 模式."""
+        emu = multi_hart_emu
+        for _ in range(500):
+            emu.step()
+            if emu.harts[0].mode.name == "S":
+                break
+
+        assert emu.harts[0].mode.name == "S", (
+            f"Hart 0 仍是 {emu.harts[0].mode.name}"
+        )
+
+    def test_non_boot_harts_park(self, multi_hart_emu):
+        """非启动 hart 保持 M 模式, 停在 park_hart 的 WFI 循环内."""
+        emu = multi_hart_emu
+        for _ in range(500):
+            emu.step()
+
+        kernel = parse_firmware(path_join(examed_elf_dir(), "kernel.elf"))
+        assert kernel is not None
+        park_pc = kernel.symbols["park_hart"]
+        for h in emu.harts[1:]:
+            assert h.mode.name == "M", (
+                f"Hart {h.id} 应为 M 模式, 实际 {h.mode.name}"
+            )
+            assert park_pc <= h.pc < park_pc + 8, f"Hart {h.id} PC=0x{h.pc:08x}"
+
+    def test_harts_have_separate_csrs(self, multi_hart_emu):
+        """每个 hart 的 CSR 状态独立: 写入一个 hart 的 mscratch 不影响另一个."""
+        emu = multi_hart_emu
+        for _ in range(500):
+            emu.step()
+
+        emu.harts[1].csrs["mscratch"].val = 0x5A5A
+        assert emu.harts[1].csrs["mscratch"].val == 0x5A5A
+        assert emu.harts[0].csrs["mscratch"].val != 0x5A5A, (
+            "CSR 状态不应跨 hart 共享"
+        )

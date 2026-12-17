@@ -1,0 +1,1381 @@
+//! IMSIC 的单元测试.
+
+use crate::consts::riscv_mode;
+use crate::interrupt::imsic::*;
+use crate::interrupt::{check_pending_interrupts, compute_mtopi, compute_stopi};
+use crate::state::HartState;
+use std::sync::atomic::Ordering;
+
+fn make_state() -> HartState {
+	let mut s: HartState = unsafe { std::mem::zeroed() };
+	s.imsic_m.present = 1;
+	s.imsic_m.eidelivery = 1;
+	s.imsic_s.present = 1;
+	s.imsic_s.eidelivery = 1;
+	s
+}
+
+#[test]
+fn sync_imsic_clears_seip_when_all_below_eithreshold() {
+	// 唯一待处理且使能的 IMSIC 中断优先级不高于 eithreshold 时, SEIP 不得置位.
+	// 否则 sync_imsic 与 compute_stopi 的结果不一致, 形成 SEI 与定时器中断的
+	// 无限循环.
+	let mut state = make_state();
+	state.imsic_s.eithreshold = 100;
+	// 在编号 21 处挂起中断, 优先级为 21 & 0xFF = 21
+	state.imsic_s.eie[0].fetch_or(1 << 21, Ordering::Relaxed);
+	state.imsic_s.eip[0].fetch_or(1 << 21, Ordering::Relaxed);
+	imsic_update_eip_ext_any(&mut state.imsic_s);
+
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"SEIP must be 0 when the only pending IMSIC int is below eithreshold"
+	);
+}
+
+#[test]
+fn sync_imsic_sets_seip_when_interrupt_above_eithreshold() {
+	// 阈值低于优先级时, SEIP 须置位.
+	let mut state = make_state();
+	state.imsic_s.eithreshold = 0;
+	state.imsic_s.eie[0].fetch_or(1 << 21, Ordering::Relaxed);
+	state.imsic_s.eip[0].fetch_or(1 << 21, Ordering::Relaxed);
+	imsic_update_eip_ext_any(&mut state.imsic_s);
+
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP must be set when IMSIC int priority > eithreshold"
+	);
+}
+
+#[test]
+fn sync_imsic_respects_eithreshold_for_mfile() {
+	// 对 M 文件与 MEIP 做同样的检查.
+	let mut state = make_state();
+	state.imsic_m.eithreshold = 200;
+	// 在编号 100 处挂起, 优先级为 100 & 0xFF = 100
+	let word = (100 / 32) as usize;
+	let bit = 100 % 32;
+	state.imsic_m.eie[word].fetch_or(1 << bit, Ordering::Relaxed);
+	state.imsic_m.eip[word].fetch_or(1 << bit, Ordering::Relaxed);
+	imsic_update_eip_ext_any(&mut state.imsic_m);
+
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 11),
+		0,
+		"MEIP must be 0 when IMSIC int is below eithreshold"
+	);
+
+	// 降低阈值后, MEIP 应当置位
+	state.imsic_m.eithreshold = 50;
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 11),
+		1 << 11,
+		"MEIP must be set after lowering eithreshold below priority"
+	);
+}
+
+#[test]
+fn sync_imsic_clears_seip_when_no_pending() {
+	// 没有任何中断挂起时, SEIP 须为 0.
+	let mut state = make_state();
+	state.mip.fetch_or(1 << 9, Ordering::AcqRel); // 上一次同步留下的 SEIP, 没有置位的 eip 位
+
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"SEIP must be cleared when no IMSIC pending"
+	);
+}
+
+#[test]
+fn sync_imsic_sfile_independent_of_mfile_eidelivery() {
+	// 按 AIA 规范, 每个 IMSIC 文件独立控制自己的外部中断线. M 文件的
+	// eidelivery 为 0 而 S 文件的 eidelivery 为 1 时, S 文件仍须驱动 SEIP.
+	let mut state: HartState = unsafe { std::mem::zeroed() };
+	state.imsic_m.present = 1;
+	state.imsic_m.eidelivery = 0; // M 文件不驱动 MEIP
+	state.imsic_s.present = 1;
+	state.imsic_s.eidelivery = 1; // S 文件驱动 SEIP
+
+	// 在 S 文件的编号 21 处设置待处理且使能的外部中断
+	state.imsic_s.eie[0].store(1 << 21, Ordering::Relaxed);
+	state.imsic_s.eip[0].store(1 << 21, Ordering::Relaxed);
+	imsic_update_eip_ext_any(&mut state.imsic_s);
+
+	// 预先设置 MEIP, 模拟主循环中清空 ext_irq .
+	// M 文件不驱动 MEIP, sync_imsic 不得改动该位.
+	state.mip.fetch_or(1 << 11, Ordering::AcqRel);
+
+	sync_imsic(&mut state);
+
+	// M 文件的 eidelivery 为 0 时, MEIP 保持不变.
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 11),
+		1 << 11,
+		"MEIP must be preserved when M-file eidelivery=0"
+	);
+	// S 文件的 eidelivery 为 1 且有中断挂起时, 设置 SEIP .
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP must be set when S-file has pending interrupt even if M-file eid=0"
+	);
+}
+
+#[test]
+fn sync_imsic_sfile_clears_seip_after_claim() {
+	// 内核回写 stopei 清除 S 文件的中断后, eip 位清除, sync_imsic 须撤销 SEIP.
+	let mut state: HartState = unsafe { std::mem::zeroed() };
+	state.imsic_m.present = 1;
+	state.imsic_m.eidelivery = 0;
+	state.imsic_s.present = 1;
+	state.imsic_s.eidelivery = 1;
+
+	// 中断挂起时 SEIP 置位
+	state.imsic_s.eie[0].store(1 << 21, Ordering::Relaxed);
+	state.imsic_s.eip[0].store(1 << 21, Ordering::Relaxed);
+	imsic_update_eip_ext_any(&mut state.imsic_s);
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP set when pending"
+	);
+
+	// 清除 eip 位, 对应内核回写 stopei
+	imsic_topei_claim_iid(&mut state.imsic_s, 21);
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"SEIP must be cleared after interrupt is claimed"
+	);
+}
+
+//  与 IPI 相关的测试
+
+/// 创建一个 HartState, 两个 IMSIC 文件都存在且 eidelivery 为 0.
+fn make_state_no_delivery() -> HartState {
+	let mut s: HartState = unsafe { std::mem::zeroed() };
+	s.imsic_m.present = 1;
+	s.imsic_m.eidelivery = 0;
+	s.imsic_s.present = 1;
+	s.imsic_s.eidelivery = 0;
+	s
+}
+
+// ---- imsic_topei_peek 的 IPI 快速路径 ----
+
+#[test]
+fn topei_peek_ipi_visible_without_eidelivery() {
+	// eidelivery 与 eie 都为 0 时, 编号 1 与编号 3 的 IPI 仍须经 topei_peek
+	// 可见. 该路径使多核启动初期不丢失 IPI.
+	let state = make_state_no_delivery();
+
+	// 在 S 文件的 eidelivery 与 eie 都为 0 时置位 S 模式 IPI
+	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	let (val, _) = imsic_topei_peek(&state.imsic_s);
+	assert_ne!(val, 0, "S-mode IPI must be visible with eidelivery=0");
+	assert_eq!((val >> 16) as u32, IID_S_IPI, "IID must be 1 (S-mode IPI)");
+
+	// 在 M 文件的 eidelivery 与 eie 都为 0 时置位 M 模式 IPI
+	state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+	let (val, _) = imsic_topei_peek(&state.imsic_m);
+	assert_ne!(val, 0, "M-mode IPI must be visible with eidelivery=0");
+	assert_eq!((val >> 16) as u32, IID_M_IPI, "IID must be 3 (M-mode IPI)");
+}
+
+#[test]
+fn topei_peek_ipi_visible_when_both_pending() {
+	// 第 0 个字中编号 1 与编号 3 同时挂起时, topei_peek 返回优先级较高者,
+	// 即位索引较大的编号 3.
+	let state = make_state_no_delivery();
+	state.imsic_m.eip[0]
+		.store((1 << IID_S_IPI) | (1 << IID_M_IPI), Ordering::Relaxed);
+	let (val, _) = imsic_topei_peek(&state.imsic_m);
+	assert_eq!(
+		(val >> 16) as u32,
+		IID_M_IPI,
+		"higher IID (3) takes priority over IID=1"
+	);
+}
+
+#[test]
+fn topei_peek_external_blocked_without_eidelivery() {
+	// eidelivery 为 0 时外部中断不得可见.
+	let state = make_state_no_delivery();
+	state.imsic_s.eie[0].store(1 << 10, Ordering::Relaxed);
+	state.imsic_s.eip[0].store(1 << 10, Ordering::Relaxed);
+	let (val, _) = imsic_topei_peek(&state.imsic_s);
+	assert_eq!(val, 0, "external IID=10 blocked with eidelivery=0");
+}
+
+#[test]
+fn topei_peek_ipi_dominates_external() {
+	// 第 0 个字中 IPI 与外部中断同时挂起时, IPI 快速路径先于外部中断扫描执行,
+	// 返回 IPI; 外部中断本身也被 eidelivery 为 0 屏蔽.
+	let state = make_state_no_delivery();
+	state.imsic_s.eie[0].store(1 << 10, Ordering::Relaxed);
+	state.imsic_s.eip[0].store((1 << IID_S_IPI) | (1 << 10), Ordering::Relaxed);
+	let (val, _) = imsic_topei_peek(&state.imsic_s);
+	assert_eq!(
+		(val >> 16) as u32,
+		IID_S_IPI,
+		"IPI fast-path must return IID=1 even when external IID=10 also pending"
+	);
+}
+
+#[test]
+fn topei_peek_ipi_passes_eithreshold() {
+	// IPI 快速路径不检查 eithreshold, 无条件返回 IPI.
+	let mut state = make_state_no_delivery();
+	state.imsic_s.eithreshold = 200; // 高于 IPI 的优先级 1 & 0xFF = 1
+	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	let (val, _) = imsic_topei_peek(&state.imsic_s);
+	assert_ne!(val, 0, "IPI bypasses eithreshold check");
+}
+
+// ---- imsic_topei_claim_iid 清除 IPI ----
+
+#[test]
+fn ipi_claimable_without_eidelivery() {
+	// eidelivery 为 0 时, imsic_topei_claim_iid 仍须清除 IPI 的 eip 位.
+	// 否则 compute_stopi 与 compute_mtopi 会持续报告同一个 IPI.
+	let mut state = make_state_no_delivery();
+	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+
+	// 清除前确认 IPI 处于待处理状态
+	let (before, _) = imsic_topei_peek(&state.imsic_s);
+	assert_ne!(before, 0, "IPI pending before claim");
+
+	imsic_topei_claim_iid(&mut state.imsic_s, IID_S_IPI);
+
+	let (after, _) = imsic_topei_peek(&state.imsic_s);
+	assert_eq!(after, 0, "IPI cleared after claim even with eidelivery=0");
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		0,
+		"eip bit must be cleared"
+	);
+}
+
+#[test]
+fn ipi_mfile_claimable_without_eidelivery() {
+	// 对 M 文件的编号 3 做同样的检查.
+	let mut state = make_state_no_delivery();
+	state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+
+	imsic_topei_claim_iid(&mut state.imsic_m, IID_M_IPI);
+
+	assert_eq!(
+		state.imsic_m.eip[0].load(Ordering::Acquire) & (1 << IID_M_IPI),
+		0,
+		"M-mode IPI eip cleared after claim with eidelivery=0"
+	);
+}
+
+#[test]
+fn external_not_claimable_without_eidelivery() {
+	// eidelivery 为 0 时外部中断不得被清除; eie 位未置位时同样不满足清除
+	// 条件. 检查 eip 位保持不变.
+	let mut state = make_state_no_delivery();
+	state.imsic_s.eie[0].store(1 << 10, Ordering::Relaxed);
+	state.imsic_s.eip[0].store(1 << 10, Ordering::Relaxed);
+
+	imsic_topei_claim_iid(&mut state.imsic_s, 10);
+
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << 10),
+		1 << 10,
+		"external eip unchanged: claim blocked by eidelivery=0"
+	);
+}
+
+// ---- sync_imsic 把 IPI 同步到 mip 位 ----
+
+#[test]
+fn sync_imsic_sets_seip_for_ipi_without_eidelivery() {
+	// eidelivery 为 0 时, 编号 1 的 IPI 挂起仍须由 sync_imsic 置位 SEIP.
+	// 该路径负责多核启动初期的 IPI 唤醒.
+	let mut state = make_state_no_delivery();
+	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP must be set for pending S-mode IPI even with eidelivery=0"
+	);
+}
+
+#[test]
+fn sync_imsic_sets_meip_for_ipi_without_eidelivery() {
+	// 对 M 文件的编号 3 IPI 与 MEIP 做同样的检查.
+	let mut state = make_state_no_delivery();
+	state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 11),
+		1 << 11,
+		"MEIP must be set for pending M-mode IPI even with eidelivery=0"
+	);
+}
+
+#[test]
+fn sync_imsic_does_not_clear_seip_without_eidelivery() {
+	// eidelivery 为 0 时 sync_imsic 不得清除 SEIP, 因为 PLIC 可能独立驱动该位.
+	let mut state = make_state_no_delivery();
+	// 预先置位 SEIP, 模拟 PLIC 中断正在处理
+	state.mip.store(1 << 9, Ordering::Relaxed);
+	// IMSIC 无待处理中断
+
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP preserved: sync_imsic with eidelivery=0 does not clear"
+	);
+}
+
+#[test]
+fn sync_imsic_clears_seip_after_ipi_claim() {
+	// 设置 IPI 后 sync_imsic 设置 SEIP; 清除 IPI 后 sync_imsic 撤销 SEIP.
+	// 该用例覆盖 eidelivery 非 0 时 IPI 的完整过程.
+	let mut state = make_state_no_delivery();
+	state.imsic_s.eidelivery = 1; // 允许清除
+
+	// 置位 IPI
+	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP set after IPI injected"
+	);
+
+	// 清除 IPI
+	imsic_topei_claim_iid(&mut state.imsic_s, IID_S_IPI);
+	sync_imsic(&mut state);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"SEIP cleared after IPI claimed"
+	);
+}
+
+// ---- compute_mtopi 与 compute_stopi 报告 IPI ----
+
+#[test]
+fn compute_stopi_reports_ipi_without_eidelivery() {
+	// compute_stopi 经 topei_peek 的 IPI 快速路径, 把 IPI 的中断编号 1 映射为
+	// 中断原因 SEI 的编号 9. IMSIC 经 SEIP 投递 IPI, 因此 stopi 须报告 9,
+	// 不得报告 SSI 的编号 1, 即使 eidelivery 为 0. IPI 的中断编号只经 STOPEI
+	// 读出.
+	let mut state = make_state_no_delivery();
+	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	let (val, _) = compute_stopi(&mut state, 0);
+	assert_ne!(val, 0, "stopi must report IPI even with eidelivery=0");
+	assert_eq!(
+		(val >> 16) as u32,
+		9,
+		"stopi reports IID=9 (SEI) for S-file IPI"
+	);
+
+	// 读取 stopi 不清除 eip 位, 该位留给 STOPEI 清除.
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		1 << IID_S_IPI,
+		"stopi read must not claim the IPI eip bit"
+	);
+}
+
+#[test]
+fn compute_mtopi_reports_ipi_without_eidelivery() {
+	// M 模式同理: compute_mtopi 把 M 文件的 IPI 编号 3 映射为中断原因 MEI 的
+	// 编号 11. IMSIC 经 MEIP 投递 IPI, 因此 mtopi 须报告 11, 不得报告 MSI 的
+	// 编号 3.
+	let mut state = make_state_no_delivery();
+	state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+
+	let (val, _) = compute_mtopi(&mut state, 0);
+	assert_ne!(val, 0, "mtopi must report IPI even with eidelivery=0");
+	assert_eq!(
+		(val >> 16) as u32,
+		11,
+		"mtopi reports IID=11 (MEI) for M-file IPI"
+	);
+
+	// 读取 mtopi 不清除 eip 位, 该位留给 MTOPEI 清除.
+	assert_eq!(
+		state.imsic_m.eip[0].load(Ordering::Acquire) & (1 << IID_M_IPI),
+		1 << IID_M_IPI,
+		"mtopi read must not claim the IPI eip bit"
+	);
+}
+
+#[test]
+fn stopi_sfile_ipi_reports_sei_major_identity() {
+	// S 文件的 IPI 编号 1 须由 stopi 报告为中断原因 SEI 的编号 9, 不得报告
+	// SSI 的编号 1. 例如，Linux 的 riscv_intc_aia_irq() 以 `stopi >> 16` 分派到
+	// intc 域; IMSIC 模式下编号 1 没有对应处理函数, IPI 被丢弃, 发送方 hart
+	// 在 smp_call_function_many_cond 中等待目标 hart 而持续自旋.
+	let mut state = make_state_no_delivery();
+	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	let (val, _) = compute_stopi(&mut state, 0);
+	assert_eq!(
+		(val >> 16) as u32,
+		9,
+		"S-file IPI must be reported as SEI (9), not SSI (1)"
+	);
+}
+
+// ---- imsic_handle_seteipnum 的 IPI 寻址 ----
+
+#[test]
+fn seteipnum_mfile_iid1_stays_in_mfile() {
+	// 对 M 文件写入 ``seteipnum`` 且中断编号为 1 时, 须置位 M 文件中的
+	// eip 位并驱动 MEIP, 不得转发到 S 文件. OpenSBI 把 ``IMSIC_IPI_ID`` 即
+	// 1 写入目标 hart 的 M 文件来发送 IPI; 转发到 S 文件会使 M 模式的 IPI
+	// 丢失, 多核启动时其余 hart 无法唤醒.
+	let state = make_state_no_delivery();
+
+	// 模拟跨 hart 写入 seteipnum: 目标 hart 为 0, 操作 M 文件, 编号为 1
+	let states = &state as *const HartState;
+	let result =
+		imsic_handle_seteipnum(states, std::ptr::null(), 1, 0, 0x0000, IID_S_IPI);
+	assert!(result, "seteipnum must return true (handled)");
+
+	// M 文件须记录该 IPI.
+	assert_eq!(
+		state.imsic_m.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		1 << IID_S_IPI,
+		"M-file eip must have IID=1 (no cross-file routing)"
+	);
+	// M 文件的 eip 写入须驱动 MEIP.
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 11),
+		1 << 11,
+		"MEIP must be set when M-file eip[1] is set"
+	);
+	// S 文件不得收到该 IPI.
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		0,
+		"S-file eip must NOT have IID=1 (addressed file only)"
+	);
+}
+
+#[test]
+fn seteipnum_mfile_iid3_stays_in_mfile() {
+	// 对 M 文件写入编号 3 时, 该 IPI 留在 M 文件.
+	let state = make_state_no_delivery();
+	let states = &state as *const HartState;
+	let result =
+		imsic_handle_seteipnum(states, std::ptr::null(), 1, 0, 0x0000, IID_M_IPI);
+	assert!(result);
+
+	assert_eq!(
+		state.imsic_m.eip[0].load(Ordering::Acquire) & (1 << IID_M_IPI),
+		1 << IID_M_IPI,
+		"M-file must have IID=3 (no routing)"
+	);
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_M_IPI),
+		0,
+		"S-file must NOT have IID=3"
+	);
+}
+
+#[test]
+fn seteipnum_sfile_iid1_stays_in_sfile() {
+	// 对 S 文件写入编号 1 时, 该 IPI 留在 S 文件.
+	let state = make_state_no_delivery();
+	let states = &state as *const HartState;
+	let result =
+		imsic_handle_seteipnum(states, std::ptr::null(), 1, 0, 0x1000, IID_S_IPI);
+	assert!(result);
+
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		1 << IID_S_IPI,
+		"S-file must have IID=1"
+	);
+	// M 文件不应收到该 IPI.
+}
+
+// ---- imsic_eip_set 的跨 hart 原子写入 ----
+
+#[test]
+fn eip_set_sfile_sets_eip_and_seip() {
+	// 对 S 文件调用 imsic_eip_set 须置位 eip 位与 SEIP.
+	let state = make_state_no_delivery();
+	let states = &state as *const HartState;
+	imsic_eip_set(states, 0, 0x1000, IID_S_IPI);
+
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		1 << IID_S_IPI,
+		"eip bit set"
+	);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP set by imsic_eip_set"
+	);
+}
+
+#[test]
+fn eip_set_mfile_sets_eip_and_meip() {
+	let state = make_state_no_delivery();
+	let states = &state as *const HartState;
+	imsic_eip_set(states, 0, 0x0000, IID_M_IPI);
+
+	assert_eq!(
+		state.imsic_m.eip[0].load(Ordering::Acquire) & (1 << IID_M_IPI),
+		1 << IID_M_IPI,
+		"eip bit set"
+	);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 11),
+		1 << 11,
+		"MEIP set by imsic_eip_set"
+	);
+}
+
+#[test]
+fn eip_set_null_pointer_is_noop() {
+	// 指针为空时 imsic_eip_set 直接返回.
+	imsic_eip_set(std::ptr::null(), 0, 0x0000, IID_M_IPI);
+	// 未发生异常即通过.
+}
+
+/// 跨 hart 置位外部中断编号时, 必须同时置位 eip_ext_any.
+///
+/// 设备 MSI 以 MMIO 写 ``seteipnum`` 进入目标 hart 的中断文件, 依次经
+/// ``imsic_handle_seteipnum`` 与 ``imsic_eip_set``. 逐指令的宿主事件处理
+/// ``apply_device_pending`` 以 ``eip_ext_any`` 作为是否需要同步线路的快速
+/// 判断, 该标记未置位时即使 eip 与 eie 都已就绪也不会进入同步.
+#[test]
+fn eip_set_external_iid_marks_eip_ext_any() {
+	// 编号 9 属于外部中断, 且不是 IPI 使用的编号 1 与 3.
+	const IID_EXT: u32 = 9;
+	let state = make_state();
+	state.imsic_s.eie[0].store(1 << IID_EXT, Ordering::Relaxed);
+	let states = &state as *const HartState;
+
+	imsic_eip_set(states, 0, 0x1000, IID_EXT);
+
+	assert_eq!(
+		state.imsic_s.eip_ext_any.load(Ordering::Acquire),
+		1,
+		"注入外部 IID 后 eip_ext_any 必须为 1"
+	);
+	let (topei_val, _) = imsic_topei_peek(&state.imsic_s);
+	assert_ne!(
+		topei_val, 0,
+		"注入外部 IID 后 imsic_topei_peek 必须读出 identity"
+	);
+	assert_eq!(
+		(topei_val >> 16) & 0x7FF,
+		IID_EXT as u64,
+		"读出的 minor identity 应为注入的 IID"
+	);
+}
+
+/// eie 屏蔽时注入外部 MSI 只更新 eip 与摘要, 不置位 SEIP 与 MEIP.
+///
+/// 线路电平为 eip & eie; 注入时无条件置位 mip 会让 hart 进入一次不可投递的
+/// SEI 陷态, 该陷态的 stopei 读出 0.
+#[test]
+fn masked_external_eip_keeps_line_clear() {
+	const IID_EXT: u32 = 9;
+	let state = make_state();
+	let states = &state as *const HartState;
+	imsic_eip_set(states, 0, 0x1000, IID_EXT);
+
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_EXT),
+		1 << IID_EXT,
+		"eip 必须记录注入的位"
+	);
+	assert_eq!(
+		state.imsic_s.pending_words.load(Ordering::Acquire) & 1,
+		0,
+		"eie 屏蔽时第 0 字的摘要必须为 0"
+	);
+	assert_eq!(imsic_topei_peek(&state.imsic_s).0, 0);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & ((1 << 9) | (1 << 11)),
+		0,
+		"eie 屏蔽时不得置位 SEIP 或 MEIP"
+	);
+}
+
+/// 屏蔽状态下的线路同步只读摘要, 不进入 eip 字扫描.
+///
+/// 这是逐指令开销的回归用例: 修复前 ``clear_stale_files`` 经 topei 判定线路
+/// 电平, eip 已置位而 eie 屏蔽时每条指令都要扫描 64 个字.
+#[test]
+fn masked_external_sync_does_not_scan_eip_words() {
+	const IID_EXT: u32 = 9;
+	let mut state = make_state();
+	imsic_eip_set(&state as *const HartState, 0, 0x1000, IID_EXT);
+	// 注入之后残留的挂起位, 由线路同步清除.
+	state.mip.fetch_or(1 << 9, Ordering::AcqRel);
+
+	let calls_before = PEEK_CALLS.with(|calls| calls.get());
+	sync_imsic_one(&mut state, false);
+
+	assert_eq!(
+		PEEK_CALLS.with(|calls| calls.get()),
+		calls_before,
+		"屏蔽状态下同步线路电平不得调用 imsic_topei_peek"
+	);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"摘要为 0 时 SEIP 必须清除"
+	);
+}
+
+/// eie 使能之后, 屏蔽期间注入的外部 MSI 必须送达并读出其标识.
+///
+/// 注入时按线路电平跳过置位之后, 送达依赖 eie 写入之后的线路同步.
+#[test]
+fn masked_external_is_delivered_after_eie_enable() {
+	const IID_EXT: u32 = 9;
+	let mut state = make_state();
+	imsic_eip_set(&state as *const HartState, 0, 0x1000, IID_EXT);
+	assert_eq!(state.mip.load(Ordering::Acquire) & (1 << 9), 0);
+
+	imsic_reg_write(&mut state.imsic_s, _SEL_SETEIENUM, IID_EXT as u64);
+	sync_imsic_one(&mut state, false);
+
+	assert_ne!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"eie 使能之后挂起的 MSI 必须送达"
+	);
+	assert_eq!(
+		(imsic_topei_peek(&state.imsic_s).0 >> 16) & 0x7FF,
+		IID_EXT as u64,
+		"读出的标识应为注入的编号"
+	);
+}
+
+/// 中断编号 0 不是有效标识, 置位它既不改摘要也不置位线路.
+///
+/// 摘要非 0 用于判定线路电平; 计入编号 0 会让线路置位而 topei 读不出标识,
+/// 陷态处理函数因此反复进入而没有中断可响应.
+#[test]
+fn identity_zero_never_asserts_the_line() {
+	let state = make_state();
+	state.imsic_s.eie[0].store(1, Ordering::Release);
+	imsic_eip_set(&state as *const HartState, 0, 0x1000, 0);
+
+	assert_eq!(
+		state.imsic_s.pending_words.load(Ordering::Acquire) & 1,
+		0,
+		"编号 0 不得进入摘要"
+	);
+	assert!(!imsic_line_asserted(&state.imsic_s));
+	assert_eq!(imsic_topei_peek(&state.imsic_s).0, 0);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & ((1 << 9) | (1 << 11)),
+		0,
+		"编号 0 不得置位 SEIP 或 MEIP"
+	);
+}
+
+/// 摘要按字记录 eip 与 eie 的交集, 清除一个字内的最后一个位后归零.
+#[test]
+fn summary_tracks_enabled_bits_per_word() {
+	let mut state = make_state();
+	state.imsic_s.eie[0].store((1 << 6) | (1 << 7), Ordering::Release);
+	imsic_update_eip_ext_any(&mut state.imsic_s);
+
+	let states = &state as *const HartState;
+	imsic_eip_set(states, 0, 0x1000, 6);
+	imsic_eip_set(states, 0, 0x1000, 7);
+	assert_eq!(state.imsic_s.pending_words.load(Ordering::Acquire) & 1, 1);
+
+	imsic_eip_clear(states, 0, 0x1000, 6);
+	assert_eq!(
+		state.imsic_s.pending_words.load(Ordering::Acquire) & 1,
+		1,
+		"同一字仍有另一个使能位时摘要保持置位"
+	);
+	imsic_eip_clear(states, 0, 0x1000, 7);
+	assert_eq!(
+		state.imsic_s.pending_words.load(Ordering::Acquire) & 1,
+		0,
+		"最后一个使能位清除后摘要归零"
+	);
+}
+
+/// Python 写入 eip 字后置位的待重算位由引擎按自己的 eie 重算.
+#[test]
+fn dirty_words_are_recomputed_with_local_eie() {
+	let state = make_state();
+	state.imsic_s.eie[0].store(1 << 8, Ordering::Release);
+	state.imsic_s.eip[0].store(1 << 8, Ordering::Release);
+	state.imsic_s.eip_dirty_words.store(1, Ordering::Release);
+
+	imsic_consume_dirty(&state.imsic_s);
+	assert_eq!(state.imsic_s.pending_words.load(Ordering::Acquire) & 1, 1);
+	assert_eq!(
+		state.imsic_s.eip_dirty_words.load(Ordering::Acquire),
+		0,
+		"待重算位图必须被消费"
+	);
+}
+
+/// Python 在加速执行期间注入 MSI 时只写变化的 eip 字与待重算位图, 最高
+/// 优先级查询须先按本侧 eie 重算摘要, 否则该注入对查询不可见.
+///
+/// 这是摘要启用的回归用例: 查询若只读摘要, 设备线程注入的 MSI 要等到轮次
+/// 边界编组之后才送达, 期间 hart 已进入等待或长时间执行.
+#[test]
+fn peek_consumes_dirty_words_published_by_python() {
+	let state = make_state();
+	state.imsic_s.eie[0].store(1 << 9, Ordering::Release);
+	// 模拟 Python 的写穿: 只写 eip 与待重算位图, 不重算摘要.
+	state.imsic_s.eip[0].store(1 << 9, Ordering::Release);
+	state.imsic_s.eip_dirty_words.store(1, Ordering::Release);
+
+	let (val, _) = imsic_topei_peek(&state.imsic_s);
+	assert_eq!((val >> 16) & 0x7FF, 9, "注入的编号必须对最高优先级查询可见");
+	assert_eq!(
+		state.imsic_s.eip_dirty_words.load(Ordering::Acquire),
+		0,
+		"查询必须消费待重算位图"
+	);
+	assert_eq!(state.imsic_s.pending_words.load(Ordering::Acquire) & 1, 1);
+}
+
+/// 线路电平判定同样消费 Python 写入的待重算位图, eie 屏蔽时不置位.
+#[test]
+fn line_asserted_consumes_dirty_words_published_by_python() {
+	let state = make_state();
+	// eie 未使能: 摘要须为 0, 线路不得置位.
+	state.imsic_s.eip[0].store(1 << 9, Ordering::Release);
+	state.imsic_s.eip_dirty_words.store(1, Ordering::Release);
+
+	assert!(!imsic_line_asserted(&state.imsic_s));
+	assert_eq!(
+		state.imsic_s.eip_dirty_words.load(Ordering::Acquire),
+		0,
+		"线路判定必须消费待重算位图"
+	);
+
+	// eie 使能之后同一注入即可投递.
+	state.imsic_s.eie[0].store(1 << 9, Ordering::Release);
+	state.imsic_s.eip_dirty_words.store(1, Ordering::Release);
+	assert!(imsic_line_asserted(&state.imsic_s));
+}
+
+#[test]
+fn eip_clear_sfile_clears_eip_and_seip() {
+	let state = make_state_no_delivery();
+	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	state.mip.store(1 << 9, Ordering::Relaxed);
+
+	let states = &state as *const HartState;
+	imsic_eip_clear(states, 0, 0x1000, IID_S_IPI);
+
+	assert_eq!(
+		state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		0,
+		"eip bit cleared"
+	);
+	assert_eq!(
+		state.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"SEIP cleared by imsic_eip_clear"
+	);
+}
+
+// ---- imsic_topei_peek: eip_ext_any 不影响 IPI ----
+
+#[test]
+fn topei_peek_ipi_visible_even_when_eip_ext_any_zero() {
+	// eip_ext_any 是第 1 个字及之后外部中断的快速排除条件, 第 0 个字的 IPI
+	// 不经过该判断. 检查 eip_ext_any 为 0 时 IPI 仍可见.
+	let mut state = make_state_no_delivery();
+	state.imsic_m.eidelivery = 1;
+	// eip_ext_any 初值为 0, 各外部中断字均无待处理位
+	state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+
+	let (val, _) = imsic_topei_peek(&state.imsic_m);
+	assert_ne!(val, 0, "IPI visible even when eip_ext_any==0");
+}
+
+// ---- IPI 与 CLINT 并存 ----
+
+#[test]
+fn clint_msip_still_visible_alongside_imsic_ipi() {
+	// IMSIC 的 eidelivery 为 0 且 CLINT 也置位 MSIP 时,
+	// check_pending_interrupts 须同时看到两者. IMSIC 的 IPI 驱动 MEIP,
+	// CLINT 驱动 MSIP.
+	let mut state = make_state_no_delivery();
+	// IMSIC M 文件的 IPI
+	state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+	// CLINT 的 MSIP
+	state.mip.fetch_or(1 << 3, Ordering::AcqRel);
+	// 在 mie 中使能两者
+	state.mie = (1 << 11) | (1 << 3); // MEIE 与 MSIE
+
+	sync_imsic(&mut state);
+
+	// MEIP 与 MSIP 都已置位
+	let mip = state.mip.load(Ordering::Acquire);
+	assert_eq!(mip & (1 << 11), 1 << 11, "MEIP from IMSIC IPI");
+	assert_eq!(mip & (1 << 3), 1 << 3, "MSIP from CLINT");
+
+	// check_pending_interrupts 优先选择 MEI
+	let result = check_pending_interrupts(&state);
+	assert!(result.is_some(), "interrupt must be pending");
+	assert_eq!(
+		result.unwrap().0,
+		11,
+		"MEI (cause 11) takes priority over MSI"
+	);
+}
+
+//  多 hart 集成: 跨 hart 的 IPI 经 compute_stopi 与 compute_mtopi 报告
+
+fn make_hart1_state() -> HartState {
+	let mut s: HartState = unsafe { std::mem::zeroed() };
+	s.imsic_m.present = 1;
+	s.imsic_m.eidelivery = 1;
+	s.imsic_s.present = 1;
+	s.imsic_s.eidelivery = 1;
+	s.mhartid = 1;
+	s.mie = (1 << 9) | (1 << 11); // SEIE 与 MEIE
+							   // mideleg: 把 SEI, SSI 与 STI 委派到 S 模式, AIA 模式下 OpenSBI 的默认设置.
+	s.mideleg = (1 << 9) | (1 << 1) | (1 << 5);
+	s
+}
+
+fn make_hart0_state() -> HartState {
+	let mut s: HartState = unsafe { std::mem::zeroed() };
+	s.imsic_m.present = 1;
+	s.imsic_m.eidelivery = 1;
+	s.imsic_s.present = 1;
+	s.imsic_s.eidelivery = 1;
+	s.mhartid = 0;
+	s.mie = (1 << 9) | (1 << 11) | (1 << 3); // SEIE, MEIE 与 MSIE
+	s.mideleg = (1 << 9) | (1 << 1) | (1 << 5);
+	s
+}
+
+#[test]
+fn multi_hart_smode_ipi_sfile_to_stopi() {
+	// 模拟 hart 0 经 IMSIC S 文件向 hart 1 发送 S 模式 IPI.
+	// hart 1 的 compute_stopi 须报告编号 9, 即 SEI.
+	let _h0 = make_hart0_state();
+	let mut h1 = make_hart1_state();
+
+	// 直接跨 hart 写入: imsic_eip_set 以 *const HartState 作为数组基址,
+	// hart 索引 0 指向 h1.
+	let h1_ptr = &h1 as *const HartState;
+	imsic_eip_set(h1_ptr, 0, 0x1000, IID_S_IPI); // S 文件, hart 索引 0
+
+	sync_imsic(&mut h1);
+
+	// S 文件有编号 1 的 IPI 挂起, SEIP 须置位.
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP must be set after cross-hart IPI"
+	);
+	assert_eq!(
+		h1.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		1 << IID_S_IPI,
+		"S-file eip must have IID=1"
+	);
+
+	// hart 1 内核读取 stopi, 由 compute_stopi 处理
+	let (stopi_val, _) = compute_stopi(&mut h1, 0);
+	assert_ne!(stopi_val, 0, "stopi must report pending interrupt");
+	assert_eq!(
+		(stopi_val >> 16) as u32,
+		9,
+		"stopi must report IID=9 (SEI) for the S-file IPI from hart 0"
+	);
+}
+
+#[test]
+fn multi_hart_mmode_ipi_mfile_to_mtopi() {
+	// 模拟 hart 0 经 IMSIC M 文件向 hart 1 发送 M 模式 IPI.
+	// hart 1 的 compute_mtopi 须报告编号 11, 即 MEI.
+	let _h0 = make_hart0_state();
+	let mut h1 = make_hart1_state();
+
+	let h1_ptr = &h1 as *const HartState;
+	imsic_eip_set(h1_ptr, 0, 0x0000, IID_M_IPI); // M 文件, hart 索引 0
+
+	sync_imsic(&mut h1);
+
+	// 须设置 MEIP.
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 11),
+		1 << 11,
+		"MEIP must be set after cross-hart M-mode IPI"
+	);
+
+	// hart 1 的 OpenSBI 读取 mtopi, 由 compute_mtopi 处理
+	let (mtopi_val, _) = compute_mtopi(&mut h1, 0);
+	assert_ne!(mtopi_val, 0, "mtopi must report pending interrupt");
+	assert_eq!(
+		(mtopi_val >> 16) as u32,
+		11,
+		"mtopi must report IID=11 (MEI) for the M-file IPI from hart 0"
+	);
+}
+
+#[test]
+fn multi_hart_stopi_ipi_priority_over_stip() {
+	// IMSIC S 文件的 IPI 与 STIP 同时挂起时, compute_stopi 须先返回 IPI,
+	// 检查顺序为 IMSIC S 文件、SSIP、STIP.
+	let mut h1 = make_hart1_state();
+
+	// 设置 STIP: stimecmp 已过期, mie.STIE 已使能.
+	h1.stimecmp = 50;
+	h1.mie |= 1 << 5; // STIE
+				   // 直接写 eip 位产生 IPI, 模拟 hart 0 的 seteipnum.
+	h1.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	// 由 IMSIC 同步 SEIP.
+	sync_imsic(&mut h1);
+
+	// 手工置位 STIP; 指令边界处由 sync_mtip 完成该操作.
+	// stimecmp 为 50, mtime 为 100, 满足 mtime > stimecmp, STIP 挂起.
+	h1.mip.fetch_or(1 << 5, Ordering::AcqRel);
+
+	// 检查 compute_stopi 的优先级顺序.
+	let (val, _) = compute_stopi(&mut h1, 100); // mtime 为 100
+	assert_ne!(val, 0, "stopi must return something");
+	// IMSIC S 文件先被检查, 即使 STIP 挂起也须返回编号 9, 即 SEI.
+	assert_eq!(
+		(val >> 16) as u32,
+		9,
+		"stopi must report IID=9 (SEI) before STIP (IMSIC S-file has priority)"
+	);
+
+	// compute_stopi 不清除 STIP, 该位在 mip 中仍置位.
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 5),
+		1 << 5,
+		"STIP still pending after first stopi (not checked yet)"
+	);
+
+	// 内核回写 stopi 清除该 IPI.
+	imsic_topei_claim_iid(&mut h1.imsic_s, IID_S_IPI);
+	sync_imsic_one(&mut h1, false); // mfile 为 false, 处理 S 文件与 SEIP
+								 // 与 csr_write(stopi) 路径一致, 清除后撤销 SEIP.
+	h1.mip.fetch_and(!(1 << 9), Ordering::AcqRel);
+
+	// 清除并同步后, IMSIC S 文件无待处理位, SEIP 撤销.
+	assert_eq!(
+		h1.imsic_s.eip[0].load(Ordering::Acquire) & (1 << IID_S_IPI),
+		0,
+		"S-file eip cleared after claim"
+	);
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"SEIP cleared after claim + sync"
+	);
+
+	// 再次读取 stopi, 此时应报告 STIP 的编号 5.
+	let (val2, _) = compute_stopi(&mut h1, 100);
+	assert_ne!(val2, 0, "second stopi must return STIP");
+	assert_eq!(
+		(val2 >> 16) as u32,
+		5,
+		"second stopi must report IID=5 (STIP) after IPI is claimed"
+	);
+}
+
+#[test]
+fn multi_hart_stopi_stip_evaluation_agrees_with_sync_mtip() {
+	// stimecmp 大于 0 且 mtime 不小于 stimecmp 时, sync_mtip 置位 STIP,
+	// 按 RISC-V SSTC 规范使用不小于比较. compute_stopi 须在同一条件下
+	// 报告编号 5.
+	let mut h1 = make_hart1_state();
+	h1.stimecmp = 50;
+	h1.mie |= 1 << 5; // STIE
+				   // IMSIC 无待处理中断, SSIP 为 0.
+
+	// mtime 为 50, 满足 mtime >= stimecmp.
+	// sync_mtip 置位 STIP, compute_stopi 须报告编号 5.
+	let (val, _) = compute_stopi(&mut h1, 50);
+	assert_eq!(
+		(val >> 16) as u32,
+		5,
+		"stopi reports IID=5 when mtime == stimecmp (>= comparison)"
+	);
+
+	// mtime 为 49, 不满足 mtime >= stimecmp, STIP 不置位, stopi 返回 0.
+	let (val2, _) = compute_stopi(&mut h1, 49);
+	assert_eq!(val2, 0, "stopi returns 0 when mtime < stimecmp");
+
+	// mtime 为 51, 满足 mtime >= stimecmp, 报告 STIP.
+	let (val3, _) = compute_stopi(&mut h1, 51);
+	assert_eq!(
+		(val3 >> 16) as u32,
+		5,
+		"stopi reports IID=5 when mtime > stimecmp"
+	);
+}
+
+#[test]
+fn compute_stopi_reports_timer_after_host_time_advances_past_stimecmp() {
+	// 全部 hart 停止等待时 clock_loop 按宿主已流逝时间推进 mtime, 本 hart 的
+	// 指令计数不变. 共享 mtime 越过 stimecmp 后 STI 陷态被投递, 内核读取 TOPI
+	// 排空该中断; 此时按指令计数换算的 deadline 仍在未来, stopi 必须报告编号 5,
+	// 否则内核分派不到定时器处理函数, mip.STIP 保持置位, 同一条指令反复陷入.
+	let mut h1 = make_hart1_state();
+	h1.mie |= 1 << 5; // STIE
+	h1.stimecmp = 50;
+	h1.total_instrs = 100;
+	h1.stip_deadline = 100_000;
+	h1.mip.fetch_or(1 << 5, Ordering::AcqRel); // sync_mtip 已按共享 mtime 置位
+
+	let (val, _) = compute_stopi(&mut h1, 100);
+	assert_eq!(
+		(val >> 16) as u32,
+		5,
+		"stopi must report IID=5 when shared mtime reached stimecmp"
+	);
+}
+
+#[test]
+fn compute_stopi_ignores_instr_deadline_before_mtime_reaches_stimecmp() {
+	// 按指令计数换算的 deadline 只决定 sync_mtip 何时以共享 mtime 复核. 本 hart
+	// 的指令计数越过 deadline 而共享 mtime 尚未到达 stimecmp 时定时器未到期,
+	// stopi 不得报告编号 5, 否则内核分派并不存在的定时器中断.
+	let mut h1 = make_hart1_state();
+	h1.mie |= 1 << 5; // STIE
+	h1.stimecmp = 200;
+	h1.total_instrs = 1_000_000;
+	h1.stip_deadline = 500;
+
+	let (val, _) = compute_stopi(&mut h1, 100);
+	assert_eq!(val, 0, "stopi must return 0 when mtime < stimecmp");
+}
+
+#[test]
+fn stopi_ignores_latched_stip_when_sstc_armed() {
+	// stimecmp 不为 0 时 STIP 由定时器决定. 定时器到期后 mip.STIP 仍为置位,
+	// 固件上调 stimecmp 使 mtime 小于比较值, 此时 compute_stopi 须返回 0;
+	// 否则内核按 stopi 排空中断的循环不会退出.
+	let mut h1 = make_hart1_state();
+	h1.mie |= 1 << 5; // STIE
+	h1.stimecmp = 50;
+	h1.mip.fetch_or(1 << 5, Ordering::AcqRel); // 残留的 STIP
+
+	let (val, _) = compute_stopi(&mut h1, 49);
+	assert_eq!(val, 0, "stopi must return 0 when mtime < stimecmp");
+}
+
+#[test]
+fn multi_hart_stopi_ipi_in_sfile_not_visible_in_mtopi() {
+	// hart 1 的 S 文件中编号 1 的 IPI 经 compute_stopi 可见, 经 compute_mtopi
+	// 不可见. 两个文件互相独立, 不存在跨文件转发.
+	let _h0 = make_hart0_state();
+	let mut h1 = make_hart1_state();
+
+	// 直接置位 IMSIC S 文件的 eip 位, 只作用于被寻址的文件.
+	h1.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	h1.mip.fetch_or(1 << 9, Ordering::AcqRel); // SEIP
+	sync_imsic(&mut h1);
+
+	// hart 1 读取 stopi, 看到 S 文件中的 IPI.
+	let (val, _) = compute_stopi(&mut h1, 0);
+	assert_eq!(
+		(val >> 16) as u32,
+		9,
+		"stopi sees IID=9 (SEI) pending in the S-file"
+	);
+
+	// compute_mtopi 只看 M 文件, 其中无待处理位, 不存在跨文件泄漏.
+	let (mtopi_val, _) = compute_mtopi(&mut h1, 0);
+	assert_eq!(
+		mtopi_val, 0,
+		"mtopi returns 0: S-file IPI is not visible in the M-file"
+	);
+}
+
+#[test]
+fn multi_hart_stopi_ipi_claim_then_recheck() {
+	// 完整过程: IPI 到达, stopi 报告编号 9, 内核回写 stopi 清除该 IPI,
+	// 再次读取 stopi 返回 0.
+	let _h0 = make_hart0_state();
+	let mut h1 = make_hart1_state();
+
+	// 模拟跨 hart 的 IPI: 置位 S 文件中编号 1 的 eip 位与 SEIP.
+	h1.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	sync_imsic(&mut h1);
+
+	// 第一步: 读取 stopi, 得到编号 9, 即 SEI
+	let (val1, _) = compute_stopi(&mut h1, 0);
+	assert_eq!((val1 >> 16) as u32, 9, "first stopi -> IID=9 (SEI)");
+
+	// 第二步: 内核回写 stopi, 清除 S 文件中编号 1 的中断.
+	imsic_topei_claim_iid(&mut h1.imsic_s, IID_S_IPI);
+	sync_imsic_one(&mut h1, false); // S 文件与 SEIP
+	h1.mip.fetch_and(!(1 << 9), Ordering::AcqRel);
+
+	// 第三步: eip 位与 SEIP 已清除.
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 9),
+		0,
+		"SEIP must be 0 after claim + sync"
+	);
+	// 第四步: 再次读取 stopi 返回 0, 无待处理中断.
+	let (val2, _) = compute_stopi(&mut h1, 0);
+	assert_eq!(val2, 0, "stopi returns 0 after IPI is claimed");
+}
+
+#[test]
+fn multi_hart_stopi_ipi_two_harts_independent() {
+	// 发往 hart 1 的 IPI 不影响 hart 2 的 stopi.
+	let mut h1 = make_hart1_state();
+	let mut h2 = make_hart1_state(); // 第二个目标, 拓扑相同
+
+	// 只向 hart 1 发送 IPI: 置位 S 文件的 eip 位与 SEIP.
+	h1.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	h1.mip.fetch_or(1 << 9, Ordering::AcqRel);
+	sync_imsic(&mut h1);
+
+	// hart 1 的 stopi 可见该 IPI.
+	let (val_h1, _) = compute_stopi(&mut h1, 0);
+	assert_eq!((val_h1 >> 16) as u32, 9, "hart 1 stopi must see IPI as SEI");
+
+	// hart 2 无 IPI, stopi 须返回 0.
+	let (val_h2, _) = compute_stopi(&mut h2, 0);
+	assert_eq!(val_h2, 0, "hart 2 stopi must return 0 (no IPI)");
+}
+
+#[test]
+fn multi_hart_mtopi_ipi_priority_over_mtip() {
+	// IMSIC M 文件的 IPI 与 MTIP 同时挂起时, compute_mtopi 须先返回 IPI,
+	// 检查顺序为 IMSIC M 文件、MSIP、MTIP.
+	let mut h1 = make_hart1_state();
+
+	// 设置 MTIP: 手工置位 mip 的 MTIP 并使能 MTIE.
+	h1.mip.fetch_or(1 << 7, Ordering::AcqRel);
+	h1.mie |= 1 << 7; // MTIE
+
+	// 同时置位 IMSIC M 文件的 IPI.
+	h1.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+	sync_imsic(&mut h1);
+
+	// 检查 compute_mtopi 的优先级顺序.
+	let (val, _) = compute_mtopi(&mut h1, 0);
+	assert_ne!(val, 0, "mtopi must return something");
+	assert_eq!(
+		(val >> 16) as u32,
+		11,
+		"mtopi must report IID=11 (MEI, IMSIC M-file) before MTIP"
+	);
+
+	// 清除该 IPI 后, compute_mtopi 应报告 MTIP.
+	imsic_topei_claim_iid(&mut h1.imsic_m, IID_M_IPI);
+	sync_imsic_one(&mut h1, true); // M 文件与 MEIP
+	h1.mip.fetch_and(!(1 << 11), Ordering::AcqRel); // 清除 MEIP
+
+	let (val2, _) = compute_mtopi(&mut h1, 0);
+	assert_ne!(val2, 0, "mtopi must report MTIP after IPI claimed");
+	assert_eq!(
+		(val2 >> 16) as u32,
+		7,
+		"mtopi must report IID=7 (MTIP) after IMSIC IPI claimed"
+	);
+}
+
+#[test]
+fn multi_hart_mtopi_spurious_mei_cleanup() {
+	// ext_irq 置位 MEIP 而 IMSIC M 文件无待处理中断时, step_interrupts 的
+	// 清理须清除 MEIP.
+	let h1 = make_hart1_state();
+
+	// 模拟 ext_irq 排空置位 MEIP, 主循环在每轮加速执行开始时完成该操作.
+	h1.mip.fetch_or(1 << 11, Ordering::AcqRel);
+	// IMSIC M 文件无置位的 eip 位, topei 应返回 0.
+	let (topei_val, _) = imsic_topei_peek(&h1.imsic_m);
+	assert_eq!(topei_val, 0, "topei returns 0 when no IMSIC pending");
+
+	// 执行清理, 与 step_interrupts 的逻辑相同.
+	if (h1.mip.load(Ordering::Acquire) & (1 << 11)) != 0 && h1.imsic_m.present != 0 {
+		if h1.imsic_m.eidelivery != 0 {
+			let (val, _) = imsic_topei_peek(&h1.imsic_m);
+			if val == 0 {
+				h1.mip.fetch_and(!(1 << 11), Ordering::AcqRel);
+			}
+		} else {
+			let ipi_mask: u32 = (1 << IID_S_IPI) | (1 << IID_M_IPI);
+			let has_ipi =
+				(h1.imsic_m.eip[0].load(Ordering::Acquire) & ipi_mask) != 0;
+			if !has_ipi {
+				h1.mip.fetch_and(!(1 << 11), Ordering::AcqRel);
+			}
+		}
+	}
+
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 11),
+		0,
+		"MEIP cleared by cleanup when no IMSIC M-file interrupt pending"
+	);
+
+	// 清理后 check_pending_interrupts 不得投递 MEI.
+	let mip = h1.mip.load(Ordering::Acquire);
+	assert_eq!(mip & (1 << 11), 0, "MEIP cleared -> no MEI");
+}
+
+/// S 文件有 IPI 挂起且 SEI 未委派时, SEI 陷态进入 M 模式. OpenSBI 的 M 模式
+/// 处理程序读取地址 0xFB0 处的 mtopi, 由 compute_mtopi 处理. compute_mtopi
+/// 只检查 IMSIC M 文件, 看不到 S 文件中的 IPI, 因此 mtopi 返回 0. OpenSBI
+/// 随后在不撤销 SEIP 的情况下执行 MRET, 下一条指令再次触发 M 模式 SEI 陷态.
+///
+/// 本用例验证 M 文件为空而 S 文件有 IPI 挂起时 mtopi 返回 0.
+#[test]
+fn multi_hart_mtopi_zero_when_sfile_ipi_not_delegated() {
+	let mut h1 = make_hart1_state();
+	// SEI 未委派时, SEI 陷态进入 M 模式
+	h1.mideleg &= !(1 << 9);
+	// S 文件有 IPI 挂起
+	h1.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	sync_imsic(&mut h1);
+
+	// IMSIC S 文件有 IPI, SEIP 须置位
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP set when S-file has IPI"
+	);
+
+	// hart 处于 S 模式, OpenSBI 已移交内核.
+	h1.mode = riscv_mode::S;
+	h1.mstatus = 0; // SIE, SPIE 与 SPP 都为 0
+
+	// SEIP 设置而 SEIE 初值为 0 时, check_pending_interrupts 不投递中断;
+	// SEIP 挂起时 step_interrupts 会强制使能 SEIE.
+	h1.mie |= 1 << 9; // 强制使能 SEIE
+
+	// SEIP 与 SEIE 已置位, mideleg[9] 为 0, SEI 未委派, 陷态进入 M 模式.
+	let result = check_pending_interrupts(&h1);
+	assert!(result.is_some(), "interrupt must be pending");
+	let (cause, is_m_mode) = result.unwrap();
+	assert_eq!(cause, 9, "cause=9 (SEI)");
+	assert!(is_m_mode, "SEI delivered to M-mode when mideleg[9]=0");
+
+	// 模拟 OpenSBI 的 M 模式处理程序读取 mtopi; compute_mtopi 只检查 M 文件,
+	// 返回 0.
+	let (mtopi_val, _) = compute_mtopi(&mut h1, 0);
+	assert_eq!(
+		mtopi_val, 0,
+		"mtopi=0 when S-file IPI and mideleg[9]=0: \
+             M-file has nothing, S-file IPI is invisible to mtopi"
+	);
+
+	// mtopi 返回 0 后, OpenSBI 未撤销 SEIP 就执行 MRET,
+	// SEIP 仍置位, 下一条指令再次触发 SEI.
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP still set after mtopi=0: spurious SEI loop"
+	);
+}
+
+/// SEI 已委派且 S 模式关闭全局中断时, check_pending_interrupts 须跳过 SEI,
+/// 不得改为向 M 模式投递. 向 M 模式投递只存在于 S 文件的 IPI 会重复
+/// multi_hart_mtopi_zero_when_sfile_ipi_not_delegated 验证的过程:
+/// mtopi 返回 0, MRET 后再触发 SEI.
+#[test]
+fn multi_hart_sei_skipped_when_sie_zero_delegated() {
+	let mut h1 = make_hart1_state();
+	// SEI 已委派
+	h1.mideleg = (1 << 9) | (1 << 1) | (1 << 5);
+	// S 文件有 IPI 挂起
+	h1.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+	sync_imsic(&mut h1);
+
+	// hart 处于 S 模式且 SIE 为 0, 内核关闭了全局中断.
+	h1.mode = riscv_mode::S;
+	h1.mstatus = 0; // SIE 为 0
+	h1.mie |= 1 << 9; // 强制使能 SEIE, step_interrupts 会完成该操作
+
+	// SEIP 与 SEIE 已置位, mideleg[9] 为 1, SEI 已委派到 S 模式;
+	// SIE 为 0, 因此跳过该中断.
+	let result = check_pending_interrupts(&h1);
+	assert!(
+		result.is_none(),
+		"SEI skipped when mideleg[9]=1 and SIE=0: \
+             no fall-through to M-mode"
+	);
+
+	// SEIP 仍置位, 中断挂起但未被接受, hart 继续执行;
+	// SIE 置位后该 SEI 正常投递.
+	assert_eq!(
+		h1.mip.load(Ordering::Acquire) & (1 << 9),
+		1 << 9,
+		"SEIP stays pending when SIE=0"
+	);
+}
+
+// ---- decode_imsic_addr 的 2 的整数次幂补齐 ----
+
+#[test]
+fn decode_imsic_addr_pads_non_power_of_two_harts() {
+	// hart 数为 3 时补齐为 4. M 文件占用 [0, 0x4000),
+	// S 文件占用 [0x4000, 0x8000), 与 DTB 及 Python 侧一致.
+	let base = crate::consts::IMSIC_M_BASE;
+
+	// hart 0 至 2 的 M 文件须解码到正确的 hart.
+	for hart in 0..3 {
+		let a = decode_imsic_addr(base + (hart * 0x1000), 3).unwrap();
+		assert_eq!(a.hart, hart as usize);
+		assert!(!a.is_sfile, "offset {hart:#x} is an M-file");
+		assert_eq!(a.reg_off, 0);
+	}
+
+	// S 文件的基址为 base + 0x4000, 即 base 加补齐后的 hart 数乘以 0x1000.
+	let s0 = decode_imsic_addr(base + 0x4000, 3).unwrap();
+	assert!(s0.is_sfile, "base+0x4000 is the S-file half");
+	assert_eq!(s0.hart, 0, "S-file base maps to hart 0, not hart 1");
+
+	// hart 2 的 S 文件位于 base + 0x4000 + 0x2000 = base + 0x6000.
+	let s2 = decode_imsic_addr(base + 0x6000, 3).unwrap();
+	assert!(s2.is_sfile);
+	assert_eq!(s2.hart, 2);
+
+	// 补齐位置上的 hart 3 没有对应文件, 解码须拒绝该地址.
+	assert!(decode_imsic_addr(base + 0x7000, 3).is_none());
+}
+
+#[test]
+fn decode_imsic_addr_power_of_two_harts_unchanged() {
+	// hart 数为 4 时补齐后仍为 4.
+	let base = crate::consts::IMSIC_M_BASE;
+	for hart in 0..4 {
+		let a = decode_imsic_addr(base + (hart * 0x1000), 4).unwrap();
+		assert_eq!(a.hart, hart as usize);
+		assert!(!a.is_sfile);
+	}
+	// S 文件的基址为 base + 0x4000.
+	let s0 = decode_imsic_addr(base + 0x4000, 4).unwrap();
+	assert!(s0.is_sfile);
+	assert_eq!(s0.hart, 0);
+}

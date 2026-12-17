@@ -3,9 +3,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""ExecutionOps — 指令执行、快照回滚、写监控、运行循环.
-
-依赖 DebuggerBase + MemoryOps._try_read_va + future BreakpointOps.
+"""
+ExecutionOps: 指令执行、快照回滚、写监控、运行循环.
 """
 
 from __future__ import annotations
@@ -32,17 +31,12 @@ from pyremu.debug.types import HartSnapshot, MemWriteTracker
 from pyremu.debug.utils import read_va_bytes
 from pyremu.emulator import Emulator, RunStopReason, TimeoutError
 from pyremu.nexus import decode_fields
+from pyremu.peripheral.assembly import stop_request
 from pyremu.peripheral.power_ctrl import PowerRequest
-from pyremu.platform.devices import stop_request
-from pyremu.preload import (
-    get_image,
-    ImageKind,
-    list_images_of_kind,
-    Preloader,
-)
+from pyremu.preload import ImageKind, Preloader
 from pyremu.utils.mask import mask64
 from pyremu.utils.parse_bin import FirmwareImage
-from pyremu.utils.str_aux import hex_addr
+from pyremu.utils.type_aux.string import hex_addr
 
 
 class ExecutionOps(SharedAttrs):
@@ -59,10 +53,6 @@ class ExecutionOps(SharedAttrs):
     _snapshot: HartSnapshot | None
     _mem_changes: list[MemoryChange]
     _watch_ranges: list[tuple[int, int]]
-    _watch_hit: tuple[int, int, int, bytes] | None
-    _running: bool
-    _terminated: bool
-    _sigint_count: int
     _bp_mode: str
     _hart_paused: set[int]
     _bp_hit_this_run: set[tuple[str, int]]
@@ -177,7 +167,6 @@ class ExecutionOps(SharedAttrs):
             for ws, we in self._watch_ranges:
                 if not (max(a, ws) < min(a + sz, we)):
                     continue
-                self._watch_hit = (h.pc, a, sz, change.old)
                 self._console.print(
                     f"  [red] (@) 写监控命中[/] pc={hex_addr(h.pc)}"
                     f"  写入 {hex_addr(a)} ({sz}B)"
@@ -205,13 +194,12 @@ class ExecutionOps(SharedAttrs):
 
     def _run_loop(
         self,
-        *,
         timeout: float | None = None,
     ) -> None:
-        """连续执行 — 引擎无指令配额, 直至停止事件.
+        """连续执行: 引擎无指令配额, 直至停止事件.
 
         停止事件与接管:
-        - Ctrl+Q 设备暂停事件 — 引擎逐指令检查、即时退出, 状态保留
+        - Ctrl+Q 设备暂停事件: 引擎逐指令检查、即时退出, 状态保留
           在 live 数组中; stop_flag 由本函数消费后回到 REPL.
         - 固件停机序列, 即 semihosting SYS_EXIT, 随后由调试器接管.
         - addr 断点命中, 由 Rust 内联比对并以 EXIT_BREAKPOINT 退出, 随后报告.
@@ -221,10 +209,8 @@ class ExecutionOps(SharedAttrs):
 
         Args:
             timeout: 时钟源超时秒数
-            默认取 mk/emu-feats.mk 的 DEFAULT_TIMEOUT, 设为 0 禁用.
+            默认取 mk/pyremu-feats-defs.mk 的 DEFAULT_TIMEOUT, 设为 0 禁用.
         """
-        self._running = True
-        self._terminated = False
         self._bp_hit_this_run.clear()
         self._enter_run_mode()
         timeout = cfg_float("DEFAULT_TIMEOUT") if timeout is None else timeout
@@ -269,28 +255,27 @@ class ExecutionOps(SharedAttrs):
             self._warn(f"运行超时 ({timeout:.0f}s), 强制停止")
             self._show_trap_context(self.hart)
 
-        self._running = False
         self._enter_repl_mode()
 
     def _handle_run_stop(self) -> bool:
         """处理一轮运行的停止事件.
 
         Returns:
-            True 表示继续运行 — 引擎按地址断点停下而条件不成立时, 越过
+            True 表示继续运行: 引擎按地址断点停下而条件不成立时, 越过
             该指令后继续; False 表示把控制交还给 REPL.
         """
         reason = self._emu._exec.stop_reason
         if self._emu._exec.stop_flag.value != 0:
-            # Ctrl+Q 事件 — 全部 hart 已暂停, 消费标志后回到 REPL.
+            # Ctrl+Q 事件: 全部 hart 已暂停, 消费标志后回到 REPL.
             self._emu._exec.stop_flag.value = 0
         if reason == RunStopReason.SHUTDOWN:
             self._console.print(
-                "[dim]受调试程序请求关机 — 执行停止; 用 restart 重新运行[/]"
+                "[dim]受调试程序请求关机: 执行停止; 用 restart 重新运行[/]"
             )
             return False
         if reason == RunStopReason.REBOOT:
             self._console.print(
-                "[dim]受调试程序请求复位 — 执行停止; 用 restart 重新运行[/]"
+                "[dim]受调试程序请求复位: 执行停止; 用 restart 重新运行[/]"
             )
             return False
         if reason == RunStopReason.BREAKPOINT:
@@ -303,7 +288,7 @@ class ExecutionOps(SharedAttrs):
             # 当前 PC 处没有可越过的断点, 继续运行会立即再次停下.
             self._warn("引擎以断点事件退出, 但当前 PC 未匹配任何断点")
         if reason == RunStopReason.EBREAK:
-            self._console.print("[dim]固件执行停机序列 — 全部 hart 停止[/]")
+            self._console.print("[dim]固件执行停机序列: 全部 hart 停止[/]")
         elif all(h._halted for h in self._emu.harts):
             self._warn("所有 Hart 已暂停")
         return False
@@ -329,8 +314,8 @@ class ExecutionOps(SharedAttrs):
     def cmd_step(self, count: int = 1) -> None:
         """单步或多步执行.
 
-        step       — 执行 1 条指令, 显示 PC 及反汇编
-        step <n>   — 执行 n 条指令, 仅显示最终状态.
+        step      : 执行 1 条指令, 显示 PC 及反汇编
+        step <n>  : 执行 n 条指令, 仅显示最终状态.
 
         """
         if count <= 0:
@@ -468,12 +453,12 @@ class ExecutionOps(SharedAttrs):
         if boot.dtb_addr is not None and boot.dtb_blob is not None:
             emu.load_dtb_blob(boot.dtb_addr, boot.dtb_blob)
 
-        kernel_image = get_image(emu, ImageKind.KERNEL)
+        kernel_image = emu.get_image(ImageKind.KERNEL)
         if kernel_image is not None:
             kernel_data = Path(kernel_image.path).read_bytes()
             emu.bus.write_ram_direct(kernel_image.start, kernel_data)
 
-        preload_images = list_images_of_kind(emu, ImageKind.PRELOAD)
+        preload_images = emu.list_images_of_kind(ImageKind.PRELOAD)
         if preload_images:
             preloader = Preloader(emu)
             for image in preload_images:
@@ -483,15 +468,14 @@ class ExecutionOps(SharedAttrs):
 
         self.__reset_inner_state()
         self._console.print(
-            f"[dim]已重启 — {cfg.harts_num} hart(s), "
+            f"[dim]已重启: {cfg.harts_num} hart(s), "
             f"PC = [yellow]{emu.harts[0].pc:#018x}[/][/]"
         )
 
     def cmd_watch(self, addr_str: str = "", size_str: str = "8") -> None:
-        """设置写监控: watch <addr> [size] — 关闭: watch off."""
+        """设置写监控: watch <addr> [size]: 关闭: watch off."""
         if not addr_str or addr_str in ("off", "none", "clear"):
             self._watch_ranges.clear()
-            self._watch_hit = None
             self._console.print("[dim]内存写监控已关闭[/]")
             return
         addr = self._resolve_addr(addr_str)
@@ -508,8 +492,8 @@ class ExecutionOps(SharedAttrs):
         """检查单个断点是否命中, 处理去重与报告.
 
         Returns:
-            None — 断点命中且已报告, 调用方应退出 _check_multi_hart_bp.
-            True — 未命中/已去重/条件不满足, 调用方应继续下一个断点.
+            None: 断点命中且已报告, 调用方应退出 _check_multi_hart_bp.
+            True: 未命中/已去重/条件不满足, 调用方应继续下一个断点.
         """
         if bp.kind == "addr":
             hit = self._bp_match_pc(h, h.pc, bp.value)
@@ -540,10 +524,10 @@ class ExecutionOps(SharedAttrs):
     def _check_multi_hart_bp(self, include_addr: bool = False) -> bool:
         """多 hart 执行后检查断点.
 
-        addr — native 连续执行时由 Rust 内联比对, 引擎以
+        addr: native 连续执行时由 Rust 内联比对, 引擎以
         EXIT_BREAKPOINT 退出后经 ``include_addr=True`` 在此报告;
         cmd_run / step_one 无 Rust 比对, 恒传
-        ``include_addr=True``. instr/opcode/cond/addr_with_cond —
+        ``include_addr=True``. instr/opcode/cond/addr_with_cond:
         需 Python 侧求值.
 
         Returns:

@@ -1,0 +1,22 @@
+# ARP over Ethernet (IPv4 地址解析).
+name: arp
+endian: be
+container: [arp]
+min_size: 28
+fields:
+  - {name: htype, size: 2, internal: true}
+  - {name: ptype, size: 2, internal: true}
+  - {name: hlen, size: 1, internal: true}
+  - {name: plen, size: 1, internal: true}
+  - {name: oper, size: 2}
+  - {name: sender_mac, size: 6, format: mac}
+  - {name: sender_ip, size: 4, format: ipv4}
+  - {name: target_mac, size: 6, format: mac}
+  - {name: target_ip, size: 4, format: ipv4}
+computed:
+  - {name: is_request, value: "oper == 1"}
+  - {name: is_reply, value: "oper == 2"}
+rules:
+  - when: "htype != 1 or ptype != 2048 or hlen != 6 or plen != 4"
+    status: unsupported
+    discard: true

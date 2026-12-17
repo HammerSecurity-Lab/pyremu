@@ -598,7 +598,7 @@ fn load_mem_compressed(
 	}
 
 	// 跨页访问按两页分别翻译, 取舍与存储路径相同.
-	if (va & 0xfff) + (size as u64) > 0x1000 {
+	if va_crosses_page(va, size) {
 		let (val, is_ok) =
 			read_ram_cross_page(state, exec.walk, va, tr.pa, size, exec.pmp);
 		if !is_ok {
@@ -633,7 +633,7 @@ fn load_mem_compressed(
 		return Some(0);
 	}
 
-	Some(ram_read(exec.walk, tr.pa, size))
+	Some(read_ram_page(exec.walk, va, tr.pa, size))
 }
 
 #[inline]
@@ -666,7 +666,7 @@ fn store_mem_compressed(
 	// 跨页访问按两页分别翻译
 	// 发生陷态时本次存储不改动内存. 该分支位于设备处理之前,
 	// 设备内存范围按整页对齐, 跨页的访问不会落入设备内存范围.
-	if (va & 0xfff) + (size as u64) > 0x1000 {
+	if va_crosses_page(va, size) {
 		write_ram_cross_page(state, exec.walk, va, tr.pa, val, size, exec.pmp);
 		return 0; // 调用方返回 2
 	}
@@ -696,6 +696,6 @@ fn store_mem_compressed(
 		return 0;
 	}
 
-	ram_write(exec.walk, tr.pa, val, size);
+	write_ram_page(exec.walk, va, tr.pa, val, size);
 	0 // 调用方返回 2
 }

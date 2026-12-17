@@ -12,8 +12,8 @@ case "${1:-}" in
 		cat <<EOF
 用法: $0 [clean]
 
-于 bsp/linux 内核树上编译本目录的 tee_enclave_drv.ko; 带 clean 时删除本目录的
-编译产物. 需要已配置的 bsp/linux 源码树与对应工具链.
+于 bsp/os/linux 内核树上编译本目录的 tee_enclave_drv.ko; 带 clean 时删除本目录的
+编译产物. 需要已配置的 bsp/os/linux 源码树与对应工具链.
 
     TOOLCHAIN=gcc           标准 gcc
     TOOLCHAIN=clang         标准 clang + lld
@@ -35,7 +35,7 @@ EOF
 esac
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-KDIR=$(cd "$HERE/../../linux" && pwd)
+KDIR=$(cd "$HERE/../../os/linux" && pwd)
 CONFIG="$KDIR/.config"
 
 if [ ! -f "$CONFIG" ]; then

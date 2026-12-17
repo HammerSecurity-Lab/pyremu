@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""启动地址寄存器 — 每个 hart 一个 64 位寄存器, 偏移 ``8 * hartid``.
+"""启动地址寄存器: 每个 hart 一个 64 位寄存器, 偏移 ``8 * hartid``.
 
 hart 复位后在引导只读存储器内取指, 其中的代码读取本寄存器取得下一级程序的入口
 地址. 寄存器可读可写
@@ -17,6 +17,8 @@ from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
     BOOT_ADDR_ENTRY_BYTES,
 )
+from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.mask import mask08, mask64
 
 
@@ -51,6 +53,17 @@ class BootAddrReg(Device):
     ) -> None:
         """直接写入该 hart 的启动地址, 不经总线写路径."""
         self._entries[hart_id] = mask64(addr)
+
+    def snapshot_state(self) -> dict:
+        """导出每个 hart 的启动地址."""
+        return {"entries": [int(v) for v in self._entries]}
+
+    def restore_state(self, state: dict) -> None:
+        """恢复每个 hart 的启动地址."""
+        entries = [int(v) for v in state["entries"]]
+        if len(entries) != len(self._entries):
+            raise ValueError("启动地址寄存器 hart 数量与快照不一致")
+        self._entries = [mask64(v) for v in entries]
 
     def read(
         self,
@@ -87,3 +100,39 @@ class BootAddrReg(Device):
             self._entries[hart_id] = (self._entries[hart_id] & ~mask) | (
                 byte << shift
             )
+
+
+class BootAddrModel(PeripheralModel):
+    """每 hart 一个启动地址寄存器的模型."""
+
+    name = "boot_addr"
+    description = "每 hart 一个启动地址寄存器"
+
+    def __init__(
+        self,
+        harts_num: int,
+    ) -> None:
+        self.harts_num = harts_num
+
+    def registers(self) -> tuple[Register, ...]:
+        return tuple(
+            Register(
+                name=f"hart{hart_id}",
+                offset=hart_id * BOOT_ADDR_ENTRY_BYTES,
+                width=BOOT_ADDR_ENTRY_BYTES,
+                description=f"hart {hart_id} 的启动地址",
+            )
+            for hart_id in range(self.harts_num)
+        )
+
+    def fields(self) -> tuple[RegisterField, ...]:
+        return tuple(
+            RegisterField(
+                name=f"hart{hart_id}_entry",
+                register=f"hart{hart_id}",
+                bit_offset=0,
+                width=BOOT_ADDR_ENTRY_BYTES * 8,
+                description=f"hart {hart_id} 的启动地址取值",
+            )
+            for hart_id in range(self.harts_num)
+        )

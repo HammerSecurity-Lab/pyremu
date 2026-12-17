@@ -24,7 +24,7 @@ long tee_ioctl_module_size(unsigned long arg) {
 	}
 
 	ret = sbi_enclave_ecall_3(
-		SBI_ENCLAVE_MODULE_SIZE, kargs.enclave_id, kargs.token, kargs.size.size
+		SBI_ENCLAVE_EXT_MODULE_SIZE, kargs.enclave_id, kargs.token, kargs.size.size
 	);
 	if ((long)ret.error < 0) {
 		pr_err(

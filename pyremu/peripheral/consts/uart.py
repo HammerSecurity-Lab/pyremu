@@ -1,0 +1,24 @@
+# SPDX-LICENSE-IDENTIFIER: MIT
+"""UART 的寄存器偏移、位域与中断源编号."""
+
+from pyremu.peripheral.consts.irq import IrqSource
+
+UART_IRQ = IrqSource.UART
+# 串行外设串口的中断源编号; 该串口不承担控制台.
+SERIAL_PORT_IRQ = IrqSource.SERIAL_PORT
+UART_TX_RETRY_LIMIT = 4
+UART_TX_LOG_LIMIT = 1 << 16
+
+UART_REG_TXDATA = 0x00
+UART_REG_RXDATA = 0x04
+UART_REG_TXCTRL = 0x08
+UART_REG_RXCTRL = 0x0C
+UART_REG_IE = 0x10
+UART_REG_IP = 0x14
+UART_REG_DIV = 0x18
+
+UART_IP_TXWM = 1 << 0
+UART_IP_RXWM = 1 << 1
+
+UART_RX_FIFO_SIZE = 32
+UART_RXFIFO_EMPTY = 1 << 31

@@ -1,0 +1,22 @@
+# IPv6 基础报文头.
+name: ipv6
+endian: be
+container: [ip, v6]
+min_size: 40
+fields:
+  - {name: version_flow, size: 4, internal: true}
+  - {name: payload_length, size: 2}
+  - {name: next_header, size: 1}
+  - {name: hop_limit, size: 1}
+  - {name: src, size: 16, format: ipv6}
+  - {name: dst, size: 16, format: ipv6}
+layer_end: "min(frame_length, start + 40 + payload_length)"
+rules:
+  - when: "start + 40 + payload_length > frame_length"
+    status: truncated
+next:
+  field: next_header
+  map:
+    6: tcp
+    17: udp
+    58: icmpv6

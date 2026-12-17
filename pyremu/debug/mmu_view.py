@@ -3,9 +3,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""MmuViewOps — PMP/SATP/页表遍历显示.
-
-依赖 DebuggerBase + AddrOps.
+"""
+MmuViewOps: PMP/SATP/页表遍历显示.
 """
 
 from rich.table import Table
@@ -24,7 +23,7 @@ from pyremu.memory.consts import (
 from pyremu.memory.mmu import pte_flags_str, sv39_decompose_va
 from pyremu.memory.pmp import decode_napot
 from pyremu.utils.mask import mask64
-from pyremu.utils.str_aux import fmt_size, hex_addr
+from pyremu.utils.type_aux.string import fmt_size, hex_addr
 from pyremu.utils.wrapper import seize_val_err
 
 # 页表级别到该级叶子页在 VA 中保留的页内偏移掩码

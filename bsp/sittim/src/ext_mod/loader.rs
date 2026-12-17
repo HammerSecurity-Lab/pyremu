@@ -306,6 +306,7 @@ fn seal_img_recv_buf(va: u64, exec_pa: u64, exec_len: u64) -> bool {
 			return false;
 		}
 	}
+	paging::fence_i();
 	true
 }
 

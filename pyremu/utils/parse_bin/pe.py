@@ -5,7 +5,7 @@
 
 """PE 解析: 提取各节与导出符号."""
 
-import lief
+lazy import lief
 
 from pyremu.utils.parse_bin.common import FirmwareImage, FirmwareSegment
 

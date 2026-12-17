@@ -221,8 +221,10 @@ pub mod syscall {
 mod tests {
 	use super::*;
 	use crate::syscall::{EFAULT, EINVAL};
+	use crate::trap::frame::{A0, SP, TP};
 	const CLONE_VM: u64 = 0x0000_0100;
 	const CLONE_THREAD: u64 = 0x0001_0000;
+	const CLONE_SETTLS: u64 = 0x0008_0000;
 
 	fn five_ms_ticks() -> u64 {
 		timer::nsec_to_ticks(5_000_000)
@@ -291,7 +293,14 @@ mod tests {
 		assert_eq!(ctl.sepc, ENTRY);
 		assert_eq!(ctl.sstatus, SSTATUS);
 		assert_eq!(thread::tests::trap_frame(slot).sp_before_trap, USP);
-		assert!(thread::tests::trap_frame(slot).regs.iter().all(|&r| r == 0));
+		assert_eq!(thread::tests::trap_frame(slot).regs[SP], USP);
+		assert!(
+			thread::tests::trap_frame(slot)
+				.regs
+				.iter()
+				.enumerate()
+				.all(|(i, &r)| i == SP || r == 0)
+		);
 
 		// 复现槽位复用: 先把复用的帧写坏再释放, 新建的线程仍须得到全零的帧。
 		thread::tests::trap_frame_mut(slot).regs[A0] = 0xdead;
@@ -301,12 +310,51 @@ mod tests {
 		let again = thread::spawn_exec_thread(PROC, ENTRY, USP, SSTATUS).unwrap();
 		assert_eq!(again, slot);
 		assert_eq!(thread::tests::trap_frame(again).sp_before_trap, USP);
+		assert_eq!(thread::tests::trap_frame(again).regs[SP], USP);
 		assert!(
 			thread::tests::trap_frame(again)
 				.regs
 				.iter()
-				.all(|&r| r == 0)
+				.enumerate()
+				.all(|(i, &r)| i == SP || r == 0)
 		);
+	}
+
+	/// 线程式 clone 拷贝父帧的 tp, 并在 CLONE_SETTLS 时改写为新的用户线程指针.
+	#[test]
+	fn test_clone_thread_preserves_or_sets_tp() {
+		let _guard = world();
+		let mut regs = [0u64; 32];
+		regs[TP] = 0x1111;
+		let gprs = trap_frame::TrapGprs {
+			regs,
+			sp_before_trap: 0x2000,
+		};
+
+		let child =
+			thread::clone_handler(&gprs, CLONE_VM | CLONE_THREAD, 0x3000, 0, 0, 0);
+		thread::tests::clear_switch();
+		let slot = child as usize - 1;
+		assert_eq!(thread::tests::trap_frame(slot).regs[TP], 0x1111);
+		assert_eq!(thread::tests::trap_frame(slot).regs[SP], 0x3000);
+		assert_eq!(thread::tests::trap_frame(slot).sp_before_trap, 0x3000);
+		thread::tests::release(slot);
+
+		let child = thread::clone_handler(
+			&gprs,
+			CLONE_VM | CLONE_THREAD | CLONE_SETTLS,
+			0x4000,
+			0,
+			0x2222,
+			0,
+		);
+		thread::tests::clear_switch();
+		let slot = child as usize - 1;
+		let frame = thread::tests::trap_frame(slot);
+		assert_eq!(frame.regs[TP], 0x2222);
+		assert_eq!(frame.regs[A0], 0);
+		assert_eq!(frame.regs[SP], 0x4000);
+		assert_eq!(frame.sp_before_trap, 0x4000);
 	}
 
 	/// 当前线程已释放且没有可运行线程时, 仍持有尚未到期的等待截止时刻的线程构成

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""AIA 配置层测试 — PlatformConfig 序列化 + 向后兼容."""
+"""AIA 配置层测试: PlatformConfig 序列化 + 向后兼容."""
 
 import json
 from pathlib import Path

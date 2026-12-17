@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""RunOps — 执行循环、时钟推进与 WFI 休眠.
+"""RunOps: 执行循环、时钟推进与 WFI 休眠.
 
 执行循环使用 Emulator 的装配结果, 并经 NativeOps 调用加速执行引擎.
 """
@@ -16,12 +16,12 @@ from pyremu.basic_types.exceptions import MemoryAccessError, TimeoutError
 from pyremu.configs_aux import cfg_int
 from pyremu.configs_gen import CPU_FREQ_HZ
 from pyremu.core.trap_def import TrapType
+from pyremu.peripheral.assembly import stop_request
 from pyremu.peripheral.power_ctrl import PowerRequest
-from pyremu.platform.devices import stop_request
 from pyremu.utils.mask import mask64
-from pyremu.utils.tick import yield_cpu
 
 CYCLES_PER_INSTR = cfg_int("NS_PER_INSTR") * CPU_FREQ_HZ // 1_000_000_000
+LINK_POLL_PERIOD = 64
 
 
 class RunStopReason(IntEnum):
@@ -169,7 +169,6 @@ class RunOps:
 
     def step(self) -> int:
         """每个周期让所有未停机的 hart 各执行一条指令.
-
         每条指令执行后检查中断; CLINT 时钟按指令计数推进, 与时钟源流逝的时间
         无关. 本函数恒为单条指令的纯 Python 执行路径, 高速连续执行由 run() 经
         加速执行引擎承担.
@@ -198,6 +197,13 @@ class RunOps:
 
         return all_exec_cnt
 
+    def drain_link_rx(self, max_frames: int = 0) -> int:
+        """把各链路后端已到达的帧投递到对应设备的接收路径."""
+        delivered = 0
+        for device in self.peripherals.pollable:
+            delivered += device.drain_link_rx(max_frames)
+        return delivered
+
     def _check_breakpoint_hit(self) -> bool:
         """纯 Python 连续执行下的地址断点判定; 加速执行引擎在 Rust 侧比对.
 
@@ -221,9 +227,7 @@ class RunOps:
         引擎的 EXIT_EBREAK 一致. 否则固件停机序列退化为 WFI 自旋,
         纯 Python 的 run() 永不返回.
         """
-        hit = any(
-            getattr(h, "_semihosting_sys_exit", False) for h in self.harts
-        )
+        hit = any(h._semihosting_sys_exit for h in self.harts)
         if hit:
             for h in self.harts:
                 h._semihosting_sys_exit = False
@@ -243,7 +247,6 @@ class RunOps:
 
     def run(
         self,
-        *,
         timeout: float = 1800.0,
         yield_every: int = 10000,
         yield_interval: float = 0.001,
@@ -295,12 +298,17 @@ class RunOps:
             if not active:
                 break
             self._check_run_timeout(timeout, instr_start)
-            if self._stdin_forward_callback is not None:
-                self._stdin_forward_callback()
+            # 先清除上一轮遗留的唤醒事件, 再搬运终端输入与查询中断源. 搬运
+            # 期间新置位的事件必须留到本轮的空闲判定, 否则输入已进入 UART
+            # 而事件被清除, 全部 hart 会等到下一个定时器才被唤醒.
+            self._wake_event.clear()
+            if self._termio is not None:
+                self._termio.drain_rx_feed_uart()
             if self._run_one_round(active, timeout, instr_start):
                 break
             if do_yield and self._exec.total_instrs - last_yield >= yield_every:
-                yield_cpu(yield_interval)
+                # 事件在等待期间到达时立即醒来; 否则最多等待 yield_interval.
+                self._wake_event.wait(yield_interval)
                 last_yield = self._exec.total_instrs
 
         stop_reason = self._power_stop_reason()
@@ -331,6 +339,8 @@ class RunOps:
     def _run_one_round(self, active, timeout: float, instr_start: int) -> bool:
         """执行一轮; 返回 True 表示应结束连续执行."""
         if self._native.hart_states is not None:
+            self._native_ext_irq.host_work = 0
+            self.drain_link_rx()
             self._speedup_for_cmd_step(active)
             if self._exec.stop_reason == RunStopReason.TIMEOUT:
                 raise TimeoutError(
@@ -349,6 +359,10 @@ class RunOps:
             self._exec.stop_reason = RunStopReason.BREAKPOINT
             return True
         self.step()
+        self._link_poll_countdown -= 1
+        if self._link_poll_countdown <= 0:
+            self.drain_link_rx()
+            self._link_poll_countdown = LINK_POLL_PERIOD
         if self._consume_semihosting_exit():
             self._exec.stop_reason = RunStopReason.EBREAK
             return True
@@ -356,5 +370,7 @@ class RunOps:
         if live and all(h._waiting for h in live):
             # 全部存活 hart 处于 WFI 等待时阻塞本线程, 不再轮询; 唤醒源为
             # 定时器截止时刻、运行超时与 _wake_event, 见 _wfi_wait_bound_sec.
-            self._wfi_sleep_if_idle(live, len(live))
+            # 事件已由本轮开始处清除, 此处不得再次清除, 否则查询中断源
+            # 期间置位的事件会丢失.
+            self._wfi_sleep_if_idle(live, len(live), clear_event=False)
         return False

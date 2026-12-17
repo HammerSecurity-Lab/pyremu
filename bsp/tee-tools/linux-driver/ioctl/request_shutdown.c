@@ -24,7 +24,7 @@ long tee_ioctl_request_shutdown(unsigned long arg) {
 	}
 
 	ret = sbi_enclave_ecall_2(
-		SBI_ENCLAVE_REQUEST_SHUTDOWN, kargs.enclave_id, kargs.token
+		SBI_ENCLAVE_EXT_REQUEST_SHUTDOWN, kargs.enclave_id, kargs.token
 	);
 	if ((long)ret.error < 0) {
 		pr_err(

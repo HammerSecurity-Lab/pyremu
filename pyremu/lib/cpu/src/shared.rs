@@ -8,13 +8,13 @@ use std::sync::{
 	Mutex,
 };
 
+use crate::consts::exit_reason;
 use crate::ffi::{DevAddrInfo, FfiClintCtx, FfiDeviceEntry};
-use crate::state::{exit_reason, HartState};
+use crate::state::HartState;
 use std::sync::atomic::AtomicPtr;
 use std::sync::LazyLock;
 use std::thread::Thread;
 
-/// 进程内单调时钟的参考时刻, 用于把时刻存为纳秒.
 static CLOCK_EPOCH: LazyLock<std::time::Instant> =
 	LazyLock::new(std::time::Instant::now);
 
@@ -394,7 +394,7 @@ impl StopInfo {
 	}
 }
 
-/// 每 hart 的 MSIP 待处理槽位占用的元素个数 — hart 索引乘本值即该 hart 的槽位下标,
+/// 每 hart 的 MSIP 待处理槽位占用的元素个数: hart 索引乘本值即该 hart 的槽位下标,
 /// 相邻 hart 的槽位相距 64 字节.
 ///
 /// 槽位由向其发送 IPI 的 hart 置位, 由本 hart 的 ``sync_msip`` 读取并写入 0.
@@ -433,7 +433,7 @@ pub struct ModuleState {
 	pub tlb_flush_cnt_per_hart: Box<[AtomicU64]>,
 	/// 调用方是否给出了上述两处计数的存放位置. 为真时计数跨调用保留, 引擎
 	/// 进入执行循环时不清空任何条目. 为假时计数只在本轮内有效, 各 hart 在
-	/// 进入执行循环之前清空自己的两个 TLB — 上一轮留下的条目是否仍然有效
+	/// 进入执行循环之前清空自己的两个 TLB: 上一轮留下的条目是否仍然有效
 	/// 没有判定依据.
 	pub is_flush_cnt_persistent: bool,
 	/// 每个 hart 的 LR 与 SC 预留内存空间. 用于保存该 hart 预留的物理地址,

@@ -6,7 +6,7 @@
 # Last modified at 2026/11/27 星期五
 
 """
-多核 RISC-V 模拟器 — 管理 Bus、CLINT、外设、多个 Hart 的执行流程.
+多核 RISC-V 模拟器: 管理 Bus、CLINT、外设、多个 Hart 的执行流程.
 
 上电后 hart 从可配置的复位向量开始执行.
 裸金属固件应被直接加载到复位向量对应的物理地址.
@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any
 
 from pyremu.defaults.boot import DEFAULT_INITRAMFS_BOOTARGS
@@ -42,10 +43,12 @@ from pyremu.emu.state import BootState, ExecutionState, NativeState
 from pyremu.emu.wfi import WfiOps
 from pyremu.interrupt.fabric import InterruptFabric
 from pyremu.interrupt.irq_sink import DeviceIrqSink
+from pyremu.memory.assembly import create_bus
 from pyremu.nexus import FfiExtIrqCtx, kick_harts
+from pyremu.peripheral.assembly import DeviceSet
 from pyremu.platform import PeripheralConfig, PlatformConfig
-from pyremu.platform.devices import DeviceSet
-from pyremu.utils.str_aux import fmt_hexdump
+from pyremu.preload.binaries import ImageKind, LoadedImage
+from pyremu.utils.type_aux.string import fmt_hexdump
 from pyremu.utils.wrapper import silent_on_err
 
 __all__ = ["Emulator", "RunStopReason", "TimeoutError"]
@@ -95,6 +98,8 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
                 bootargs if bootargs is not None else DEFAULT_INITRAMFS_BOOTARGS
             )
         )
+        # 已装入映像的登记表: (类别, 物理起始地址) -> 映像.
+        self._images: dict[tuple[ImageKind, int], LoadedImage] = {}
 
         # 时间源、执行计数与停止通道, 由各操作类共享.
         self._exec = ExecutionState()
@@ -113,11 +118,11 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
         # ctypes.Structure 实例构造时字段自动清零.
         self._native_ext_irq = FfiExtIrqCtx()
 
-        # WFI 唤醒事件 — 全部 hart 等待时用于阻塞而非轮询
+        # WFI 唤醒事件: 全部 hart 等待时用于阻塞而非轮询
         self._wake_event = threading.Event()
 
         # 共享总线
-        self.bus = self._create_bus(config)
+        self.bus = create_bus(config)
 
         # 设备中断投递目标: 设备经 on_irq 持有本对象, 不持有 Emulator 的绑定
         # 方法, 理由见 DeviceIrqSink. 中断源编号与中断控制器的对应关系由装配
@@ -138,8 +143,9 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
         self._peripherals: DeviceSet = DeviceSet({})
         self._setup_peripherals(config)
 
-        # 全部 hart, 由 _create_harts 原地填充. 本列表先于 hart 创建而存在, 使
-        # 早于 hart 创建的外设可直接持有它.
+        # 全部 hart, 由 _create_harts 原地填充.
+        # 本列表先于 hart 创建而存在, 使早于 hart 创建的
+        # 外设可直接持有它.
         self.harts: list[Hart] = []
         self._create_harts(config)
 
@@ -148,11 +154,6 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
 
         # 断点地址表
         self._bp_addrs: list[int] = []
-
-        # WFI 空闲轮询回调: 调试器设为其标准输入转发函数, 使内核处于 WFI 等待
-        # 期间用户输入仍能及时写入 UART 接收路径并触发中断唤醒.
-        # fn: () -> bool
-        self._stdin_forward_callback: Any = None
 
         self._init_termio()
         self._init_for_speedup_lib()
@@ -191,6 +192,72 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
     def prog_cnt(self) -> int:
         return self._cfg.prog_cnt
 
+    def snapshot_runtime_state(self) -> dict:
+        """导出执行循环与加速引擎之间的运行期计数."""
+        return {
+            "cycles": int(self._exec.cycles),
+            "total_instrs": int(self._exec.total_instrs),
+            "mtime_instr_frac": int(self._exec.mtime_instr_frac),
+            "clint_msip_edge": list(self._native.clint_msip_edge),
+            "clint_msip_prev": list(self._native.clint_msip_prev),
+        }
+
+    def restore_runtime_state(self, state: dict) -> None:
+        """恢复运行期计数并清除停止标志、缓存与临时加速状态."""
+        self._exec.cycles = int(state.get("cycles", 0))
+        self._exec.total_instrs = int(state.get("total_instrs", 0))
+        self._exec.mtime_instr_frac = int(state.get("mtime_instr_frac", 0))
+        self._exec.prev_all_exec_cnt = 0
+        self._exec.stop_flag.value = 0
+        self._exec.stop_reason = RunStopReason.NONE
+        self._exec.timeout_deadline = 0.0
+        self._exec.last_clock_sync = time.monotonic()
+        ext = self._native_ext_irq
+        ext.pending = 0
+        ext.sources = 0
+        ext.max_priority = 0
+        ext.host_work = 0
+        ext.device_work = 0
+        self._wake_event.clear()
+        self.bus.invalidate_l2()
+        self.bus.note_tlb_flush()
+        for hart in self.harts:
+            hart.itlb.flush_all()
+            hart.dtlb.flush_all()
+            hart.pmp.invalidate_cache()
+        edge = [int(v) & 0x7F for v in state.get("clint_msip_edge", ())]
+        prev = [int(v) & 1 for v in state.get("clint_msip_prev", ())]
+        total = len(self.harts)
+        if (
+            len(edge) == total
+            and len(prev) == total
+            and len(self._native.clint_msip_edge) == total
+        ):
+            self._native.clint_msip_edge = edge
+            self._native.clint_msip_prev = prev
+        elif len(self._native.clint_msip_edge) == total:
+            self._native.clint_msip_edge = [0] * total
+            self._native.clint_msip_prev = [0] * total
+        self._native.pmp_cfg_snapshot = b""
+        self._native.pmp_addr_snapshot = b""
+        self._native.tlb_flush_cnt_before = self.bus.tlb_flush_cnt.value
+        self._native.warned_infinite_virtio = False
+
+    def wake(self) -> None:
+        """唤醒处于 WFI 等待的 hart, 不改变停止标志."""
+        self._wake_event.set()
+        kick_harts()
+
+    def request_host_service(self) -> None:
+        """请求引擎退出本轮, 由主循环排空链路到达帧并注入设备."""
+        self._native_ext_irq.host_work = 1
+        self.wake()
+
+    def request_device_service(self) -> None:
+        """请求引擎在指令边界或 WFI 内服务设备宿主数据, 不退出本轮."""
+        self._native_ext_irq.device_work = 1
+        self.wake()
+
     def notify_processor(self) -> None:
         """通知处理器暂停执行.
 
@@ -213,6 +280,16 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
         if addr not in self._bp_addrs:
             self._bp_addrs.append(addr)
 
+    def remove_breakpoint(self, addr: int) -> None:
+        """移除已登记的停止地址; 地址未登记时忽略."""
+        while addr in self._bp_addrs:
+            self._bp_addrs.remove(addr)
+
+    @property
+    def stop_reason(self) -> RunStopReason:
+        """最近一次连续执行的停止原因."""
+        return self._exec.stop_reason
+
     def dump_hart_regs(self, hart_id: int = 0) -> dict:
         """导出指定 hart 的关键寄存器状态."""
         h = self.harts[hart_id]
@@ -228,17 +305,6 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
             "gprs": {f"x{i}": hex(h.gprs[i]) for i in range(32)},
         }
 
-    def dump_memory(self, addr: int, size: int) -> bytes:
-        """读取物理内存的 *size* 字节."""
-        return self.bus.read(addr, size)
-
-    def mem_hexdump(self, addr: int, size: int) -> str:
-        """返回物理内存的十六进制转储字符串; 读取失败返回提示文本."""
-        data = self.bus.try_read(addr, size)
-        if data is None:
-            return "(无法读取该地址)"
-        return fmt_hexdump(data, addr)
-
     def close(self) -> None:
         """释放本 Emulator 占用的全部输入输出资源; 重复调用不产生效果.
 
@@ -252,9 +318,22 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
             return
         if self._termio is not None:
             self._termio.stop()
+        for _kind, ops in self._native.device_ops:
+            ops.stop()
         for dev in self.peripherals.stoppable:
             dev.stop()
         self._closed = True
+
+    def dump_memory(self, addr: int, size: int) -> bytes:
+        """读取物理内存的 *size* 字节."""
+        return self.bus.read(addr, size)
+
+    def mem_hexdump(self, addr: int, size: int) -> str:
+        """返回物理内存的十六进制转储字符串; 读取失败返回提示文本."""
+        data = self.bus.try_read(addr, size)
+        if data is None:
+            return "(无法读取该地址)"
+        return fmt_hexdump(data, addr)
 
     @silent_on_err
     def __del__(self) -> None:

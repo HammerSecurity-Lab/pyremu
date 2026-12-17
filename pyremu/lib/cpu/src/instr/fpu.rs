@@ -10,17 +10,19 @@
 use softfloat_pure::softfloat::{float32_t, float64_t};
 use softfloat_pure::{Float, RoundingMode, TininessMode};
 
-use crate::instr::ExecCtx;
+use crate::consts::exit_reason;
+use crate::instr::exec::{
+	read_ram_cross_page, read_ram_page, va_crosses_page, write_ram_cross_page,
+	write_ram_page,
+};
 use crate::instr::handlers::{pmp_ok, PmpAccess, EXIT_SENTINEL};
+use crate::instr::ExecCtx;
+use crate::mem::access::ram_offset;
+use crate::mem::translate::{rwx_read, rwx_write, translate_va, TranslateFault};
 use crate::peripheral::bus::{BusRead, BusWrite};
 use crate::shared::StopInfo;
-use crate::instr::exec::{
-	ram_read_raw, ram_write_raw, read_ram_cross_page, write_ram_cross_page,
-};
-use crate::mem::access::ram_offset;
 use crate::state::read_gpr;
-use crate::state::{exit_reason, HartState};
-use crate::mem::translate::{rwx_read, rwx_write, translate_va, TranslateFault};
+use crate::state::HartState;
 use crate::trap::{deliver_illegal_instruction, deliver_trap, exc_code, mcause_val};
 
 /// 单精度规范 NaN 的编码。
@@ -282,7 +284,9 @@ pub extern "C" fn fp_exec_op(
 	}
 
 	match op5 {
-		0x00 | 0x01 | 0x02 | 0x03 => arith(op5, funct3, is_double, rs1_bits, rs2_bits, frm),
+		0x00 | 0x01 | 0x02 | 0x03 => {
+			arith(op5, funct3, is_double, rs1_bits, rs2_bits, frm)
+		}
 		0x04 => sgnj(funct3, is_double, rs1_bits, rs2_bits),
 		0x05 => minmax(funct3, is_double, rs1_bits, rs2_bits),
 		0x0b => sqrt(rs2, funct3, is_double, rs1_bits, frm),
@@ -601,13 +605,23 @@ pub extern "C" fn fp_exec_fma(
 		let a = maybe_neg_d(rs1, neg_prod);
 		let b = float64_t::from_bits(rs2);
 		let c = maybe_neg_d(rs3, neg_add);
-		let (r, fl) = float64_t::from_bits(a).fused_mul_add(b, float64_t::from_bits(c), rnd, t);
+		let (r, fl) = float64_t::from_bits(a).fused_mul_add(
+			b,
+			float64_t::from_bits(c),
+			rnd,
+			t,
+		);
 		FpOut::fpr(r.to_bits(), fl)
 	} else {
 		let a = maybe_neg_s(unbox_s(rs1), neg_prod);
 		let b = float32_t::from_bits(unbox_s(rs2));
 		let c = maybe_neg_s(unbox_s(rs3), neg_add);
-		let (r, fl) = float32_t::from_bits(a).fused_mul_add(b, float32_t::from_bits(c), rnd, t);
+		let (r, fl) = float32_t::from_bits(a).fused_mul_add(
+			b,
+			float32_t::from_bits(c),
+			rnd,
+			t,
+		);
 		FpOut::fpr(box_s(r.to_bits()), fl)
 	}
 }
@@ -656,8 +670,6 @@ pub(crate) fn handle_fp_load_concurrent(
 			return 0;
 		}
 	};
-	let aligned = (va & ((size as u64) - 1)) == 0;
-
 	let tr = match translate_va(state, exec.walk, va, rwx_read(), exec.pmp) {
 		Ok(t) => t,
 		Err(TranslateFault::PageFault(cause)) => {
@@ -708,21 +720,15 @@ pub(crate) fn handle_fp_load_concurrent(
 	}
 
 	// 跨页检查必须先于对齐检查。
-	let val = if (va & 0xfff) + (size as u64) > 0x1000 {
+	let val = if va_crosses_page(va, size) {
 		let (v, ok) =
 			read_ram_cross_page(state, exec.walk, va, tr.pa, size, exec.pmp);
 		if !ok {
 			return 0;
 		}
 		v
-	} else if aligned {
-		ram_read_raw(exec.walk, tr.pa, size)
 	} else {
-		let mut r: u64 = 0;
-		for b in 0..size {
-			r |= ram_read_raw(exec.walk, tr.pa + (b as u64), 1) << (b * 8);
-		}
-		r
+		read_ram_page(exec.walk, va, tr.pa, size)
 	};
 	let boxed = if size == 4 { NANBOX_S_CC | val } else { val };
 	state.fprs[f.rd as usize] = boxed;
@@ -750,8 +756,6 @@ pub(crate) fn handle_fp_store_concurrent(
 			return 0;
 		}
 	};
-	let aligned = (va & ((size as u64) - 1)) == 0;
-
 	let tr = match translate_va(state, exec.walk, va, rwx_write(), exec.pmp) {
 		Ok(t) => t,
 		Err(TranslateFault::PageFault(cause)) => {
@@ -797,18 +801,13 @@ pub(crate) fn handle_fp_store_concurrent(
 	}
 
 	// 跨页检查先于对齐检查。
-	if (va & 0xfff) + (size as u64) > 0x1000 {
+	if va_crosses_page(va, size) {
 		if !write_ram_cross_page(state, exec.walk, va, tr.pa, val_fp, size, exec.pmp)
 		{
 			return 0;
 		}
-	} else if aligned {
-		ram_write_raw(exec.walk, tr.pa, val_fp, size);
 	} else {
-		for b in 0..size {
-			let byte = (val_fp >> (b * 8)) as u8;
-			ram_write_raw(exec.walk, tr.pa + (b as u64), byte as u64, 1);
-		}
+		write_ram_page(exec.walk, va, tr.pa, val_fp, size);
 	}
 	4
 }

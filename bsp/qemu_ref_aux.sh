@@ -4,7 +4,7 @@
 qemu-system-riscv64 \
   -machine virt,aia=aplic-imsic \
   -m 2G -smp 1 \
-  -kernel bsp/linux/arch/riscv/boot/Image \
+  -kernel bsp/os/linux/arch/riscv/boot/Image \
   -drive file=bsp/setup-rootfs/debootstrap/riscv-sd.ext4,format=raw,if=none,id=drv0 \
   -device virtio-blk-device,drive=drv0 \
   -append "earlycon=sbi console=ttyS0 root=/dev/vda rw init=/bin/zsh norandmaps" \
@@ -18,4 +18,4 @@ qemu-system-riscv64 \
 # 用 RISC-V GDB 连接
 # /opt/custom-llvm/bin/llvm-gdb \
 #   -ex "target remote :1234" \
-#   bsp/linux/vmlinux
+#   bsp/os/linux/vmlinux

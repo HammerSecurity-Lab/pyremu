@@ -62,3 +62,40 @@ def test_write_xlsx_replaces_control_chars(tmp_path):
 
     sheet = load_workbook(output).active
     assert sheet.cell(row=2, column=1).value == "a b c"
+
+
+def test_alloc_info_tag_carries_eid() -> None:
+    """内存统计行的飞地编号位于统计名前缀中, 字段不再重复 eid."""
+    record = parse_stats.parse_record(
+        "encl_stat<alloc-info-314>: (typ,exit-code): 0,139 "
+        "alloc(req,siz;denum,desiz): 7,20971520,0,0 "
+        "free(req,siz): 1,20971520",
+        1,
+    )
+    assert record is not None
+    assert record.eid == 314
+    assert record.term == "SELF_EXIT"
+    assert record.exit_code == 139
+    assert record.values == {
+        "alloc_req": 7,
+        "alloc_bytes": 20971520,
+        "alloc_denied_req": 0,
+        "alloc_denied_bytes": 0,
+        "free_req": 1,
+        "free_bytes": 20971520,
+    }
+
+
+def test_legacy_alloc_info_with_eid_field_still_parses() -> None:
+    """旧格式把飞地编号写在字段三元组中, 解析结果与新格式一致."""
+    record = parse_stats.parse_record(
+        "encl_stat<alloc-info>: (eid,typ,exit-code): 314,0,139 "
+        "alloc(req,siz;denum,desiz): 7,20971520,0,0 "
+        "free(req,siz): 1,20971520",
+        1,
+    )
+    assert record is not None
+    assert record.eid == 314
+    assert record.term == "SELF_EXIT"
+    assert record.exit_code == 139
+    assert record.values["alloc_req"] == 7

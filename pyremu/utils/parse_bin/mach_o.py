@@ -5,20 +5,9 @@
 
 """Mach-O 解析: 提取各节、入口地址与符号表."""
 
-import lief
+lazy import lief
 
 from pyremu.utils.parse_bin.common import FirmwareImage, FirmwareSegment
-
-# 内容不占文件中字节的节类型, 读取时按 memsz 零填充.
-_ZEROFILL_TYPES = frozenset(
-    t
-    for t in (
-        getattr(lief.MachO.Section.TYPE, "ZEROFILL", None),
-        getattr(lief.MachO.Section.TYPE, "GB_ZEROFILL", None),
-        getattr(lief.MachO.Section.TYPE, "THREAD_LOCAL_ZEROFILL", None),
-    )
-    if t is not None
-)
 
 
 def parse_mach_o(
@@ -29,6 +18,14 @@ def parse_mach_o(
     胖格式含多种架构时取第一个架构. 入口地址取自 LC_MAIN 或
     LC_UNIXTHREAD 给出的 entryoff; 没有入口时取 0.
     """
+    # 内容不占文件中字节的节类型, 读取时按 memsz 零填充.
+    zerofill_types = frozenset(
+        (
+            lief.MachO.Section.TYPE.ZEROFILL,
+            lief.MachO.Section.TYPE.GB_ZEROFILL,
+            lief.MachO.Section.TYPE.THREAD_LOCAL_ZEROFILL,
+        )
+    )
     parsed = lief.MachO.parse(path)
     if parsed is None:
         raise ValueError(f"LIEF failed to parse Mach-O file: {path}")
@@ -40,7 +37,7 @@ def parse_mach_o(
 
     segments: list[FirmwareSegment] = []
     for sec in binary.sections:
-        if sec.type in _ZEROFILL_TYPES:
+        if sec.type in zerofill_types:
             data = b""
         else:
             data = bytes(sec.content)

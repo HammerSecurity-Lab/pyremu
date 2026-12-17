@@ -1,4 +1,4 @@
-"""验证 amoadd.w.aqrl — OpenSBI atomic_sub_return 的底层指令.
+"""验证 amoadd.w.aqrl: OpenSBI atomic_sub_return 的底层指令.
 
 tlb_entry_process() 中的 atomic_sub_return() 编译为 amoadd.w.aqrl,
 用于递减 tlb_sync.
@@ -18,7 +18,7 @@ from pyremu.platform import PlatformConfig
 _AMO_TEST_INITIAL = 1
 
 # ============================================================
-#  编码: amoadd.w rd, rs2, (rs1)  — funct5=00000, func7 含 aq/rl
+#  编码: amoadd.w rd, rs2, (rs1) : funct5=00000, func7 含 aq/rl
 # ============================================================
 
 

@@ -1,8 +1,18 @@
-# mods.mk — 导入 mk/ 下除本文件外的全部分片
+# mods.mk — 按顺序导入 mk/ 下的配置与目标分片
 
 mods_dir := $(dir $(lastword $(MAKEFILE_LIST)))
-include $(filter-out $(mods_dir)mods.mk,$(sort $(wildcard $(mods_dir)*.mk)))
 
+# 配置分片先于目标分片导入: 目标分片在解析时读取配置分片定义的变量.
+MODS_CONFIG := args-defs boot-rom-defs cache-defs dir-paths-defs \
+	interrupt-defs memory-defs opensbi-defs os-defs peripherals-defs \
+	processor-defs proto-test-defs fuzz-defs pyremu-feats-defs pyremu-lib-defs \
+	sittim-defs tee-defs toolchain-defs virt-dev-defs zsbl-defs
+MODS_TARGETS := help check-dep build packup test emu-sw clean
+include $(addprefix $(mods_dir),$(addsuffix .mk,$(MODS_CONFIG)))
+include $(addprefix $(mods_dir),$(addsuffix .mk,$(MODS_TARGETS)))
+
+# 注意: export 会导出全部变量; 含 $(shell) 的递归变量会在每次 shell 调用时
+# 重新展开, 定义这类变量时使用 := 或内容戳.
 export
 
 # 设备树与 initramfs 的区间范围都须落在所属窗口之内, 即各自的偏移小于窗口大小.

@@ -31,14 +31,14 @@ fn check_elf_format(
 		return true;
 	}
 
-	let prog_head_end =
-		elf_header.e_phoff + (elf_header.e_phentsize as u64) * (elf_header.e_phnum as u64);
+	let prog_head_end = elf_header.e_phoff
+		+ (elf_header.e_phentsize as u64) * (elf_header.e_phnum as u64);
 	if elf_size < prog_head_end || prog_head_end < elf_header.e_phoff {
 		return true;
 	}
 
-	let sect_head_end =
-		elf_header.e_shoff + (elf_header.e_shentsize as u64) * (elf_header.e_shnum as u64);
+	let sect_head_end = elf_header.e_shoff
+		+ (elf_header.e_shentsize as u64) * (elf_header.e_shnum as u64);
 	if elf_size < sect_head_end || sect_head_end < elf_header.e_shoff {
 		return true;
 	}
@@ -116,7 +116,10 @@ fn check_segments_page_disjoint(
 ///
 /// `elf_va_base` 是载荷映像经线性别名 (PA + `LINEAR_MAP_OFFSET`) 的起始地址,
 /// 文件内容自该处读取。
-unsafe fn map_one_segment(elf_va_base: u64, prog_header: elf::segment::ProgramHeader) {
+unsafe fn map_one_segment(
+	elf_va_base: u64,
+	prog_header: elf::segment::ProgramHeader,
+) {
 	if prog_header.p_type != PT_LOAD || prog_header.p_memsz == 0 {
 		return;
 	}
@@ -152,9 +155,11 @@ unsafe fn map_one_segment(elf_va_base: u64, prog_header: elf::segment::ProgramHe
 
 	// 文件内容按整页拷入: 段的文件数据自 p_offset 起算, 与 p_vaddr 对页大小同余
 	// (链接器保证), 故两侧同按页对齐后逐字节对应。
-	let file_end_va = align_up(prog_header.p_vaddr + prog_header.p_filesz, PAGE_SIZE);
+	let file_end_va =
+		align_up(prog_header.p_vaddr + prog_header.p_filesz, PAGE_SIZE);
 	if file_end_va > va_start {
-		let src_va = elf_va_base.wrapping_add(align_down(prog_header.p_offset, PAGE_SIZE));
+		let src_va =
+			elf_va_base.wrapping_add(align_down(prog_header.p_offset, PAGE_SIZE));
 		unsafe {
 			core::ptr::copy_nonoverlapping(
 				src_va as *const u8,
@@ -176,7 +181,9 @@ unsafe fn map_one_segment(elf_va_base: u64, prog_header: elf::segment::ProgramHe
 	}
 
 	// 写入完毕后整块改判为指令类: 改判一经返回, 该分区只登记读与执行权限。
-	if is_instr_class && !mem::set_partition_attr(pa, pages << PAGE_SHIFT, ENCLAVE_MEM_ATTR_INSTR) {
+	if is_instr_class
+		&& !mem::set_partition_attr(pa, pages << PAGE_SHIFT, ENCLAVE_MEM_ATTR_INSTR)
+	{
 		reject_payload("elf: classify segment failed");
 	}
 	// 页表项按段标志位收回写权限, 与该分区的权限位一致。
@@ -229,7 +236,9 @@ fn phdr_va_of(elf_bytes: &elf::ElfBytes<elf::endian::LittleEndian>) -> u64 {
 /// 加载 ELF 到 U-mode。成功返回入口地址与程序头表信息。
 pub fn load_elf(elf_pa: u64, elf_size: u64) -> PayloadInfo {
 	let elf_va = elf_pa.wrapping_add(LINEAR_MAP_OFFSET);
-	let data = unsafe { core::slice::from_raw_parts(elf_va as *const u8, elf_size as usize) };
+	let data = unsafe {
+		core::slice::from_raw_parts(elf_va as *const u8, elf_size as usize)
+	};
 
 	let elf_bytes = elf::ElfBytes::<elf::endian::LittleEndian>::minimal_parse(data)
 		.unwrap_or_else(|_| reject_payload("elf: parse failed"));
@@ -248,6 +257,7 @@ pub fn load_elf(elf_pa: u64, elf_size: u64) -> PayloadInfo {
 				map_one_segment(elf_va, prog_header);
 			}
 		}
+		paging::fence_i();
 	}
 
 	PayloadInfo {

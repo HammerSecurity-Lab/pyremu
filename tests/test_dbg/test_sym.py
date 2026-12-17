@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.sym — 符号解析、内核符号加载、段查找与代码地址校验."""
+"""测试 pyremu.debug.sym: 符号解析、内核符号加载、段查找与代码地址校验."""
 
 from pathlib import Path
 
@@ -633,7 +633,7 @@ class TestCmdSymbols:
         assert "符号分组 (3 项, 2 组)" in text
         assert "a..." in text
         assert "b..." in text
-        assert "sym <prefix>" in text
+        assert "sym count" in text
 
     def test_prefix_filter_lists_matching_addresses(self):
         image = _fw_image(
@@ -670,7 +670,7 @@ class TestCmdSymbols:
         text = buf.getvalue()
         assert "子组" in text
         assert "f0..." in text
-        assert "sym f0" in text
+        assert "sym count f0" in text
 
     def test_single_subgroup_repeats_its_own_name_in_hint(self):
         """只分出一个子组时提示中两次给出同一名称."""
@@ -679,7 +679,7 @@ class TestCmdSymbols:
             ram_size=RAM_SIZE, image=_fw_image(symbols=symbols)
         )
         dbg.cmd_symbols("zz")
-        assert "sym zzz, sym zzz" in buf.getvalue()
+        assert "sym count zzz, sym count zzz" in buf.getvalue()
 
     def test_list_all(self):
         dbg = make_test_dbg()
@@ -748,13 +748,13 @@ class TestCmdSymbols:
             (0x1000, 0x1080, "aio_complete_rw"),
             (0x11000, 0x12000, "vfs_coredump"),
         ]
-        # 0x1060 在 aio_complete_rw 范围内 — 旧算法会错误返回 vfs_coredump
+        # 0x1060 在 aio_complete_rw 范围内: 旧算法会错误返回 vfs_coredump
         assert dbg._resolve_symbol(syms, 0x1060, ranges) == "aio_complete_rw"
         # 0x1000 精确起始
         assert dbg._resolve_symbol(syms, 0x1000, ranges) == "aio_complete_rw"
         # 0x107F 刚好在边界内
         assert dbg._resolve_symbol(syms, 0x107F, ranges) == "aio_complete_rw"
-        # 0x1080 = end — 不在任何范围内, ranges 存在时返回 None
+        # 0x1080 = end: 不在任何范围内, ranges 存在时返回 None
         # (不回退到最近前驱: 错误的函数名比无符号名更有害)
         assert dbg._resolve_symbol(syms, 0x1080, ranges) is None
 
@@ -821,7 +821,7 @@ class TestCmdSymbols:
         """两函数间空隙地址: ranges 存在 -> 返回 None, 不猜测.
 
         kthread_blkcg 结束于 0x8004D792, kthread 始于 0x8004D794.
-        间隙 [0x8004D792, 0x8004D794) 2 字节 — 既不属于前者也不属于后者.
+        间隙 [0x8004D792, 0x8004D794) 2 字节: 既不属于前者也不属于后者.
         """
         dbg = make_test_dbg()
         syms = {"kthread_blkcg": 0x8004D770, "kthread": 0x8004D794}
@@ -861,11 +861,11 @@ class TestCmdSymbols:
         assert seg is None
 
     def test_find_segment_gap_between_segments_returns_none(self):
-        """段间空隙中的地址返回 None — 不做最近前驱猜测.
+        """段间空隙中的地址返回 None: 不做最近前驱猜测.
 
         模拟真实固件布局: .text 在 VA 0x0, .sittim 在 VA 0x180000.
         内核 Image 加载在 VA 0x200000 (fw_jump 模式), 无对应固件段.
-        VA 0x201048 在 .sittim 之后 0x72e23 字节 — 距离足够近
+        VA 0x201048 在 .sittim 之后 0x72e23 字节: 距离足够近
         (在旧实现的 1 MiB 阈值内) 会触发错误猜测, 返回 .sittim.
         修复后应返回 None.
         """
@@ -895,7 +895,7 @@ class TestCmdSymbols:
         """紧接段末尾之后的地址返回 None.
 
         旧实现会在距离 <= 1 MiB 时返回最近前驱段,
-        这对栈回溯是有害的 — 返回错误的段名比无段名更误导.
+        这对栈回溯是有害的: 返回错误的段名比无段名更误导.
         """
         image = FirmwareImage(
             entry_point=0x0,
@@ -913,13 +913,13 @@ class TestCmdSymbols:
         dbg = make_test_dbg()
         dbg._image = image
         # .text 结束于 0x1100, .rodata 开始于 0x2000
-        # 0x1100 在 1 MiB 内且紧接 .text — 旧实现会返回 .text
+        # 0x1100 在 1 MiB 内且紧接 .text: 旧实现会返回 .text
         seg = dbg._find_segment(0x1100)
         assert seg is None, (
             f"段间空隙 0x1100 不应匹配 .text, "
             f"但返回了 {seg.name if seg else None}"
         )
-        # 0x1FFF 紧接 .rodata 之前 — 同样不应匹配
+        # 0x1FFF 紧接 .rodata 之前: 同样不应匹配
         seg = dbg._find_segment(0x1FFF)
         assert seg is None, (
             f"段间空隙 0x1FFF 不应匹配 .rodata, "
@@ -1019,20 +1019,48 @@ class TestCmdSym:
         dbg.cmd_sym("list a")
         assert "alpha" in buf.getvalue()
 
-    def test_empty_argument_lists_all_symbols(self):
+    def test_empty_argument_shows_help(self):
         dbg, _, buf = make_test_dbg_buffered(
             ram_size=RAM_SIZE, image=_fw_image(symbols={"alpha": 0x1000})
         )
         dbg.cmd_sym("")
-        assert "符号分组" in buf.getvalue()
+        assert "用法: sym <子命令> [参数]" in buf.getvalue()
 
-    def test_unknown_subcommand_falls_back_to_prefix_filter(self):
-        """非子命令的关键字整串作为前缀过滤."""
+    def test_unknown_subcommand_reports_usage(self):
+        """非子命令的关键字不再作为前缀过滤."""
         dbg, _, buf = make_test_dbg_buffered(
             ram_size=RAM_SIZE, image=_fw_image(symbols={"alpha": 0x1000})
         )
         dbg.cmd_sym("alpha")
-        assert "alpha" in buf.getvalue()
+        assert "未知 sym 子命令" in buf.getvalue()
+
+    def test_count_reports_matches_and_next_prefixes(self):
+        image = _fw_image(symbols={"alpha": 0x1000, "ax": 0x1004})
+        dbg, _, buf = make_test_dbg_buffered(ram_size=RAM_SIZE, image=image)
+        dbg.cmd_sym("count a")
+        text = buf.getvalue()
+        assert "匹配 2 个符号" in text
+        assert "al" in text
+        assert "ax" in text
+
+    def test_count_is_case_insensitive(self):
+        image = _fw_image(symbols={"Alpha": 0x1000})
+        dbg, _, buf = make_test_dbg_buffered(ram_size=RAM_SIZE, image=image)
+        dbg.cmd_sym("count ALP")
+        assert "匹配 1 个符号" in buf.getvalue()
+
+    def test_count_without_matches(self):
+        image = _fw_image(symbols={"alpha": 0x1000})
+        dbg, _, buf = make_test_dbg_buffered(ram_size=RAM_SIZE, image=image)
+        dbg.cmd_sym("count zz")
+        assert "无以前缀 'zz' 开头的符号" in buf.getvalue()
+
+    def test_count_requires_prefix(self):
+        dbg, _, buf = make_test_dbg_buffered(
+            ram_size=RAM_SIZE, image=_fw_image(symbols={"alpha": 0x1000})
+        )
+        dbg.cmd_sym("count")
+        assert "用法: sym count <前缀>" in buf.getvalue()
 
 
 # ============================================================

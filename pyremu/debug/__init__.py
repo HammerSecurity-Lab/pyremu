@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""RISC-V 交互式调试器 (rvdbg) — 模块化实现.
+"""RISC-V 交互式调试器 (rvdbg): 模块化实现.
 
 通过操作类的多重继承组合为完整的 Debugger 类, 与 pyremu.debugger 等价.
 """
@@ -21,6 +21,7 @@ from pyremu.debug.exec import ExecutionOps
 from pyremu.debug.mem import MemoryOps
 from pyremu.debug.mmu_view import MmuViewOps
 from pyremu.debug.reg import RegisterOps
+from pyremu.debug.snapshot import SnapshotOps
 from pyremu.debug.status import StatusOps
 from pyremu.debug.stk_frame import StackWalkOps
 from pyremu.debug.sym import SymCmdOps, SymLookupOps
@@ -32,7 +33,7 @@ from pyremu.debug.types import (
     StackFrame,
 )
 from pyremu.debug.utils import ip_bits
-from pyremu.utils.str_aux import fmt_instr_count, fmt_size, hex_addr
+from pyremu.utils.type_aux.string import fmt_instr_count, fmt_size, hex_addr
 
 
 class Debugger(
@@ -43,6 +44,7 @@ class Debugger(
     SymCmdOps,
     BinsInfoOps,
     DeviceMapOps,
+    SnapshotOps,
     DiskViewOps,
     MmuViewOps,
     TlbCacheOps,

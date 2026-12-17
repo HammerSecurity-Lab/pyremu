@@ -20,7 +20,7 @@ from enum import Enum
 
 
 class IntSource(Enum):
-    """中断源 — 按优先级从高到低排列.
+    """中断源: 按优先级从高到低排列.
 
     用于中断控制器返回待处理中断时确定优先级.
     """
@@ -64,7 +64,7 @@ class InterruptController(ABC):
         Returns:
             (has_pending: bool, mip_value: int,
              highest_source: IntSource | None)
-            - has_pending: 是否有未处理的中断 (mip_val & mie_val != 0)
+            - has_pending: 是否有中断源挂起, 不检查 mie
             - mip_value: 当前 mip CSR 应读取的值
             - highest_source: 优先级最高的待处理中断源
         """

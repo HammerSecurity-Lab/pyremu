@@ -1,0 +1,4 @@
+# SPDX-LICENSE-IDENTIFIER: MIT
+"""关机与复位请求设备的寄存器偏移."""
+
+POWER_REG_CTRL = 0x00

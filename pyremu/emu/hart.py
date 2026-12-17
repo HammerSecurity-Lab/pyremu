@@ -220,7 +220,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         self.csrs["fflags"].val = fcsr & 0x1F
 
     def handle_fp_load(self, instr: int) -> int:
-        """FLW / FLD — 从内存加载到 FPR。FLW 结果 NaN-boxed。"""
+        """FLW / FLD: 从内存加载到 FPR。FLW 结果 NaN-boxed。"""
         if not self._fp_enabled():
             raise ValueError("FP disabled (mstatus.FS=Off)")
         f = self._f
@@ -244,7 +244,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         return 4
 
     def handle_fp_store(self, instr: int) -> int:
-        """FSW / FSD — 将 FPR 存入内存。FSW 存低 32 位。"""
+        """FSW / FSD: 将 FPR 存入内存。FSW 存低 32 位。"""
         if not self._fp_enabled():
             raise ValueError("FP disabled (mstatus.FS=Off)")
         f = self._f
@@ -265,7 +265,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         return 4
 
     def handle_fp_op(self, instr: int) -> int:
-        """OP-FP — 算术、转换、比较、符号、分类、移动指令, 计算委托给加速执行
+        """OP-FP: 算术、转换、比较、符号、分类、移动指令, 计算委托给加速执行
         引擎."""
         if not self._fp_enabled():
             raise ValueError("FP disabled (mstatus.FS=Off)")
@@ -297,7 +297,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         return 4
 
     def handle_fp_fma(self, instr: int) -> int:
-        """FMADD/FMSUB/FNMSUB/FNMADD — 合并乘加指令, 计算委托给加速执行引擎."""
+        """FMADD/FMSUB/FNMSUB/FNMADD: 合并乘加指令, 计算委托给加速执行引擎."""
         if not self._fp_enabled():
             raise ValueError("FP disabled (mstatus.FS=Off)")
         f = self._f
@@ -450,7 +450,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
             - 4: 32-bit 标准指令, PC 未修改
             - 0: PC 已被该指令修改 (分支跳转/JAL/JALR/MRET/SRET/trap)
         """
-        # 预解码全部字段 — 一次 FFI 调用替代逐个 parse_* Python 调用
+        # 预解码全部字段: 一次 FFI 调用替代逐个 parse_* Python 调用
         if self._decoded is None:
             self._decoded = DecodedFields()
         f = decode_fields(instr, self._decoded)
@@ -461,7 +461,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
             self.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
             return 0
 
-        # 16-bit 压缩指令 — 非法编码触发 IllInstr 陷态
+        # 16-bit 压缩指令: 非法编码触发 IllInstr 陷态
         if f.is_compressed:
             try:
                 return self.exec_compressed(mask16(instr))
@@ -473,7 +473,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
                 )
             return 0
 
-        # 32-bit 标准指令 — 所有未识别的编码一律触发非法指令陷态
+        # 32-bit 标准指令: 所有未识别的编码一律触发非法指令陷态
         opcode = f.opcode
 
         method_name = self._DISPATCH.get(opcode)

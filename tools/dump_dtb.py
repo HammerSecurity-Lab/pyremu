@@ -17,7 +17,7 @@ from pyremu import configs_gen
 from pyremu.emulator import Emulator
 from pyremu.platform import PlatformConfig
 from pyremu.utils.math import align_up
-from pyremu.utils.str_aux import parse_size
+from pyremu.utils.type_aux.string import parse_size
 
 MIB = 1 << 20
 
@@ -26,7 +26,8 @@ def ram_size_covering_reserved(cfg: PlatformConfig) -> int:
     """给出能容纳全部保留内存区间的主存大小, 以 MiB 向上取整.
 
     保留区间经设备树交给受调试程序; 主存容不下时 build_default_dtb 报错退出.
-    取值与 mk/memory.mk 的 EMU_RAM_MB 相同, 即 make emu 传给模拟器的主存大小.
+    取值与 mk/memory-defs.mk 的 EMU_RAM_MB 相同, 即 make emu 传给
+    模拟器的主存大小.
     """
     end = cfg.ram_base + cfg.ram_size
     for base, size in cfg.reserved_memory_ranges:

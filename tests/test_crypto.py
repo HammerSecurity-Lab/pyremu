@@ -21,8 +21,7 @@ class TestGenerateToken:
         assert generate_token() != generate_token()
 
     def test_requested_length(self):
-        token = generate_token(8)
-        assert len(token) == 16
+        assert len(generate_token(8)) == 16
 
     def test_non_positive_length_rejected(self):
         with pytest.raises(ValueError):
@@ -32,20 +31,21 @@ class TestGenerateToken:
 
 
 class TestParseToken:
-    def test_valid_hex(self):
-        assert parse_token("0aff") == b"\x0a\xff"
-
-    def test_surrounding_whitespace_stripped(self):
-        assert parse_token("  0AFF\n") == b"\x0a\xff"
-
-    def test_odd_length(self):
-        assert parse_token("abc") is None
-
-    def test_non_hex(self):
-        assert parse_token("zz") is None
-
-    def test_empty_text(self):
-        assert parse_token("") == b""
+    @pytest.mark.parametrize(
+        "inp, exp",
+        [
+            ("0aff", b"\x0a\xff"),
+            ("", b""),
+            ("  0AFF\n", b"\x0a\xff"),
+            ("abc", None),
+            ("zz", None),
+        ],
+    )
+    def test_parse_token(self, inp: str, exp: bytes | None):
+        if exp is None:
+            assert parse_token(inp) is None
+            return
+        assert parse_token(inp) == exp
 
 
 class TestVerifyToken:

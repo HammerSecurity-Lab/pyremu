@@ -23,8 +23,8 @@
 
 #include "enclave_abi.h"
 #include "host_util.h"
-#include "tee_host.h"
 #include "mod_loader.h"
+#include "tee_host.h"
 
 #define HOST_MDID		  0
 #define MAX_ENCLAVE_SLOTS 257
@@ -52,8 +52,8 @@
  * 无需等待大合数分解完毕. */
 #define CFRAC_SMOKE_N "1000000016000000063"
 
-static int fd	  = -1;
-static int g_fail = 0;
+static int fd	   = -1;
+static int g_fail  = 0;
 static int g_quiet = 0;
 
 /* 模块目录由 main 经第二个参数给出; 未给出时 g_has_modules 为假, 应答流程不启用. */
@@ -702,6 +702,27 @@ static uint64_t enter_partitions(uint64_t payload_size) {
 	return round_up(total_span, ENCLAVE_PARTITION_SIZE) / ENCLAVE_PARTITION_SIZE + 1;
 }
 
+/* 实测 CREATE 为管理器分区占用的数量: 以零载荷创建并比对前后的空闲分区.
+ * 该数量由固件的管理器代码与数据分区配置决定, 回归不在编译期复制该配置. */
+static uint64_t measure_man_partitions(void) {
+	struct tee_mem_info before, after;
+	uint64_t id = 0;
+	uint64_t used;
+
+	if (do_get_mem(&before) != 0 || do_create(0, NULL, 0, 0, NULL, &id) != 0) {
+		return 0;
+	}
+	if (do_get_mem(&after) != 0) {
+		do_shutdown(id, 0);
+		return 0;
+	}
+	if (do_shutdown(id, 0) != 0) {
+		return 0;
+	}
+	used = before.free_total - after.free_total;
+	return used;
+}
+
 static void test_mem_pool(
 	const char (*paths)[PATH_MAX_LEN],
 	int count
@@ -711,7 +732,15 @@ static void test_mem_pool(
 		regress_log("mem-pool-setup", 0);
 		return;
 	}
-	printf("[regress] mem baseline avail_total=%lu\n", base.free_total);
+	uint64_t man_parts = measure_man_partitions();
+	if (man_parts == 0) {
+		regress_log("mem-pool-setup", 0);
+		return;
+	}
+	printf(
+		"[regress] mem baseline avail_total=%lu manager_parts=%lu\n",
+		base.free_total, man_parts
+	);
 
 	// 从扫描结果中剔除执行时间过长的载荷, 填充阶段只在其余载荷间循环.
 	char fill_paths[MAX_PAYLOADS][PATH_MAX_LEN];
@@ -770,13 +799,26 @@ static void test_mem_pool(
 			break;
 		}
 
-		uint64_t need = enter_partitions((uint64_t)size);
+		uint64_t need		= enter_partitions((uint64_t)size);
+		uint64_t total_need = need + man_parts;
 		struct tee_mem_info cur;
 		long got	   = do_get_mem(&cur);
 		long create_rc = do_create(0, payload, size, 0, NULL, &id);
 		if (create_rc != 0) {
 			// 池耗尽时 CREATE 返回 -ENOMEM; 拒绝次数反映池满之后的 CREATE 规模.
-			if (got == 0 && create_rc == -ENOMEM && cur.free_total >= need) {
+			// 管理器分区与载荷分区都必须落在同一段连续空闲区间内, 故以
+			// max_contiguous 判定是否存在足够空间, 而不是只看空闲分区总数.
+			if (got == 0 &&
+				create_rc == -ENOMEM &&
+				cur.max_contiguous >= total_need) {
+				if (!contiguity_violated) {
+					printf(
+						"[regress] mem-contiguity: free=%lu max_contiguous=%lu "
+						"need=%lu\n",
+						(unsigned long)cur.free_total,
+						(unsigned long)cur.max_contiguous, (unsigned long)total_need
+					);
+				}
 				contiguity_violated = 1;
 			}
 			if (create_rc == -ENOMEM) {
@@ -825,6 +867,12 @@ static void test_mem_pool(
 		regress_log("mem-shutdown-freed", 0);
 		return;
 	}
+	if (after.free_total != base.free_total) {
+		printf(
+			"[regress] mem-shutdown-freed: before=%lu after=%lu\n", base.free_total,
+			after.free_total
+		);
+	}
 	regress_log("mem-shutdown-freed", after.free_total == base.free_total);
 
 	// 回收后槽位可复用: 再 CREATE 一次成功并 SHUTDOWN.
@@ -844,8 +892,7 @@ int main(
 		g_quiet = 1;
 		argi++;
 	}
-	const char *dir =
-		(argi < argc) ? argv[argi] : "bsp/eval-suites/fn_apps/bin";
+	const char *dir = (argi < argc) ? argv[argi] : "bsp/eval-suites/fn_apps/bin";
 	argi++;
 	const char *modules_dir = (argi < argc) ? argv[argi] : NULL;
 

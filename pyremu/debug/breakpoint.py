@@ -3,9 +3,9 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""BreakpointOps — 断点设置/命中检查/条件评估/子命令分发.
+"""BreakpointOps: 断点设置/命中检查/条件评估/子命令分发.
 
-依赖 DebuggerBase + MemoryOps + SymLookupOps.
+依赖 MemoryOps + SymLookupOps.
 """
 
 import operator
@@ -20,7 +20,7 @@ from pyremu.debug.types import Breakpoint
 from pyremu.debug.utils import INSTR_BP_NAMES, KNOWN_OPCODES
 from pyremu.nexus import decode_fields
 from pyremu.utils.math import check_rv64_addr
-from pyremu.utils.str_aux import hex_addr
+from pyremu.utils.type_aux.string import hex_addr
 from pyremu.utils.wrapper import seize_val_err
 
 # 条件断点的比较符到比较函数
@@ -71,7 +71,7 @@ class BreakpointOps(SharedAttrs):
     """断点管理."""
 
     # ----------------------------------------------------------
-    #  断点缓存 (性能 — 避免每单轮加速执行 Python 侧冗余检查)
+    #  断点缓存 (性能: 避免每单轮加速执行 Python 侧冗余检查)
     # ----------------------------------------------------------
 
     def _refresh_bp_cache(self) -> None:

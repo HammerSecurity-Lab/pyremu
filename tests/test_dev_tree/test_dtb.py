@@ -196,7 +196,7 @@ def test_reserved_memory_empty_no_node():
         fdt.path_offset("/reserved-memory")
         assert False, "/reserved-memory must be absent with empty ranges"
     except libfdt.FdtException:
-        pass  # expected — node not present
+        pass  # expected: node not present
 
 
 # ============================================================
@@ -279,7 +279,9 @@ class TestLoadPlacement:
     RAM_SIZE = 16 * 1024 * 1024
 
     def _emu(self) -> Emulator:
-        return Emulator(harts_num=1, ram_size=self.RAM_SIZE)
+        emu = Emulator(harts_num=1, ram_size=self.RAM_SIZE)
+        emu.config.reserved_memory_ranges = []
+        return emu
 
     def test_dtb_outside_windows_is_rejected(self):
         emu = self._emu()

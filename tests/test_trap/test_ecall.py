@@ -57,7 +57,7 @@ class TestSemihostingEbreak:
     """带 marker 的 semihosting ebreak 须与 native 引擎一致内联服务.
 
     修复前 python 引擎只识别 SYS_EXIT (a0=0x18), SYS_WRITE/SYS_WRITEC 的
-    ebreak 被投递为普通断点 trap — 当固件在持有 console_out_lock 的 M 模式
+    ebreak 被投递为普通断点 trap: 当固件在持有 console_out_lock 的 M 模式
     打印路径内执行 semihosting 写时, 嵌套 trap 使控制台锁无法释放, 造成自旋
     锁死锁. 本类锁定通用 semihosting 服务的回归底线.
     """
@@ -142,7 +142,7 @@ class TestSemihostingEbreak:
         assert hart.pc == self._EBREAK_PC + 8
 
     def test_sys_write_oob_buffer_returns_minus1(self, sh, capfd):
-        """缓冲为 S-mode VA (超出 RAM) -> -1, 不输出 —
+        """缓冲为 S-mode VA (超出 RAM) -> -1, 不输出:
         与 native 越界语义一致."""
         hart, bus = sh
         self._place_ebreak(bus)

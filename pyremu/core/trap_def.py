@@ -42,7 +42,7 @@ TrapType = Enum(
         "LdGuestPageFault",  # 21: 载入 guest-physical 地址页错误
         "VirtualInstruction",  # 22: 虚拟指令 (HLVID emulation)
         "StGuestPageFault",  # 23: 存储 guest-physical 地址页错误
-        # === 中断 (Interrupt) — mcause bit 63 置 1 ===
+        # === 中断 (Interrupt): mcause bit 63 置 1 ===
         "SoftInterrupt",  # 软件中断 (通用)
         "UmodeSoftInterrupt",  # 0: U 模式软件中断
         "SmodeSoftInterrupt",  # 1: S 模式软件中断
@@ -128,22 +128,24 @@ INT_PRIORITY: list[tuple[int, TrapType]] = [
     (1 << 5, TrapType.SmodeTimerInterrupt),  # STI
 ]
 
-# 硬件源管理的 mip 位掩码 (只读位, 反映外部中断信号).
+# 硬件源管理的 mip 位掩码.
 # 这些位在中断检查中必须用硬件当前状态替换, 不能与旧值按位或累加,
 # 否则硬件源撤除后旧位仍留在 mip CSR 中, 引起无限重投递.
 HW_MIP_MASK: int = (
-    INT_SOURCE_MIP_MASK[IntSource.MSI]  # bit 3 — CLINT _msip[hart_id]
-    | INT_SOURCE_MIP_MASK[IntSource.MTI]  # bit 7 — CLINT _mtimecmp
-    | INT_SOURCE_MIP_MASK[IntSource.STI]  # bit 5 — sstc stimecmp 或软件写入
-    | INT_SOURCE_MIP_MASK[IntSource.MEI]  # bit 11 — PLIC
-    | INT_SOURCE_MIP_MASK[IntSource.SEI]  # bit 9 — PLIC
+    INT_SOURCE_MIP_MASK[IntSource.MSI]  # bit 3: CLINT _msip[hart_id]
+    | INT_SOURCE_MIP_MASK[IntSource.MTI]  # bit 7: CLINT _mtimecmp
+    | INT_SOURCE_MIP_MASK[IntSource.STI]  # bit 5: sstc stimecmp 或软件写入
+    | INT_SOURCE_MIP_MASK[IntSource.MEI]  # bit 11: PLIC
+    | INT_SOURCE_MIP_MASK[IntSource.SEI]  # bit 9: PLIC
 )
 
 # S 模式编码, 供中断检查比较特权级数值时免去枚举成员取值.
 MODE_S_VALUE: int = RiscvMode.S.value
 
 
-# 调用序列为 ``slli x0,x0,0x1f; ebreak; srai x0,x0,7``, a0 存放操作码, a1 存放
+# 调用序列为 ``slli x0,x0,0x1f; ebreak; srai x0,x0,7``,
+#   a0 存放操作码,
+#   a1 存放
 # 参数块指针; marker 指令编码与加速执行引擎 handlers/semihosting.rs 的
 # SEMIHOSTING_PRE/POST 一致.
 # 带 marker 的 ebreak 内联服务 SYS_WRITE / SYS_WRITEC / SYS_OPEN / SYS_ISTTY,
@@ -156,7 +158,7 @@ SEMIHOSTING_SYS_EXIT: int = 0x18
 SEMIHOSTING_PRE: int = 0x01F01013  # slli x0, x0, 0x1f
 SEMIHOSTING_POST: int = 0x40705013  # srai x0, x0, 7
 # 加速执行引擎的 semihosting_dispatch 对不可识别的操作码与非法参数一律返回 -1.
-SEMIHOSTING_ERR: int = 0xFFFF_FFFF_FFFF_FFFF  # -1 的 64 位表示
+SEMIHOSTING_ERR: int = 0xFFFF_FFFF_FFFF_FFFF
 
 
 def semihosting_write_stderr(data: bytes) -> None:

@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.utils、pyremu.utils.math 与 pyremu.utils.str_aux."""
+"""
+测试 pyremu.debug.utils、pyremu.utils.math 与 pyremu.utils.type_aux.string.
+"""
 
 import pytest
 
@@ -14,7 +16,7 @@ from pyremu.debug.utils import (
 )
 from pyremu.debugger import Debugger
 from pyremu.utils.math import check_rv64_addr
-from pyremu.utils.str_aux import (
+from pyremu.utils.type_aux.string import (
     fmt_instr_count,
     fmt_size,
     group_order,
@@ -59,6 +61,7 @@ class TestParseSize:
     @pytest.mark.parametrize(
         ("text", "expected"),
         [
+            ("8", 8),
             ("1024", 1024),
             ("512B", 512),
             ("64K", 64 << 10),
@@ -66,6 +69,12 @@ class TestParseSize:
             ("128m", 128 << 20),
             ("128M", 128 << 20),
             ("128MB", 128 << 20),
+            ("123 MB", 123 << 20),
+            ("123 MiB", 123 << 20),
+            ("123 mib", 123 << 20),
+            ("64 kib", 64 << 10),
+            ("123MB", 123 << 20),
+            ("123MiB", 123 << 20),
             ("2G", 2 << 30),
             ("2GB", 2 << 30),
             ("1T", 1 << 40),
@@ -77,6 +86,51 @@ class TestParseSize:
     def test_unknown_unit_raises(self):
         with pytest.raises(ValueError):
             parse_size("128X")
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("0x08000000", 128 << 20),
+            ("0X08000000", 128 << 20),
+            ("0x100000000", 4 << 30),
+            ("4096M", 4 << 30),
+            ("4GB", 4 << 30),
+        ],
+    )
+    def test_hex_and_unit_forms(self, text, expected):
+        assert parse_size(text) == expected
+
+    def test_equivalent_forms_agree(self):
+        """同一尺寸的不同写法两两比较, 全部相等."""
+        groups = (
+            ("0x08000000", "128M", "128MB"),
+            ("0x100000000", "4096M", "4GB"),
+        )
+        for forms in groups:
+            for left_idx, left in enumerate(forms):
+                for right in forms[left_idx + 1 :]:
+                    assert parse_size(left) == parse_size(right)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            "0",
+            "0x0",
+            "-1",
+            "-1M",
+            "+1M",
+            "-0x10",
+            "+0x10",
+            "1.5M",
+            "0x123 MB",
+            "0x123MB",
+            "B",
+        ],
+    )
+    def test_non_positive_or_malformed_raises(self, text):
+        with pytest.raises(ValueError):
+            parse_size(text)
 
 
 class TestFmtInstrCount:

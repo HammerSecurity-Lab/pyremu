@@ -23,7 +23,7 @@ long tee_ioctl_enter(unsigned long arg) {
 
 	struct tee_guest_state guest_state = tee_guest_enter();
 	ret								   = sbi_enclave_ecall_3(
-		SBI_ENCLAVE_ENTER, kargs.enclave_id, kargs.token, kargs.max_seconds
+		SBI_ENCLAVE_EXT_ENTER, kargs.enclave_id, kargs.token, kargs.max_seconds
 	);
 	tee_guest_exit(guest_state);
 

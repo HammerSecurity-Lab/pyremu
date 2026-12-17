@@ -250,7 +250,7 @@ class TestNativeXonlyFetch:
     ) -> tuple[Emulator, object]:
         """构建单 hart 模拟器:
         页表 + 代码 + S 模式飞地入口态 (STIP 立即 pending)."""
-        # MAN_PA=0x8ae00000 偏移 0xae00000 (182 MiB) > 默认 128 MiB RAM —
+        # MAN_PA=0x8ae00000 偏移 0xae00000 (182 MiB) > 默认 128 MiB RAM:
         # 必须扩 RAM 才能覆盖 enclave 池与页表 (对齐 make stress 场景).
         emu = make_test_emu(ram_size=0x1000_0000)
         h = emu.harts[0]
@@ -327,7 +327,7 @@ class TestNativeXonlyFetch:
         # 关闭 STIP 干扰 (stimecmp 设远未来), 专注数据访问
         h.csrs["stimecmp"].val = 1 << 40
         emu.interrupts.clint._mtime = 0
-        # LoadPageFault (bit 13) 委派 S — 否则同步异常投递到 M 模式写
+        # LoadPageFault (bit 13) 委派 S: 否则同步异常投递到 M 模式写
         # mcause/mtval, scause 不更新 (与 runtime 显式委派页错误的配置一致)
         h.csrs["medeleg"].val |= 1 << 13
 

@@ -42,7 +42,7 @@ pub(crate) fn s_file_owns(state: &HartState) -> bool {
 /// 由 IMSIC 文件接管的线路不在此置位, 改由文件摘要给出; 其余线路直接置位.
 /// 传统 PLIC 模式下, 同一边界上的 PLIC 重算随后以仲裁结果覆盖两位, 因此该
 /// 置位只是唤醒提示, 最终取值仍由 PLIC 给出.
-#[inline]
+#[inline(always)]
 pub(crate) fn apply_device_pending(
 	state: &mut HartState,
 	ext_irq: *mut FfiExtIrqCtx,
@@ -50,19 +50,25 @@ pub(crate) fn apply_device_pending(
 	if ext_irq.is_null() || unsafe { (*ext_irq).pending == 0 } {
 		return false;
 	}
+	// 事件标志在本轮结束前保持置位, 已置位的线路不再重复写入.
+	let current = state.mip.load(Ordering::Acquire);
+	let mut pending_bits = 0u64;
 	if s_file_owns(state) {
 		if state.imsic_s.eip_ext_any.load(Ordering::Relaxed) != 0 {
 			sync_imsic_one(state, false);
 		}
-	} else {
-		state.mip.fetch_or(MIP_SEIP, Ordering::AcqRel);
+	} else if current & MIP_SEIP == 0 {
+		pending_bits |= MIP_SEIP;
 	}
 	if m_file_owns(state) {
 		if state.imsic_m.eip_ext_any.load(Ordering::Relaxed) != 0 {
 			sync_imsic_one(state, true);
 		}
-	} else {
-		state.mip.fetch_or(MIP_MEIP, Ordering::AcqRel);
+	} else if current & MIP_MEIP == 0 {
+		pending_bits |= MIP_MEIP;
+	}
+	if pending_bits != 0 {
+		state.mip.fetch_or(pending_bits, Ordering::AcqRel);
 	}
 	true
 }
@@ -73,14 +79,19 @@ pub(crate) fn apply_device_pending(
 /// 以 eip 第 0 字不含 IPI 位为条件.
 #[inline]
 pub(crate) fn clear_stale_files(state: &mut HartState) {
+	if state.imsic_m.present == 0 && state.imsic_s.present == 0 {
+		return;
+	}
+	// 两条线路的位互不影响, 一次读取即可供两处判定.
+	let mip = state.mip.load(Ordering::Acquire);
 	if state.imsic_m.present != 0
-		&& (state.mip.load(Ordering::Acquire) & MIP_MEIP) != 0
+		&& (mip & MIP_MEIP) != 0
 		&& !imsic_line_asserted(&state.imsic_m)
 	{
 		state.mip.fetch_and(!MIP_MEIP, Ordering::AcqRel);
 	}
 	if state.imsic_s.present != 0
-		&& (state.mip.load(Ordering::Acquire) & MIP_SEIP) != 0
+		&& (mip & MIP_SEIP) != 0
 		&& !imsic_line_asserted(&state.imsic_s)
 	{
 		state.mip.fetch_and(!MIP_SEIP, Ordering::AcqRel);

@@ -51,7 +51,7 @@ class TestZbaAddressGeneration:
     """Zba 地址生成指令的 64 位形式."""
 
     @pytest.mark.parametrize(
-        "rs1, rs2, fn3, expect_rd, instr_name",
+        "case",
         [
             # 移位次数由 funct3 区分: rs1=1 时结果为 2/4/8
             (1, 0, 0b010, 2, "sh1add"),
@@ -74,15 +74,8 @@ class TestZbaAddressGeneration:
             ),
         ],
     )
-    def test_zba_rtype(  # noqa: PLR0913, PLR0917 — 参数化测试, 每列一个形参
-        self,
-        hart: Hart,
-        rs1: int,
-        rs2: int,
-        fn3: int,
-        expect_rd: int,
-        instr_name: str,
-    ):
+    def test_zba_rtype(self, hart, case):
+        rs1, rs2, fn3, expect_rd, instr_name = case
         hart.gprs[1] = rs1
         hart.gprs[2] = rs2
         instr = r_type(
@@ -103,7 +96,7 @@ class TestZbaWordAddressGeneration:
     """Zba 的 uw 形式: 只截断 rs1, rs2 取完整值, 结果不做符号扩展."""
 
     @pytest.mark.parametrize(
-        "rs1, rs2, fn7, fn3, expect_rd, instr_name",
+        "case",
         [
             # rs1 的第 32 位至第 63 位被丢弃
             (
@@ -167,16 +160,8 @@ class TestZbaWordAddressGeneration:
             ),
         ],
     )
-    def test_zba_uw_rtype(  # noqa: PLR0913, PLR0917 — 参数化测试, 每列一个形参
-        self,
-        hart: Hart,
-        rs1: int,
-        rs2: int,
-        fn7: int,
-        fn3: int,
-        expect_rd: int,
-        instr_name: str,
-    ):
+    def test_zba_uw_rtype(self, hart, case):
+        rs1, rs2, fn7, fn3, expect_rd, instr_name = case
         hart.gprs[1] = rs1
         hart.gprs[2] = rs2
         instr = r_type(OP32, 3, pack_funct(fn7, fn3), pack_src_regs(1, 2))
@@ -230,7 +215,7 @@ class TestZbsRtype:
     """Zbs 寄存器形式: 移位量取 rs2 的低 6 位."""
 
     @pytest.mark.parametrize(
-        "rs1, rs2, fn7, fn3, expect_rd, instr_name",
+        "case",
         [
             # 第 40 位: 5 位移位量无法表示, 区分 6 位与 5 位实现
             (0, 40, ZBS_FUNCT7_BSET, 0b001, BIT40, "bset"),
@@ -246,16 +231,8 @@ class TestZbsRtype:
             (MASK64, 40, ZBS_FUNCT7_BSET, 0b001, MASK64, "bset"),
         ],
     )
-    def test_zbs_rtype(  # noqa: PLR0913, PLR0917 — 参数化测试, 每列一个形参
-        self,
-        hart: Hart,
-        rs1: int,
-        rs2: int,
-        fn7: int,
-        fn3: int,
-        expect_rd: int,
-        instr_name: str,
-    ):
+    def test_zbs_rtype(self, hart, case):
+        rs1, rs2, fn7, fn3, expect_rd, instr_name = case
         hart.gprs[1] = rs1
         hart.gprs[2] = rs2
         instr = r_type(OP_ALU, 3, pack_funct(fn7, fn3), pack_src_regs(1, 2))
@@ -274,7 +251,7 @@ class TestZbsItype:
     """Zbs 立即数形式: 移位量取 imm 的低 6 位."""
 
     @pytest.mark.parametrize(
-        "rs1, funct6, fn3, shamt, expect_rd, instr_name",
+        "case",
         [
             # 第 40 位: 掩码到 5 位会错误地置第 8 位
             (0, ZBS_FUNCT6_BSETI, 0b001, 40, BIT40, "bseti"),
@@ -294,16 +271,8 @@ class TestZbsItype:
             (0, ZBS_FUNCT6_BSETI, 0b001, 63, 0x8000_0000_0000_0000, "bseti"),
         ],
     )
-    def test_zbs_itype(  # noqa: PLR0913, PLR0917 — 参数化测试, 每列一个形参
-        self,
-        hart: Hart,
-        rs1: int,
-        funct6: int,
-        fn3: int,
-        shamt: int,
-        expect_rd: int,
-        instr_name: str,
-    ):
+    def test_zbs_itype(self, hart, case):
+        rs1, funct6, fn3, shamt, expect_rd, instr_name = case
         hart.gprs[1] = rs1
         imm = (funct6 << 6) | shamt
         hart.exec_instr(i_type(OP_IMM, 3, fn3, 1, imm))

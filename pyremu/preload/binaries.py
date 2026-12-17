@@ -3,23 +3,14 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""已加载二进制的登记与查询.
-
-各装载入口各自登记本次装入的映像, 调试器只经 ``list_images()`` 取汇总结果.
-登记表按模拟器实例隔离, 同一进程内的多个模拟器互不影响.
-"""
+"""已加载二进制的类别、条目与固件区间计算."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
-from weakref import WeakKeyDictionary
 
 from pyremu.utils.parse_bin import FirmwareImage
-
-if TYPE_CHECKING:
-    from pyremu.emulator import Emulator
 
 
 class ImageKind(Enum):
@@ -58,61 +49,6 @@ class LoadedImage:
     @property
     def end(self) -> int:
         return self.start + self.size
-
-
-_REGISTRY: WeakKeyDictionary[
-    Emulator, dict[tuple[ImageKind, int], LoadedImage]
-] = WeakKeyDictionary()
-
-
-def register_image(
-    emu: Emulator,
-    kind: ImageKind,
-    path: str,
-    start: int,
-    size: int,
-) -> None:
-    """登记一个已装入的映像.
-
-    以类别与物理起始地址作为键; 同一位置再次登记时覆盖旧条目, 同一类别的
-    不同位置可以共存, 因而支持多个预加载载荷.
-    """
-    _REGISTRY.setdefault(emu, {})[(kind, start)] = LoadedImage(
-        kind, path, start, size
-    )
-
-
-def get_image(
-    emu: Emulator,
-    kind: ImageKind,
-) -> LoadedImage | None:
-    """取指定类别中物理起始地址最低的映像; 未登记时返回 None."""
-    images = list_images_of_kind(emu, kind)
-    return images[0] if images else None
-
-
-def list_images_of_kind(
-    emu: Emulator,
-    kind: ImageKind,
-) -> list[LoadedImage]:
-    """按物理起始地址列出指定类别的全部映像."""
-    images = [
-        image
-        for (image_kind, _), image in _REGISTRY.get(emu, {}).items()
-        if image_kind is kind
-    ]
-    return sorted(images, key=lambda image: image.start)
-
-
-def list_images(emu: Emulator) -> list[LoadedImage]:
-    """按物理起始地址列出全部已装入映像."""
-    images = _REGISTRY.get(emu, {}).values()
-    return sorted(images, key=lambda image: (image.start, image.end))
-
-
-def clear_images(emu: Emulator) -> None:
-    """清除该模拟器的登记表."""
-    _REGISTRY.pop(emu, None)
 
 
 def firmware_span(

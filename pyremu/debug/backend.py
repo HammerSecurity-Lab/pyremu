@@ -44,6 +44,14 @@ class HartStatus:
     reservation_addr: int
 
 
+@dataclass(frozen=True)
+class StatusSnapshot:
+    """全部 hart 的状态与关机/复位请求."""
+
+    harts: tuple[HartStatus, ...]
+    power_request: PowerRequest | None
+
+
 class TargetBackend(ABC):
     """命令层访问调试目标的接口."""
 
@@ -63,3 +71,19 @@ class TargetBackend(ABC):
     @abstractmethod
     def power_request(self) -> PowerRequest | None:
         """受调试程序请求的关机或复位动作; 没有请求时为 None."""
+
+    @abstractmethod
+    def status_snapshot(self) -> StatusSnapshot:
+        """一次性取得全部 hart 状态与关机/复位请求."""
+
+    @abstractmethod
+    def console_text(self, max_bytes: int = 16384) -> str:
+        """控制台最近输出文本."""
+
+    @abstractmethod
+    def stack_frames(
+        self,
+        hart_id: int = 0,
+        max_frames: int = 32,
+    ) -> list:
+        """指定 hart 的调用栈帧快照."""

@@ -20,12 +20,35 @@ from pyremu.platform import PlatformConfig
 from pyremu.preload import Preloader
 from pyremu.utils import dev_tree
 from pyremu.utils.parse_bin import FirmwareImage
-from pyremu.utils.str_aux import fmt_size
+from pyremu.utils.type_aux.string import fmt_size
 
 # 芯片设备树缺少块设备时补充的节点: 节点名前缀, compatible 与 reg 的大小.
 VIRTIO_BLK_DEVICE = dev_tree.DtDeviceRequest(
     "virtio", "virtio,mmio", VIRTIO_MMIO_SIZE
 )
+
+
+def validate_rootfs_mount(emu: Emulator) -> None:
+    """拒绝在只读块设备上以 rw 挂载.
+
+    块设备打不开可写句柄时回退为只读, 写请求会被设备静默忽略. 内核命令行
+    含 rw 表示本次启动要求可写根文件系统; 不解析 root= 的写法, 因为设备
+    可以用 /dev/vdX、UUID 或 PARTUUID 给出, 只要命令行要求 rw 而本次的
+    块设备只读, 就在启动前明确报告.
+
+    Raises:
+        SystemExit: 块设备只读而命令行要求 rw.
+    """
+    blk = emu.peripherals.get("virtio_blk")
+    if blk is None or not blk.read_only:
+        return
+    if "rw" not in (emu.boot_state.bootargs or "").split():
+        return
+    logger.error(
+        f"块设备镜像不可写: {blk.image_path}; 命令行要求 rw 挂载. "
+        "请把镜像改为当前用户可写, 或把启动参数改为 ro."
+    )
+    sys.exit(1)
 
 
 def default_fdt_addr(
@@ -39,7 +62,7 @@ def default_fdt_addr(
     从引导只读存储器启动时, 设备树随该存储器的镜像位于基址加
     ROM_DTB_OFFSET, 与零阶段引导程序按 _start + 0x10000 算出的地址一致.
     其余情形由模拟器交付设备树, 取 ram_base + ram_size - RAM_DTB_OFFSET,
-    见 mk/memory.mk.
+    见 mk/memory-defs.mk.
     """
     if is_rom_boot:
         return rom_base + configs_gen.ROM_DTB_OFFSET
@@ -53,16 +76,16 @@ def fdt_load_addr(
     """本次启动的设备树装载地址; 不装载设备树时为 None.
 
     --no-fdt 不装载. 给出 --fdt-file 时取文件名后缀的地址, 没有后缀时取
-    default_addr. 给出 --fdt 时取其值, 取值 -1 表示取 default_addr, 取值 0 表示
-    未给出.
+    default_addr. 给出 --fdt-addr 时取其值, 取值 -1 表示取 default_addr,
+    取值 0 表示未给出.
     """
     if ns.no_fdt:
         return None
     if ns.fdt_file:
         parts = ns.fdt_file.rsplit(":", 1)
         return int(parts[1], 0) if len(parts) > 1 else default_addr
-    if ns.fdt:
-        return default_addr if ns.fdt == -1 else ns.fdt
+    if ns.fdt_addr:
+        return default_addr if ns.fdt_addr == -1 else ns.fdt_addr
     return None
 
 
@@ -147,9 +170,12 @@ def setup_preload(
     preloader = Preloader(emu)
     preload_info: list[tuple[int, int]] = []
     for spec in specs:
+        path = Path(spec.path)
+        if not path.is_file():
+            raise ValueError(f"预加载载荷不存在或不是普通文件: {path}")
         size = spec.size
         if size is None:
-            size = Path(spec.path).stat().st_size
+            size = path.stat().st_size
         entry = preloader.inject_file(spec.path, spec.addr, size=size)
         logger.info(
             f"预加载载荷: {spec.path} -> 0x{entry:x} ({fmt_size(size)})"

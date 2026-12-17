@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.status — Hart 状态/CSR Bitfield."""
+"""测试 pyremu.debug.status: Hart 状态/CSR Bitfield."""
 
 import io
 
@@ -29,7 +29,12 @@ class _TestStatusDbg(DbgTestBase, StatusOps):
 
 
 def _make_sdbg(harts_num=1, ram_size=0x10000):
-    emu = Emulator(harts_num=harts_num, ram_size=ram_size, prog_cnt=0x1000)
+    emu = Emulator(
+        harts_num=harts_num,
+        ram_size=ram_size,
+        ram_base=0,
+        prog_cnt=0x1000,
+    )
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestStatusDbg(emu, hart_id=0)
 

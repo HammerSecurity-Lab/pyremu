@@ -13,7 +13,7 @@ from pyremu.disasm.common import (
     UNKNOWN,
 )
 from pyremu.utils.mask import mask64
-from pyremu.utils.str_aux import fmt_addr
+from pyremu.utils.type_aux.string import fmt_addr
 
 
 def dis_branch(instr: int, pc: int) -> str:

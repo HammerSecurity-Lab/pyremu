@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.sym.model — 模块选取、地址换算与状态文本."""
+"""测试 pyremu.debug.sym.model: 模块选取、地址换算与状态文本."""
 
 from __future__ import annotations
 

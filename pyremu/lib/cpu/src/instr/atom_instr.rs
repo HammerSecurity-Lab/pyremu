@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::consts::exit_reason;
 use crate::instr::handlers::{
 	lr_check, lr_clear_all, lr_set, pmp_ok, PmpAccess, EXIT_SENTINEL,
 };
@@ -10,7 +11,7 @@ use crate::mem::translate::{
 };
 use crate::shared::StopInfo;
 use crate::state::read_gpr;
-use crate::state::{exit_reason, HartState};
+use crate::state::HartState;
 use crate::trap::{deliver_illegal_instruction, deliver_trap, exc_code, mcause_val};
 
 pub(crate) fn atomic_minmax_u32(atomic: &AtomicU32, funct5: u8, rs2: u32) -> u64 {
@@ -314,9 +315,8 @@ pub(crate) fn handle_amo_concurrent_dispatch(
 		return EXIT_SENTINEL;
 	}
 
-	let advance = handle_amo_concurrent(
-		state, funct5, f.func3, rs2_val, f.rd, tr.pa, exec,
-	);
+	let advance =
+		handle_amo_concurrent(state, funct5, f.func3, rs2_val, f.rd, tr.pa, exec);
 
 	if advance == EXIT_SENTINEL {
 		let info = StopInfo {

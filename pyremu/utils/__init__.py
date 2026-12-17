@@ -4,6 +4,7 @@
 
 """工具函数: 文件操作, 错误处理, 固件解析, 格式化."""
 
+from pyremu.utils.checksum import checksum16
 from pyremu.utils.file_ops import (
     get_abs_filename_arr_from_dir,
     is_file,
@@ -16,7 +17,7 @@ from pyremu.utils.parse_bin import (
     FirmwareSegment,
     parse_firmware,
 )
-from pyremu.utils.str_aux import dye_hexdump, fmt_addr, fmt_hexdump
+from pyremu.utils.type_aux.string import dye_hexdump, fmt_addr, fmt_hexdump
 from pyremu.utils.wrapper import (
     die_if_err,
     print_exc_on_err,
@@ -28,6 +29,7 @@ from pyremu.utils.wrapper import (
 __all__ = [
     "FirmwareImage",
     "FirmwareSegment",
+    "checksum16",
     "detect_format",
     "die_if_err",
     "dye_hexdump",

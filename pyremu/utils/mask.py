@@ -1,6 +1,6 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
-"""位宽掩码 — 将任意精度 Python int 截断为硬件位宽.
+"""位宽掩码: 将任意精度 Python int 截断为硬件位宽.
 
 Python 的任意精度整数在右移等运算中可能产生超大值,
 与 64-bit / 32-bit 硬件语义不一致。

@@ -12,21 +12,21 @@ APLIC 将传统有线中断 (level/edge-triggered) 转换为 MSI 消息，
 
 
     +0x0000            domaincfg
-    +0x0004 + (i-1)*4  sourcecfg[i]   — SM 触发类型 (0=inactive, 4=edge_rise,
+    +0x0004 + (i-1)*4  sourcecfg[i]  : SM 触发类型 (0=inactive, 4=edge_rise,
                                         5=edge_fall, 6=level_high, 7=level_low)
     +0x1bc0            mmsicfgaddr / +0x1bc4 mmsicfgaddrH
     +0x1bc8            smsicfgaddr / +0x1bcc smsicfgaddrH
-    +0x1c00            setip          — 置 pending 位图
-    +0x1cdc            setipnum       — 单源置 pending
-    +0x1d00            clrip          — 清 pending 位图
+    +0x1c00            setip         : 置 pending 位图
+    +0x1cdc            setipnum      : 单源置 pending
+    +0x1d00            clrip         : 清 pending 位图
     +0x1ddc            clripnum
-    +0x1e00            setie          — 置 enable 位图
+    +0x1e00            setie         : 置 enable 位图
     +0x1edc            setienum
-    +0x1f00            clrie          — 清 enable 位图
+    +0x1f00            clrie         : 清 enable 位图
     +0x1fdc            clrienum
-    +0x2000            setipnum_le    — 单源置 pending (小端, 供 EOI retrigger)
+    +0x2000            setipnum_le   : 单源置 pending (小端, 供 EOI retrigger)
     +0x3000            genmsi
-    +0x3004 + (i-1)*4  target[i]      — hart_idx << 18 | guest_idx << 12 | eiid
+    +0x3004 + (i-1)*4  target[i]     : hart_idx << 18 | guest_idx << 12 | eiid
     +0x4000            IDC 结构 (MSI 模式不使用)
 """
 
@@ -71,7 +71,7 @@ from pyremu.utils.mask import mask32
 
 
 class APLIC(Device):
-    """RISC-V AIA APLIC — 把有线中断转换为 MSI 消息, 按 MSI 投递模式工作。
+    """RISC-V AIA APLIC: 把有线中断转换为 MSI 消息, 按 MSI 投递模式工作。
 
     外设调用 ``set_irq(source_num, level)`` 时, 依据 ``sourcecfg`` 的 SM 触发
     类型更新 pending, 并在 pending & enabled & domaincfg.IE 时经 ``target``
@@ -103,7 +103,7 @@ class APLIC(Device):
         self._domaincfg: int = APLIC_DOMAINCFG_IE  # IE=1 (默认使能)
 
         # 并发安全: 外设线程经 set_irq 写 state, 主线程经 read/write 读/写
-        # sourcecfg/target/state — 共享状态访问需互斥.
+        # sourcecfg/target/state: 共享状态访问需互斥.
         # 锁顺序 APLIC -> IMSIC, 不得反向.
         self._lock = threading.Lock()
 
@@ -352,7 +352,7 @@ class APLIC(Device):
         elif APLIC_CLRIENUM <= offset < APLIC_CLRIENUM + 4:
             self._state[val] &= ~APLIC_STATE_ENABLED
         elif APLIC_SETIPNUM_LE <= offset < APLIC_SETIPNUM_LE + 4:
-            # 小端 setipnum — EOI retrigger (AIA §4.9.2): 仅源仍有效时置 pending
+            # 小端 setipnum: EOI retrigger (AIA §4.9.2): 仅源仍有效时置 pending
             if self._set_pending(val, True):
                 self._deliver_from_source(val)
 

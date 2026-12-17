@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""模拟硬件随机数生成器 (CRNG) — ``pyremu,crng``.
+"""模拟硬件随机数生成器 (CRNG): ``pyremu,crng``.
 
 为受调试程序提供运行期熵源, 与 ``/chosen/rng-seed`` 的引导期种子互补:
 前者只在开机时初始化内核 CRNG, 本设备则可在任意时刻被固件/内核读取,
@@ -39,16 +39,18 @@ from pyremu.peripheral.consts import (
     CRNG_REG_STATUS,
     CRNG_STATUS_READY,
 )
+from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.semantic import PeripheralModel
+from pyremu.utils.file_ops import ACCESS_READ_ONLY
 
 
 class CRNG(Device):
-    """模拟硬件随机数生成器 — 纯被动 MMIO 设备."""
+    """模拟硬件随机数生成器: 纯被动 MMIO 设备."""
 
     def __init__(
         self,
         base: int = 0x1000_6000,
         size: int = 0x1000,
-        *,
         seed: int | None = None,
     ) -> None:
         self.base_addr = base
@@ -66,8 +68,6 @@ class CRNG(Device):
         if self._rand is None:
             return os.urandom(n)
         return self._rand.getrandbits(n * 8).to_bytes(n, "little")
-
-    # ---- Device 接口 ----
 
     def read(
         self,
@@ -88,3 +88,54 @@ class CRNG(Device):
         data: bytes,
     ) -> None:
         return None
+
+
+class CRNGModel(PeripheralModel):
+    """硬件随机数生成器的模型."""
+
+    name = "crng"
+    description = "硬件随机数生成器"
+
+    def registers(self) -> tuple[Register, ...]:
+        return (
+            Register(
+                "data",
+                CRNG_REG_DATA,
+                access=ACCESS_READ_ONLY,
+                description="随机数数据",
+            ),
+            Register(
+                "status",
+                CRNG_REG_STATUS,
+                access=ACCESS_READ_ONLY,
+                reset=CRNG_STATUS_READY,
+                description="状态",
+            ),
+            Register(
+                "id",
+                CRNG_REG_ID,
+                access=ACCESS_READ_ONLY,
+                reset=CRNG_DEVICE_ID,
+                description="设备标识",
+            ),
+        )
+
+    def fields(self) -> tuple[RegisterField, ...]:
+        return (
+            RegisterField(
+                "status_ready",
+                "status",
+                0,
+                1,
+                ACCESS_READ_ONLY,
+                "随机数就绪标志",
+            ),
+            RegisterField(
+                "id_value",
+                "id",
+                0,
+                32,
+                ACCESS_READ_ONLY,
+                "设备标识取值",
+            ),
+        )

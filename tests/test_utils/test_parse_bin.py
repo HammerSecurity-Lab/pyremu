@@ -24,7 +24,7 @@ from pyremu.utils.parse_bin import (
 )
 
 # ============================================================
-#  detect_format — 魔数检测
+# 魔数检测
 # ============================================================
 
 
@@ -176,7 +176,7 @@ class TestParseElf:
             for seg in img.segments:
                 assert isinstance(seg, FirmwareSegment)
                 assert seg.vaddr >= 0
-                # .bss 段 filesz=0, memsz>0 — data 为空是合法的
+                # .bss 段 filesz=0, memsz>0: data 为空是合法的
                 assert seg.memsz >= len(seg.data)
                 if len(seg.data) == 0:
                     assert seg.memsz > 0, (

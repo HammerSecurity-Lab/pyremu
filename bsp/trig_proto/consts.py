@@ -1,0 +1,80 @@
+# SPDX-LICENSE-IDENTIFIER: MIT
+"""协议测试端点、传输与构建路径常量."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pyremu import configs_gen
+
+VIRTIO_NET0_BASE = 0x1000_7000
+VIRTIO_NET0_IRQ = 2
+POWER_BASE = 0x1000_8000
+SERIAL_BASE = 0x1000_1000
+SPI_BASE = 0x1000_2000
+DEFAULT_PORT = 12345
+DEFAULT_BYTES = 1 << 20
+DEFAULT_READY_TIMEOUT_S = 120.0
+DEFAULT_IDLE_TIMEOUT_S = 10.0
+COMPLETION_IDLE_GRACE_S = 2.0
+DEFAULT_SEMANTIC_TIMEOUT_S = 5.0
+DEFAULT_REORDER_WINDOW = 64
+DEFAULT_ETH_CHUNK_SIZE = 1400
+DEFAULT_CHUNK_SIZES = {
+    "tcp": 65536,
+    "hci": 512,
+    "ieee802154": 64,
+}
+DEFAULT_TX_MAC = bytes.fromhex("020000000001")
+DEFAULT_RX_MAC = bytes.fromhex("020000000002")
+DEFAULT_TX_IP = "10.0.0.1"
+DEFAULT_RX_IP = "10.0.0.2"
+DEFAULT_NETMASK = "255.255.255.0"
+DEFAULT_RAM_MB = 128
+ETH_PROTOCOLS = ("eth", "ipv4", "ipv6", "tcp", "udp")
+PROTOCOLS = (*ETH_PROTOCOLS, "hci", "ieee802154")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+OUTPUT_DIR = Path(configs_gen.PROTO_PAYLOAD_DIR)
+LOADER_INITRD = Path(configs_gen.PROTO_LOADER_INITRD)
+LOADER_VERSION = 1
+LOADER_HEADER_SIZE = 512
+LOADER_CONFIG_OFFSET = 256 * 1024 * 1024
+LOADER_PAYLOAD_OFFSET = LOADER_CONFIG_OFFSET + LOADER_HEADER_SIZE
+LOADER_MAX_PAYLOAD = 4 * 1024 * 1024
+DISK_IMAGE_SIZE = LOADER_PAYLOAD_OFFSET + LOADER_MAX_PAYLOAD
+RUN_OUTPUT_DIR = Path(configs_gen.PROTO_OUTPUT_DIR)
+DEFAULT_SNAPSHOT_DIR = Path(configs_gen.PROTO_SNAPSHOT_DIR)
+DEFAULT_CORPUS_DIR = Path(configs_gen.PROTO_CORPUS_DIR)
+DEFAULT_SEED_DIR = Path(configs_gen.PROTO_SEED_DIR)
+DEFAULT_FIRMWARE = Path(configs_gen.PROTO_FIRMWARE)
+DEFAULT_KERNEL = Path(configs_gen.PROTO_KERNEL)
+DEFAULT_BOOTARGS = "earlycon=sbi console=ttySIF0 irqaffinity=0 rdinit=/init"
+ROLES = ("tx", "rx")
+CONNECT_TIMEOUT_S = 30.0
+READY_MARKER = {"tx": "TX interface ready", "rx": "RX interface ready"}
+STOP_TIMEOUT_S = 5.0
+SNAPSHOT_STATE_VERSION = 2
+CPIO_HEADER_SIZE = 110
+CPIO_MAGIC = (b"070701", b"070702")
+CPIO_HEX_WIDTH = 8
+CPIO_FILESIZE_OFFSET = 6 + 6 * CPIO_HEX_WIDTH
+CPIO_NAMESIZE_OFFSET = 6 + 11 * CPIO_HEX_WIDTH
+RESULT_DIR = "results"
+DIFFERENCES_FILE = "differences.txt"
+DIFF_CHUNK_BYTES = 1 << 16
+MAX_DIFF_RANGES = 256
+SCRATCH_ROUND = ".current-round"
+CRASH_OUTPUT_DIR = "crashes"
+ANSI_WARN = "\033[1;33m"
+ANSI_RESET = "\033[0m"
+DIFF_PRINT_LIMIT = 20
+CRASH_MARKERS = (
+    "Kernel panic",
+    "Oops",
+    "Unable to handle kernel",
+    "Internal error",
+    "sbi_trap_error",
+    "BUG: unable to handle",
+    "general protection fault",
+    "Fatal exception",
+)

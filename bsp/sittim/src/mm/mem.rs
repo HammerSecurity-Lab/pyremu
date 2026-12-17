@@ -9,9 +9,9 @@
 use crate::constants::*;
 use crate::context::{self, PoolDesc};
 use crate::ecall_aux;
-use crate::trap::hang;
 use crate::paging;
 use crate::prim::arith::{align_down, align_up};
+use crate::trap::hang;
 
 //  页池初始化
 
@@ -285,7 +285,11 @@ pub fn install_signal_trampoline() -> bool {
 	) {
 		return false;
 	}
-	paging::set_leaf_flags(TRAMPOLINE_VA, flags)
+	if !paging::set_leaf_flags(TRAMPOLINE_VA, flags) {
+		return false;
+	}
+	paging::fence_i();
+	true
 }
 
 /// 将用户 argv 从 PA 映射到 U-mode VA。///

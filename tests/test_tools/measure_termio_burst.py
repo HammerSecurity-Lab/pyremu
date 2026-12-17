@@ -97,8 +97,7 @@ def burst(master: int) -> dict[str, float]:
     }
 
 
-def run_once(aia: bool) -> dict[str, object]:  # noqa: PLR0915
-    """完成一次启动与三个阶段, 返回各阶段统计."""
+def _start_session(aia: bool):
     args = ["make", "emu-linux-sh", "ram=3G"]
     if aia:
         args.insert(1, "PYREMU_AIA=1")
@@ -112,62 +111,85 @@ def run_once(aia: bool) -> dict[str, object]:  # noqa: PLR0915
         close_fds=True,
     )
     os.close(slave)
+    return master, proc
+
+
+def _stop_session(master, proc) -> None:
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait(timeout=5)
+    try:
+        os.close(master)
+    except OSError:
+        pass
+
+
+def _boot_to_shell(master, result) -> bool:
+    if not wait_for(master, b"rvdbg", BOOT_TIMEOUT):
+        result["error"] = "no rvdbg"
+        return False
+    time.sleep(0.5)
+    os.write(master, b"c\n")
+    if not wait_for(master, b"(none)#", BOOT_TIMEOUT):
+        result["error"] = "no shell"
+        return False
+    time.sleep(0.5)
+    drain(master, 0.5)
+    os.write(master, b"echo WARM\n")
+    time.sleep(0.5)
+    drain(master, 0.5)
+    return True
+
+
+def _collect_diagnostics(master, result) -> None:
+    if os.environ.get("DUMP_IRQ") == "1":
+        os.write(master, b"cat /proc/interrupts; echo IRQEND\n")
+        time.sleep(2.0)
+        result["interrupts"] = drain(master, 0.5).decode("utf-8", "replace")[
+            -3000:
+        ]
+    if os.environ.get("PIN_UART") == "1":
+        os.write(
+            master,
+            b"echo 0 > /proc/irq/12/smp_affinity_list; "
+            b"taskset -p 1 1; echo PINNED\n",
+        )
+        time.sleep(1.0)
+        drain(master, 0.5)
+
+
+def _measure_phases(master) -> dict:
+    phases = {}
+    phases["burst1"] = burst(master)
+    time.sleep(PAUSE_SEC)
+    drain(master, 0.2)
+    phases["burst2_after_pause"] = burst(master)
+    time.sleep(0.2)
+    phases["burst3"] = burst(master)
+    return phases
+
+
+def run_once(aia: bool) -> dict[str, object]:
+    """完成一次启动与三个阶段, 返回各阶段统计."""
+    master, proc = _start_session(aia)
     result: dict[str, object] = {"mode": "aia" if aia else "legacy"}
     try:
-        if not wait_for(master, b"rvdbg", BOOT_TIMEOUT):
-            result["error"] = "no rvdbg"
+        if not _boot_to_shell(master, result):
             return result
-        time.sleep(0.5)
-        os.write(master, b"c\n")
-        if not wait_for(master, b"(none)#", BOOT_TIMEOUT):
-            result["error"] = "no shell"
-            return result
-        time.sleep(0.5)
-        drain(master, 0.5)
-        os.write(master, b"echo WARM\n")
-        time.sleep(0.5)
-        drain(master, 0.5)
-        if os.environ.get("DUMP_IRQ") == "1":
-            os.write(master, b"cat /proc/interrupts; echo IRQEND\n")
-            time.sleep(2.0)
-            result["interrupts"] = drain(master, 0.5).decode(
-                "utf-8", "replace"
-            )[-3000:]
-        if os.environ.get("PIN_UART") == "1":
-            os.write(
-                master,
-                b"echo 0 > /proc/irq/12/smp_affinity_list; "
-                b"taskset -p 1 1; echo PINNED\n",
-            )
-            time.sleep(1.0)
-            drain(master, 0.5)
-
-        phases = {}
-        phases["burst1"] = burst(master)
-        time.sleep(PAUSE_SEC)
-        drain(master, 0.2)
-        phases["burst2_after_pause"] = burst(master)
-        time.sleep(0.2)
-        phases["burst3"] = burst(master)
-        result["phases"] = phases
+        _collect_diagnostics(master, result)
+        result["phases"] = _measure_phases(master)
         return result
     finally:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except OSError:
-                pass
-            proc.wait(timeout=5)
-        try:
-            os.close(master)
-        except OSError:
-            pass
+        _stop_session(master, proc)
 
 
 def main() -> int:

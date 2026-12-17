@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""L2 cache stress tests — simulate firmware access patterns (DTB + BSS
+"""L2 cache stress tests: simulate firmware access patterns (DTB + BSS
 memset)."""
 
 from pyremu.memory.l2cache import L2Cache
@@ -71,14 +71,14 @@ class TestCacheEvictionIntegrity:
 
         # Write data at 0x0000 (set 0, way 0)
         l2.write(0x0000, b"\xfe\xed\xfa\xce\xca\xfe\xbe\xef")
-        # Write data at 0x0040 (same set, way 1) — fills both ways
+        # Write data at 0x0040 (same set, way 1): fills both ways
         l2.write(0x0040, b"\x11" * 8)
-        # Now write at 0x0080 (same set) — must evict way 0 (or 1)
+        # Now write at 0x0080 (same set): must evict way 0 (or 1)
         l2.write(0x0080, b"\x22" * 8)
-        # Write at 0x00C0 — must evict the other way
+        # Write at 0x00C0: must evict the other way
         l2.write(0x00C0, b"\x33" * 8)
 
-        # Now re-read 0x0000 — should be a miss, load from RAM (writeback data)
+        # Now re-read 0x0000: should be a miss, load from RAM (writeback data)
         data = l2.read(0x0000, 8)
         assert data == b"\xfe\xed\xfa\xce\xca\xfe\xbe\xef", (
             f"Dirty eviction failed: expected FEEDFACECAFEBEEF, "

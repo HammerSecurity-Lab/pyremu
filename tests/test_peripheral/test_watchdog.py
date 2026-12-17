@@ -119,8 +119,7 @@ def _emu_cfg(harts_num: int, watchdog_base: int) -> PlatformConfig:
         gpio_base=0,
         crng_base=0,
         virtio_blk_base=0,
-        virtio_net_s_base=0,
-        virtio_net_m_base=0,
+        slots=(),
         watchdog_base=watchdog_base,
     )
 
@@ -325,35 +324,32 @@ class TestWatchdogIrq:
 
 
 class TestWatchdogNoMsip:
-    """到期不写 CLINT 的 msip — 旧实现向等待中的 hart 注入核间中断."""
+    """到期不写 CLINT 的 msip: 旧实现向等待中的 hart 注入核间中断."""
 
-    def test_expiry_leaves_clint_msip_clear(self, monkeypatch):
+    def test_expiry_leaves_clint_msip_clear(self, monkeypatch, emu_factory):
         """到期只拉高中断线, 各 hart 的 msip 保持为 0, 也不调用 send_ipi."""
         cfg = _emu_cfg(2, WDOG_BASE)
-        emu = Emulator(cfg, bootargs="console=ttySIF0")
-        try:
-            wdog = emu.peripherals.get("watchdog")
-            assert wdog is not None
-            wdog.stop()
-            ipis: list[int] = []
-            msip_writes: list[int] = []
-            monkeypatch.setattr(emu.interrupts.clint, "send_ipi", ipis.append)
-            monkeypatch.setattr(
-                emu.interrupts.clint,
-                "write",
-                lambda offset, data: msip_writes.append(offset),
-            )
-            emu.bus.write(WDOG_BASE + WDOG_TIMEOUT, struct.pack("<I", 1))
-            emu.bus.write(WDOG_BASE + WDOG_CTRL, struct.pack("<I", CTRL_ENABLE))
-            wdog.tick(time.monotonic_ns() + 1_000_000)
-            assert ipis == []
-            assert msip_writes == []
-            for hart_id in range(cfg.harts_num):
-                msip = emu.interrupts.clint.read(hart_id * MSIP_STRIDE, 4)
-                assert not int.from_bytes(msip, "little") & 1
-            assert not hasattr(wdog, "_clint")
-        finally:
-            emu.close()
+        emu = emu_factory(cfg, bootargs="console=ttySIF0")
+        wdog = emu.peripherals.get("watchdog")
+        assert wdog is not None
+        wdog.stop()
+        ipis: list[int] = []
+        msip_writes: list[int] = []
+        monkeypatch.setattr(emu.interrupts.clint, "send_ipi", ipis.append)
+        monkeypatch.setattr(
+            emu.interrupts.clint,
+            "write",
+            lambda offset, data: msip_writes.append(offset),
+        )
+        emu.bus.write(WDOG_BASE + WDOG_TIMEOUT, struct.pack("<I", 1))
+        emu.bus.write(WDOG_BASE + WDOG_CTRL, struct.pack("<I", CTRL_ENABLE))
+        wdog.tick(time.monotonic_ns() + 1_000_000)
+        assert ipis == []
+        assert msip_writes == []
+        for hart_id in range(cfg.harts_num):
+            msip = emu.interrupts.clint.read(hart_id * MSIP_STRIDE, 4)
+            assert not int.from_bytes(msip, "little") & 1
+        assert not hasattr(wdog, "_clint")
 
 
 class TestWatchdogThread:
@@ -374,17 +370,15 @@ class TestWatchdogThread:
         dev.stop()
         assert not dev.is_running
 
-    def test_thread_starts_on_first_enable(self):
+    def test_thread_starts_on_first_enable(self, emu_factory):
         """未使能时不创建守护线程; 首次使能后才启动."""
-        emu = Emulator(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
-        try:
-            wdog = emu.peripherals.get("watchdog")
-            assert wdog is not None
-            assert not wdog.is_running
-            emu.bus.write(WDOG_BASE + WDOG_CTRL, struct.pack("<I", CTRL_ENABLE))
-            assert wdog.is_running
-        finally:
-            emu.close()
+        emu = emu_factory(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
+        wdog = emu.peripherals.get("watchdog")
+        assert wdog is not None
+        assert not wdog.is_running
+        emu.bus.write(WDOG_BASE + WDOG_CTRL, struct.pack("<I", CTRL_ENABLE))
+        assert wdog.is_running
+        emu.close()
         assert not wdog.is_running
 
     def test_emulator_close_stops_thread(self):
@@ -398,88 +392,73 @@ class TestWatchdogThread:
 class TestWatchdogAssembly:
     """Emulator 装配与 DTB 节点."""
 
-    def test_emulator_registers_device(self):
+    def test_emulator_registers_device(self, emu_factory):
         """基址非 0 时经 Bus 读写落到设备."""
-        emu = Emulator(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
-        try:
-            assert emu.peripherals.get("watchdog") is not None
-            assert emu.bus.is_device_addr(WDOG_BASE)
-            emu.bus.write(WDOG_BASE + WDOG_TIMEOUT, struct.pack("<I", 12))
-            assert emu.bus.read(WDOG_BASE + WDOG_TIMEOUT, 4) == struct.pack(
-                "<I", 12
-            )
-        finally:
-            emu.close()
+        emu = emu_factory(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
+        assert emu.peripherals.get("watchdog") is not None
+        assert emu.bus.is_device_addr(WDOG_BASE)
+        emu.bus.write(WDOG_BASE + WDOG_TIMEOUT, struct.pack("<I", 12))
+        assert emu.bus.read(WDOG_BASE + WDOG_TIMEOUT, 4) == struct.pack(
+            "<I", 12
+        )
 
-    def test_zero_base_disables_device(self):
+    def test_zero_base_disables_device(self, emu_factory):
         """基址为 0 时不创建设备, 设备树中也没有对应节点."""
-        emu = Emulator(_emu_cfg(1, 0), bootargs="console=ttySIF0")
-        try:
-            assert emu.peripherals.get("watchdog") is None
-            assert "watchdog" not in emu.peripherals
-            assert not emu.bus.is_device_addr(0)
-            fdt = libfdt.Fdt(emu.build_default_dtb())
-            with pytest.raises(libfdt.FdtException):
-                fdt.path_offset(f"/soc/watchdog@{WDOG_BASE:x}")
-        finally:
-            emu.close()
+        emu = emu_factory(_emu_cfg(1, 0), bootargs="console=ttySIF0")
+        assert emu.peripherals.get("watchdog") is None
+        assert "watchdog" not in emu.peripherals
+        assert not emu.bus.is_device_addr(0)
+        fdt = libfdt.Fdt(emu.build_default_dtb())
+        with pytest.raises(libfdt.FdtException):
+            fdt.path_offset(f"/soc/watchdog@{WDOG_BASE:x}")
 
-    def test_dtb_node_describes_device(self):
+    def test_dtb_node_describes_device(self, emu_factory):
         """节点含 compatible、status、reg、clock-frequency 与 hart 数."""
-        emu = Emulator(_emu_cfg(2, WDOG_BASE), bootargs="console=ttySIF0")
-        try:
-            fdt = libfdt.Fdt(emu.build_default_dtb())
-            node = fdt.path_offset(f"/soc/watchdog@{WDOG_BASE:x}")
-            assert node >= 0
-            assert bytes(fdt.getprop(node, "compatible")) == (
-                b"pyremu,hart-watchdog-1.0\x00"
-            )
-            assert bytes(fdt.getprop(node, "status")) == b"okay\x00"
-            base_hi, base_lo, size_hi, size_lo = struct.unpack(
-                ">IIII", bytes(fdt.getprop(node, "reg"))
-            )
-            assert (base_hi << 32) | base_lo == WDOG_BASE
-            assert (size_hi << 32) | size_lo == 2 * WDOG_STRIDE
-            clock = int.from_bytes(
-                bytes(fdt.getprop(node, "clock-frequency")), "big"
-            )
-            assert clock == TIMER_FREQ
-            nums = int.from_bytes(
-                bytes(fdt.getprop(node, "pyremu,num-harts")), "big"
-            )
-            assert nums == 2
-        finally:
-            emu.close()
+        emu = emu_factory(_emu_cfg(2, WDOG_BASE), bootargs="console=ttySIF0")
+        fdt = libfdt.Fdt(emu.build_default_dtb())
+        node = fdt.path_offset(f"/soc/watchdog@{WDOG_BASE:x}")
+        assert node >= 0
+        assert bytes(fdt.getprop(node, "compatible")) == (
+            b"pyremu,hart-watchdog-1.0\x00"
+        )
+        assert bytes(fdt.getprop(node, "status")) == b"okay\x00"
+        base_hi, base_lo, size_hi, size_lo = struct.unpack(
+            ">IIII", bytes(fdt.getprop(node, "reg"))
+        )
+        assert (base_hi << 32) | base_lo == WDOG_BASE
+        assert (size_hi << 32) | size_lo == 2 * WDOG_STRIDE
+        clock = int.from_bytes(
+            bytes(fdt.getprop(node, "clock-frequency")), "big"
+        )
+        assert clock == TIMER_FREQ
+        nums = int.from_bytes(
+            bytes(fdt.getprop(node, "pyremu,num-harts")), "big"
+        )
+        assert nums == 2
 
-    def test_dtb_interrupts_extended_legacy(self):
+    def test_dtb_interrupts_extended_legacy(self, emu_factory):
         """legacy 模式下中断父节点后接一个单元格的中断源编号."""
-        emu = Emulator(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
-        try:
-            fdt = libfdt.Fdt(emu.build_default_dtb())
-            node = fdt.path_offset(f"/soc/watchdog@{WDOG_BASE:x}")
-            cells = struct.unpack(
-                ">II", bytes(fdt.getprop(node, "interrupts-extended"))
-            )
-            assert cells[1] == WATCHDOG_IRQ
-        finally:
-            emu.close()
+        emu = emu_factory(_emu_cfg(1, WDOG_BASE), bootargs="console=ttySIF0")
+        fdt = libfdt.Fdt(emu.build_default_dtb())
+        node = fdt.path_offset(f"/soc/watchdog@{WDOG_BASE:x}")
+        cells = struct.unpack(
+            ">II", bytes(fdt.getprop(node, "interrupts-extended"))
+        )
+        assert cells[1] == WATCHDOG_IRQ
 
-    def test_dtb_interrupts_extended_aia(self, make_aia_config):
+    def test_dtb_interrupts_extended_aia(self, make_aia_config, emu_factory):
         """AIA 模式下中断父节点后接中断源编号与电平触发标志."""
         cfg = make_aia_config()
         cfg.periph.uart_base = 0
         cfg.periph.watchdog_base = WDOG_BASE
-        emu = Emulator(cfg, bootargs="console=ttySIF0")
-        try:
-            fdt = libfdt.Fdt(emu.build_default_dtb())
-            node = fdt.path_offset(f"/soc/watchdog@{WDOG_BASE:x}")
-            cells = struct.unpack(
-                ">III", bytes(fdt.getprop(node, "interrupts-extended"))
-            )
-            assert cells[1] == WATCHDOG_IRQ
-            assert cells[2] == 0x4
-        finally:
-            emu.close()
+        emu = emu_factory(cfg, bootargs="console=ttySIF0")
+        fdt = libfdt.Fdt(emu.build_default_dtb())
+        node = fdt.path_offset(f"/soc/watchdog@{WDOG_BASE:x}")
+        cells = struct.unpack(
+            ">III", bytes(fdt.getprop(node, "interrupts-extended"))
+        )
+        assert cells[1] == WATCHDOG_IRQ
+        assert cells[2] == 0x4
 
     def test_default_watchdog_base_follows_build_config(self):
         """默认基址取自按项目编译选项生成的常量, 取 0 即默认不注册该设备."""

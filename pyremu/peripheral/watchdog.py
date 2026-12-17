@@ -33,12 +33,15 @@ from pyremu.peripheral.consts import (
     WATCHDOG_STRIDE,
     WATCHDOG_TIMEOUT,
 )
+from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.semantic import PeripheralModel
+from pyremu.utils.file_ops import ACCESS_READ_ONLY, ACCESS_WRITE_ONLY
 from pyremu.utils.mask import mask32
 from pyremu.utils.tick import ns_to_ticks, ticks_to_ns
 
 
 class HartWatchdog(Device):
-    """多 hart 看门狗 — 每个 hart 一段倒计数器, 到期经中断控制器投递中断."""
+    """多 hart 看门狗: 每个 hart 一段倒计数器, 到期经中断控制器投递中断."""
 
     def __init__(
         self,
@@ -282,3 +285,96 @@ class HartWatchdog(Device):
             if self._is_atexit_registered:
                 atexit.unregister(self.stop)
                 self._is_atexit_registered = False
+
+
+class WatchdogModel(PeripheralModel):
+    """每 hart 一段的看门狗的模型."""
+
+    name = "watchdog"
+    description = "每 hart 一段的看门狗"
+
+    def __init__(
+        self,
+        harts_num: int,
+    ) -> None:
+        self.harts_num = harts_num
+
+    def registers(self) -> tuple[Register, ...]:
+        result: list[Register] = []
+        for hart_id in range(self.harts_num):
+            base = hart_id * WATCHDOG_STRIDE
+            prefix = f"hart{hart_id}"
+            result.extend(
+                (
+                    Register(
+                        f"{prefix}_ctrl",
+                        base + WATCHDOG_CTRL,
+                        description=f"hart {hart_id} 的控制寄存器",
+                    ),
+                    Register(
+                        f"{prefix}_timeout",
+                        base + WATCHDOG_TIMEOUT,
+                        description=f"hart {hart_id} 的到期计数",
+                    ),
+                    Register(
+                        f"{prefix}_count",
+                        base + WATCHDOG_COUNT,
+                        access=ACCESS_READ_ONLY,
+                        description=f"hart {hart_id} 的剩余计数",
+                    ),
+                    Register(
+                        f"{prefix}_kick",
+                        base + WATCHDOG_KICK,
+                        access=ACCESS_WRITE_ONLY,
+                        description=f"hart {hart_id} 的重装入口",
+                    ),
+                )
+            )
+        return tuple(result)
+
+    def fields(self) -> tuple[RegisterField, ...]:
+        result: list[RegisterField] = []
+        for hart_id in range(self.harts_num):
+            prefix = f"hart{hart_id}"
+            result.extend(
+                (
+                    RegisterField(
+                        f"{prefix}_enable",
+                        f"{prefix}_ctrl",
+                        0,
+                        1,
+                        description=f"hart {hart_id} 的看门狗使能",
+                    ),
+                    RegisterField(
+                        f"{prefix}_autoreload",
+                        f"{prefix}_ctrl",
+                        1,
+                        1,
+                        description=f"hart {hart_id} 的到期自动重装",
+                    ),
+                    RegisterField(
+                        f"{prefix}_timeout_value",
+                        f"{prefix}_timeout",
+                        0,
+                        32,
+                        description=f"hart {hart_id} 的到期 tick 数",
+                    ),
+                    RegisterField(
+                        f"{prefix}_count_value",
+                        f"{prefix}_count",
+                        0,
+                        32,
+                        ACCESS_READ_ONLY,
+                        f"hart {hart_id} 的剩余 tick 数",
+                    ),
+                    RegisterField(
+                        f"{prefix}_kick_value",
+                        f"{prefix}_kick",
+                        0,
+                        32,
+                        ACCESS_WRITE_ONLY,
+                        f"hart {hart_id} 的重装写入值",
+                    ),
+                )
+            )
+        return tuple(result)

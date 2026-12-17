@@ -16,7 +16,7 @@ long tee_ioctl_run(unsigned long arg) {
 
 	(void)arg;
 	struct tee_guest_state guest_state = tee_guest_enter();
-	ret = sbi_enclave_ecall_0(SBI_ENCLAVE_ENCLAVE_RUN);
+	ret = sbi_enclave_ecall_0(SBI_ENCLAVE_EXT_ENCLAVE_RUN);
 	tee_guest_exit(guest_state);
 
 	if ((long)ret.error < 0) {

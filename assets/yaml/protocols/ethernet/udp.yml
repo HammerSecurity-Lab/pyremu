@@ -1,0 +1,17 @@
+# UDP 报文头.
+name: udp
+endian: be
+container: [transport, udp]
+min_size: 8
+fields:
+  - {name: src_port, size: 2}
+  - {name: dst_port, size: 2}
+  - {name: length, size: 2}
+  - {name: checksum, size: 2, format: hex}
+computed:
+  - {name: payload_offset, value: "cursor"}
+  - {name: payload_length, value: "length - 8"}
+rules:
+  - when: "length < 8 or start + length > frame_length"
+    status: truncated
+    discard: true

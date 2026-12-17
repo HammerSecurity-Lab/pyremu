@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""SymLookupOps — 符号解析、内核符号加载、符号模块查找与段查找.
+"""SymLookupOps: 符号解析、内核符号加载、符号模块查找与段查找.
 
 load_kernel_symbols 与 parse_firmware 定义在同一模块, 调用经模块全局名字解析;
 地址翻译调用 hart 的方法.

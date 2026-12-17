@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.sym.loader — 部署地址解析、区间校验与内容校验."""
+"""测试 pyremu.debug.sym.loader: 部署地址解析、区间校验与内容校验."""
 
 from __future__ import annotations
 

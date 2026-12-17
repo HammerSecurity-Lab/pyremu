@@ -2,7 +2,7 @@
 
 |缩略 |含义      |
 |:--:|:---------:|
-|Py  | python    |
+|P{y} | Protocol/python    |
 |r   | riscv/rust|
 |emu | emulator  |
 
@@ -28,7 +28,7 @@ python -m pyremu.debugger \
 build/elf/custom_opensbi_fw_payload.elf # 这个需要自己建opensbi或者别的兼容sbi调用规范的elf文件。
 
 # 纯 Python API 示例
-python examples/demo_emulator.py
+python ex./demo_emulator.py
 
 # 项目根目录下
 make test                         # 仅运行对pyremu的测试项
@@ -46,8 +46,8 @@ uv run python tools/jmp_instr_counter.py  # 统计基本块终结指令的静态
 ## 提交前检查 (pre-commit)
 
 仓库自带的 [tools/git-hooks/pre-commit](tools/git-hooks/pre-commit) 在每次 `git commit` 前
-运行检查与格式化: 逐个文件做格式检查, 需要格式化的文件由挂载器(hook)格式化并加入索引, 格式化
-失败或静态检查不通过时中止提交. 格式化与静态检查全部通过后, 钩子在仓库根目录执行 `make test`,
+运行检查与格式化: 逐个文件做格式检查, 需要格式化的文件由挂载函数(hook)格式化并加入索引, 格式化
+失败或静态检查不通过时中止提交. 格式化与静态检查全部通过后, 挂载函数在仓库根目录执行 `make test`,
 用例失败同样中止提交. `make test` 需要 `llvm-mc`、`ld.lld`、`cargo` 与 `uv`.
 Git 默认只从 `.git/hooks/` 读取待挂载执行的脚本, 需在仓库根目录执行一次以下命令, 把项目
 挂载目录指向该脚本:
@@ -127,68 +127,41 @@ pyremu/                       模拟器包
     trap_def.py               陷态类型与 cause 编码的互查
   decoder/                    纯 Python 解码定义
     alu.py, compressed_imm.py, sys_instr.py, mem_instr.py
-  generic_ops/                后端无关的操作入口
-    decode.py, compressed.py, mmu.py, pmp.py, alu.py, fpu.py, mem.py,
-    ext_isa.py, engine.py, hart_ffi.py
+  nexus/                      后端无关的操作入口与 FFI 状态编组
+    instr/, mem/, interrupt/, peripheral/, engine.py, hart_ffi.py, ext_isa.py
   memory/                     内存子系统
-    mmu.py                    Sv39 页表遍历
-    tlb.py                    指令 TLB 与数据 TLB
-    cache_base.py             缓存抽象基类
-    l2cache.py                共享 L2 缓存与 MESI 协议
-    bus.py                    总线、设备注册与 PMA 检查
-    pmp.py                    物理内存保护
+    assembly.py, mmu.py, tlb.py, cache_base.py, l2cache.py, bus.py, pmp.py
   interrupt/                  中断子系统
-    clint.py                  定时器与核间中断
-    plic.py                   外部中断控制器
-    imsic.py                  MSI 中断文件
-    aplic.py                  有线中断转 MSI
-    irq_sink.py               设备中断的投递目标
+    fabric.py, clint.py, plic.py, imsic.py, aplic.py, aia.py, irq_sink.py
   peripheral/                 内存映射外设
-    uart.py                   串口
-    spi.py                    SPI 主控
-    i2c.py                    I2C 主控
-    gpio.py                   通用输入输出
-    watchdog.py               看门狗
-    crng.py                   随机数发生器
-    power_ctrl.py             关机与复位请求设备
-    virtio_mmio.py            virtio-mmio 传输层
-    virtio_blk.py             virtio 块设备
-    virtio_net.py             virtio 网卡
+    assembly.py, uart/, spi/, virtio/, model/, link.py
+    watchdog.py, crng.py, i2c.py, gpio.py, power_ctrl.py, boot_addr.py
+  disasm/                     RV64 反汇编器 (按指令类别分模块)
   termio/                     终端输入输出: TerminalIO、环形缓冲区与 Python 回退
   disk/                       磁盘映像格式的只读解析, 每种文件系统格式一个模块
+  snapshot/                   模拟器状态快照: 文件头、平台指纹、设备状态与恢复
+  proto_diff/                 协议报文解析、事件日志、帧链路、Broker 与模糊测试
+  sock/                       套接字字节流、帧编解码、安全与远程协议
+  crypto/                     跨子系统密码学原语
   utils/                      工具
-    disasm/                    RV64 反汇编器 (按指令类别分模块)
-    parse_bin.py              ELF、PE 与纯二进制的固件解析
+    parse_bin/                ELF、PE、Mach-O 与纯二进制的固件解析 (LIEF 延迟导入)
     dev_tree/                 设备树: 文本格式解析、读取、改写与生成
-    str_aux.py                地址与十六进制转储的格式化
-    mask.py                   位宽掩码
-    wrapper.py                异常处理装饰器
-    tick.py                   时钟辅助
-    counter.py                顺序编号计数器
-    file_ops.py               文件路径操作
-  preload/                   运行时注入与已加载映像登记
+    compression/              稀疏页压缩与恢复
+    type_aux/, math/, mask.py, wrapper.py, tick.py, counter.py, file_ops.py
+  preload/                    运行时注入与已加载映像登记
     preloader.py              把预置代码片段写入 RAM
     binaries.py               登记各装载入口装入的映像
   lib/                        Rust 加速执行引擎与终端守护线程, 产出 libdecode.so 与 libtermio.so
 
 bsp/                          板级支持包
   sittim/                     可嵌入 OpenSBI 的 S 模式运行时
-  kei-boot/                   模拟器的零阶段加载器
+  firm/                       固件源码 (opensbi、u-boot 与 bsp/firm/kei-boot 零阶段加载器)
+  trig_proto/                 网络协议测试端点、部署工具与客户机载荷
   tee-tools/                  Linux 飞地驱动与模块工具
     linux-driver/             Linux 飞地交互内核驱动, 提供 /dev/tee_enclave
     signer/                   为扩展模块文件追加 ECDSA 签名
   eval-suites/                TEE 评测工具, 部署到根文件系统的 /eval
-    common/                   各套件共用: enclave_abi.h (设备与 ioctl 定义),
-                              host_util.{h,c} (宿主侧辅助), mod_loader.{h,c} 与
-                              ext_mod_table.inc (模块请求服务), stress_common.h
-                              (载荷侧压力操作), toolchain.mk (交叉编译参数)
-    cache-sidechannel/        TEE 缓存侧信道评测套件, 部署到 /eval/cache-sidechannel
-      host/                   宿主侧控制与探测程序 (glibc)
-      payload/                飞地内载荷 (musl)
-    basic-test/               TEE 飞地生命周期批处理测试套件, 部署到 /eval/basic-test
-    app-loader/               应用装载器, 部署到 /eval/app-loader
-	fn_apps/                  可信应用载荷
-  linux/                      [[内核源码树, 需要自行复制到本仓库]]
+  configs/                    固件与内核的构建配置
   setup-rootfs/               用 debootstrap 构建根文件系统, 并打包测试程序与驱动
 
 tests/                        pytest 套件与部分测试项的源码
@@ -216,7 +189,7 @@ build/                        构建产物
 
 ![界面](../assets/img/booting-ui.png)
 
-依赖 `prompt_toolkit` 提供 Tab 补全与历史记录，历史记录写入 `PYREMU_HISTORY_FILE` 给出的路径，该路径在 `mk/emu-feats.mk` 中配置；未配置时写入 `~/.pyremu_history`。`rich` 提供彩色格式化的命令行输出。历史文件超过 10000 行时只保留最近 5000 行。
+依赖 `prompt_toolkit` 提供 Tab 补全与历史记录，历史记录写入 `PYREMU_HISTORY_FILE` 给出的路径，该路径在 `mk/pyremu-feats-defs.mk` 中配置；未配置时写入 `~/.pyremu_history`。`rich` 提供彩色格式化的命令行输出。历史文件超过 10000 行时只保留最近 5000 行。
 
 
 ## Rust 加速执行引擎

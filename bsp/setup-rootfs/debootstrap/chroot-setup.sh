@@ -37,12 +37,13 @@ cat > /etc/hosts <<HOST
 ::1         localhost
 HOST
 
+# /tmp and /run stay on the ext4 root: tmpfs would spend guest memory on
+# scratch files. The headless init mounts the pseudo filesystems itself.
 cat > /etc/fstab <<'FS'
 proc    /proc   proc    defaults    0 0
 sysfs   /sys    sysfs   defaults    0 0
 devtmpfs /dev  devtmpfs defaults    0 0
-tmpfs   /tmp    tmpfs   size=64M    0 0
-tmpfs   /var/run tmpfs  defaults    0 0
+devpts  /dev/pts devpts defaults    0 0
 FS
 
 chsh -s /bin/zsh root

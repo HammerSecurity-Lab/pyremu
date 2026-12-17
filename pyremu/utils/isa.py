@@ -48,6 +48,11 @@ ISA_EXT_IDS: dict[str, int] = {
 
 # 扩展能力载荷的组数上限, 每组 64 位.
 ISA_EXT_MAX_WORDS = 4
+# misa 的 MXL 字段, 取自 bits[63:62]; 取 2 表示 RV64
+MISA_MXL_RV64 = 2 << 62
+# misa 中 S 模式与 U 模式对应的位.
+# 模拟器无条件实现这两个特权级, 其取值不来自扩展名列表.
+MISA_PRIV_BITS = (1 << 18) | (1 << 20)
 
 
 def encode_isa_ext_bits(names: Iterable[str]) -> tuple[list[int], int]:
@@ -65,14 +70,6 @@ def encode_isa_ext_bits(names: Iterable[str]) -> tuple[list[int], int]:
         words[index // 64] |= 1 << (index % 64)
         length = max(length, index // 64 + 1)
     return words, length
-
-
-# misa 的 MXL 字段, 取自 bits[63:62]; 取 2 表示 RV64
-MISA_MXL_RV64 = 2 << 62
-
-# misa 中 S 模式与 U 模式对应的位. 模拟器无条件实现这两个特权级, 其取值
-# 不来自扩展名列表.
-MISA_PRIV_BITS = (1 << 18) | (1 << 20)
 
 
 def encode_misa(names: Iterable[str]) -> int:

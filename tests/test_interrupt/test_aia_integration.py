@@ -2,15 +2,15 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""AIA 集成测试 — emulator + IMSIC + APLIC 端到端."""
+"""AIA 集成测试: emulator + IMSIC + APLIC 端到端."""
 
 import pytest
 
 from pyremu import configs_gen
+from pyremu.configs_gen import VIRTIO_NET0_IRQ, VIRTIO_NET1_IRQ
 from pyremu.emulator import Emulator
 from pyremu.interrupt.aplic import APLIC
 from pyremu.interrupt.consts import IID_EXT_MIN
-from pyremu.peripheral.consts import VIRTIO_NET_M_IRQ, VIRTIO_NET_S_IRQ
 from pyremu.platform import InterruptMode, PlatformConfig
 
 
@@ -313,12 +313,12 @@ class TestInterruptModeConfig:
 
 
 # ============================================================
-#  飞地侧网卡: APLIC M 域投递到 IMSIC M 文件
+#  net1: APLIC M 域投递到 IMSIC M 文件
 # ============================================================
 
-# 两个网卡实例的 MMIO 基址 — 与 pyremu/debug/cli.py 的取值一致
-_NET_S_BASE = 0x1000_7000
-_NET_M_BASE = 0x1000_8000
+# 两个网卡实例的 MMIO 基址: 与 pyremu/debug/cli.py 的取值一致
+_NET0_BASE = 0x1000_7000
+_NET1_BASE = 0x1000_8000
 
 _MEIP = 1 << 11
 _SEIP = 1 << 9
@@ -330,15 +330,15 @@ def make_aia_emu_with_nics(make_aia_config):
 
     def _make() -> Emulator:
         cfg = make_aia_config()
-        cfg.periph.virtio_net_s_base = _NET_S_BASE
-        cfg.periph.virtio_net_m_base = _NET_M_BASE
+        cfg.periph.configure_slot("net0", base=_NET0_BASE)
+        cfg.periph.configure_slot("net1", base=_NET1_BASE)
         return Emulator(cfg)
 
     return _make
 
 
 class TestEnclaveNetRouting:
-    """飞地侧网卡的中断经 APLIC M 域投进 IMSIC 的 M 文件.
+    """net1 的中断经 APLIC M 域投进 IMSIC 的 M 文件.
 
     M 文件的 eidelivery 与 eie 由 M 模式自身写入 (OpenSBI 冷初始化打开
     eidelivery, 登记该设备中断的 M 模式代码打开对应的 eie 位), 故用例按软件
@@ -346,11 +346,11 @@ class TestEnclaveNetRouting:
     """
 
     def test_enclave_nic_bound_to_mmode_aplic(self, make_aia_emu_with_nics):
-        """飞地侧实例的中断源登记在 M 域 APLIC 上."""
+        """net1 的中断源登记在 M 域 APLIC 上."""
         emu = make_aia_emu_with_nics()
-        ctrl = emu.interrupts.sink.irq_route.get(VIRTIO_NET_M_IRQ)
+        ctrl = emu.interrupts.sink.irq_route.get(VIRTIO_NET1_IRQ)
         assert isinstance(ctrl, APLIC)
-        assert ctrl.is_mmode, "飞地侧实例应接 M 域 APLIC"
+        assert ctrl.is_mmode, "net1 应接 M 域 APLIC"
 
     def test_msi_lands_in_m_file_not_s_file(self, make_aia_emu_with_nics):
         """使能 M 文件后网卡中断只产出 MEIP, S 文件不被置位."""
@@ -360,7 +360,7 @@ class TestEnclaveNetRouting:
         imsic.csr_write(0, "M", 0x70, 1)  # eidelivery=1
         imsic.csr_write(0, "M", 0xC0, 1 << IID_EXT_MIN)  # eie: 使能该 identity
 
-        emu.interrupts.sink(VIRTIO_NET_M_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET1_IRQ, True)
 
         mip = imsic.get_pending_mip(0)
         assert mip & _MEIP, f"MEIP expected, got mip={mip:#x}"
@@ -374,7 +374,7 @@ class TestEnclaveNetRouting:
         assert imsic is not None
         imsic.csr_write(0, "M", 0x70, 1)
         imsic.csr_write(0, "M", 0xC0, 1 << IID_EXT_MIN)
-        emu.interrupts.sink(VIRTIO_NET_M_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET1_IRQ, True)
 
         assert (imsic.peek_topei(0, "M") >> 16) == IID_EXT_MIN
         assert (imsic.read_topei(0, "M") >> 16) == IID_EXT_MIN
@@ -384,7 +384,7 @@ class TestEnclaveNetRouting:
         self,
         make_aia_config,
     ):
-        """未注册飞地侧网卡时不占用该中断源.
+        """未注册 net1 时不占用该中断源.
 
         回归: M 域 APLIC 的中断源预置不判断网卡是否存在, 平台未提供该设备时
         仍把该中断源登记在 M 域 APLIC 上. 改动前本用例失败.
@@ -393,25 +393,25 @@ class TestEnclaveNetRouting:
         cfg.ram_base = 0x4000_0000
         cfg.prog_cnt = 0x4000_0000
         cfg.rom_base = 0
-        cfg.periph.virtio_net_s_base = _NET_S_BASE
-        cfg.periph.virtio_net_m_base = 0
+        cfg.periph.configure_slot("net0", base=_NET0_BASE)
+        cfg.periph.configure_slot("net1", base=0)
         emu = Emulator(cfg)
 
-        assert "virtio_net_m" not in emu.peripherals
-        assert emu.interrupts.sink.irq_route.get(VIRTIO_NET_M_IRQ) is None
+        assert "net1" not in emu.peripherals
+        assert emu.interrupts.sink.irq_route.get(VIRTIO_NET1_IRQ) is None
 
     def test_unenabled_nic_irq_produces_no_meip(self, make_aia_emu_with_nics):
         """未打开 eidelivery 与 eie 时网卡中断不产出 MEIP.
 
         回归: 投递 identity 取中断源编号本身 (3) 时, 该位与 M 文件上的软件中断
-        identity 相同, IPI 快路径不经使能位即产生 MEIP —— 网卡中断被当作 IPI
+        identity 相同, IPI 快路径不经使能位即产生 MEIP:— 网卡中断被当作 IPI
         认领. 改动前本用例失败.
         """
         emu = make_aia_emu_with_nics()
         imsic = emu.interrupts.imsic
         assert imsic is not None
 
-        emu.interrupts.sink(VIRTIO_NET_M_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET1_IRQ, True)
 
         assert imsic.get_pending_mip(0) == 0, "未使能时不得产出 MEIP"
         assert imsic.peek_topei(0, "M") == 0, "不得被当作软件中断"
@@ -427,18 +427,18 @@ class TestEnclaveNetRouting:
         imsic.csr_write(0, "M", 0x70, 1)
         imsic.csr_write(0, "M", 0xC0, 1 << IID_EXT_MIN)
         # 受调试程序的内核写 S 域 APLIC 的 sourcecfg 与 target 得到同一结果
-        aplic_s.bind_source(VIRTIO_NET_S_IRQ, 0, 20)
+        aplic_s.bind_source(VIRTIO_NET0_IRQ, 0, 20)
 
-        emu.interrupts.sink(VIRTIO_NET_S_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET0_IRQ, True)
 
         mip = imsic.get_pending_mip(0)
-        assert mip & _SEIP, "宿主侧实例应产出 SEIP"
-        assert not mip & _MEIP, "宿主侧实例不得产出 MEIP"
+        assert mip & _SEIP, "net0 应产出 SEIP"
+        assert not mip & _MEIP, "net0 不得产出 MEIP"
         assert imsic.peek_topei(0, "M") == 0
 
         imsic.read_topei(0, "S")  # 认领 SEIP, 避免与下一次断言混淆
-        emu.interrupts.sink(VIRTIO_NET_M_IRQ, True)
+        emu.interrupts.sink(VIRTIO_NET1_IRQ, True)
 
         mip = imsic.get_pending_mip(0)
-        assert mip & _MEIP, "飞地侧实例应产出 MEIP"
-        assert not mip & _SEIP, "飞地侧实例不得产出 SEIP"
+        assert mip & _MEIP, "net1 应产出 MEIP"
+        assert not mip & _SEIP, "net1 不得产出 SEIP"

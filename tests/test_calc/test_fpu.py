@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""F/D 浮点扩展测试 — 经 decoder 路径 (native softfloat 计算).
+"""F/D 浮点扩展测试: 经 decoder 路径 (native softfloat 计算).
 
 覆盖 OP-FP (算术/转换/比较/符号/分类/移动)、FMA、FP load/store。
 计算委托给 native softfloat-pure; 本测试验证 decoder 的寄存器/内存路由、

@@ -3,18 +3,20 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""SymCmdOps — sym 命令的分发、帮助文本与固件符号输出."""
+"""SymCmdOps: sym 命令的分发、帮助文本与固件符号输出."""
 
 from __future__ import annotations
 
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
 from pyremu import configs_gen
+from pyremu.basic_types import Trie
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.sym import cmd_files, cmd_modules
-from pyremu.preload import get_image, ImageKind
-from pyremu.utils.str_aux import group_order
+from pyremu.preload.binaries import ImageKind
+from pyremu.utils.type_aux.string import group_order
 
 # 按前缀过滤的结果超过该条目数时改为列出下一级子组
 SYMBOL_SUBGROUP_THRESHOLD = 50
@@ -30,7 +32,11 @@ SYM_HELP_ROWS = (  # 帮助文本集中在此处: 每行给出子命令用法与
     ("detail [地址|pc|符号名]", "列出已加载模块, 或列出覆盖某地址的模块"),
     ("rm <序号|文件名>", "移除符号模块"),
     ("info", "显示外部符号文件信息"),
-    ("list [filt]", "按前缀过滤固件符号"),
+    (
+        "count <前缀>",
+        "显示固件符号树上前缀匹配的符号数量与下一级分组",
+    ),
+    ("list [前缀]", "按前缀过滤固件符号"),
     ("help", "显示本帮助"),
 )
 
@@ -44,6 +50,9 @@ class SymCmdOps(SharedAttrs):
         sub = parts[0].lower() if parts and parts[0] else ""
         rest = parts[1] if len(parts) > 1 else ""
 
+        if not sub:
+            print_sym_help(self)
+            return
         if sub == "chdir":
             cmd_files.sym_chdir(self, rest)
         elif sub == "pwd":
@@ -58,12 +67,16 @@ class SymCmdOps(SharedAttrs):
             cmd_modules.sym_rm(self, rest)
         elif sub == "info":
             cmd_modules.sym_info(self)
+        elif sub == "count":
+            self.cmd_symbol_count(rest)
         elif sub == "list":
             self.cmd_symbols(rest)
         elif sub == "help":
             print_sym_help(self)
         else:
-            self.cmd_symbols(args)
+            self._err(
+                f"未知 sym 子命令: {sub or '(空)'}; 输入 sym help 查看用法"
+            )
 
     # ----------------------------------------------------------
     #  固件符号
@@ -94,6 +107,57 @@ class SymCmdOps(SharedAttrs):
             return
         self._print_symbol_rows(entries, filter_str)
 
+    def cmd_symbol_count(self, prefix: str) -> None:
+        """显示固件符号树上前缀匹配的符号数量与下一级分组."""
+        text = prefix.strip()
+        if not text:
+            self._err("用法: sym count <前缀>")
+            return
+        trie = self._firmware_trie()
+        if trie is None:
+            self._warn("无可用的符号表 (非 ELF 文件)")
+            return
+
+        lowered = text.lower()
+        total = trie.count(lowered)
+        if not total:
+            self._console.print(f"[dim]无以前缀 '{escape(text)}' 开头的符号[/]")
+            return
+        self._console.print(
+            f"前缀 [cyan]'{escape(text)}'[/] 匹配 {total:,} 个符号"
+        )
+
+        children = trie.child_counts(lowered)
+        if not children:
+            return
+        children.sort(key=lambda item: group_order(item[0]))
+        self._console.print(f"'{escape(text)}' 的下一级前缀")
+        tbl = Table(border_style="blue", expand=False)
+        tbl.add_column("Prefix", style="cyan")
+        tbl.add_column("Count", style="yellow", justify="right")
+        for key, count in children:
+            tbl.add_row(f"{lowered}{key}", str(count))
+        self._console.print(tbl)
+        self._console.print(
+            "[dim]继续用 sym count 加更长前缀查看, "
+            "或用 symbols 加前缀列出符号[/]"
+        )
+
+    def _firmware_trie(self) -> Trie[str] | None:
+        """构造并缓存固件符号名的前缀树; 符号表变化时重建."""
+        if self._image is None:
+            return None
+        syms = self._image.symbols
+        if not syms:
+            return None
+        cached = self.__dict__.get("_firmware_trie_cache")
+        cached_syms = self.__dict__.get("_firmware_trie_symbols")
+        if cached is None or cached_syms is not syms:
+            cached = Trie(name.lower() for name in syms)
+            self._firmware_trie_cache = cached
+            self._firmware_trie_symbols = syms
+        return cached
+
     def _print_symbol_groups(self, syms: dict[str, int]) -> None:
         """按首字符统计固件符号."""
         groups: dict[str, int] = {}
@@ -102,18 +166,16 @@ class SymCmdOps(SharedAttrs):
             groups[key] = groups.get(key, 0) + 1
         sorted_keys = sorted(groups.keys(), key=group_order)
 
-        tbl = Table(
-            title=f"符号分组 ({len(syms)} 项, {len(sorted_keys)} 组)",
-            border_style="blue",
-            expand=True,
-        )
+        self._console.print(f"符号分组 ({len(syms)} 项, {len(sorted_keys)} 组)")
+        tbl = Table(border_style="blue", expand=False)
         tbl.add_column("Prefix", style="cyan")
         tbl.add_column("Count", style="yellow", justify="right")
         for key in sorted_keys:
             tbl.add_row(f"{key}...", str(groups[key]))
         self._console.print(tbl)
         self._console.print(
-            "[dim]输入 sym <prefix> 查看具体符号 (如 sym a, sym f, sym _)[/]"
+            "[dim]输入 sym count 加前缀查看匹配数量, 或 symbols 加前缀列出"
+            "符号 (例如 sym count a)[/]"
         )
 
     @staticmethod
@@ -152,14 +214,10 @@ class SymCmdOps(SharedAttrs):
             return group_order(last)
 
         sorted_keys = sorted(subgroups.keys(), key=_calc_order)
-        tbl = Table(
-            title=(
-                f"符号: '{filter_str}' ({len(entries)} 项, "
-                f"{len(sorted_keys)} 子组)"
-            ),
-            border_style="blue",
-            expand=True,
+        self._console.print(
+            f"符号: '{filter_str}' ({len(entries)} 项, {len(sorted_keys)} 子组)"
         )
+        tbl = Table(border_style="blue", expand=False)
         tbl.add_column("Prefix", style="cyan")
         tbl.add_column("Count", style="yellow", justify="right")
         for key in sorted_keys:
@@ -173,8 +231,8 @@ class SymCmdOps(SharedAttrs):
 
         second = sorted_keys[1] if len(sorted_keys) > 1 else sorted_keys[0]
         self._console.print(
-            f"[dim]输入 sym <prefix> 继续深入 "
-            f"(如 sym {sorted_keys[0]}, sym {second})[/]"
+            f"[dim]输入 sym count 加前缀继续深入 "
+            f"(如 sym count {sorted_keys[0]}, sym count {second})[/]"
         )
 
     def _print_symbol_rows(
@@ -183,11 +241,8 @@ class SymCmdOps(SharedAttrs):
         filter_str: str,
     ) -> None:
         """逐个列出固件符号的地址与名称."""
-        tbl = Table(
-            title=f"符号: '{filter_str}' ({len(entries)} 项)",
-            border_style="blue",
-            expand=True,
-        )
+        self._console.print(f"符号: '{filter_str}' ({len(entries)} 项)")
+        tbl = Table(border_style="blue", expand=False)
         tbl.add_column("Address", style="yellow")
         tbl.add_column("Name", style="cyan")
         for name, addr in entries:
@@ -218,7 +273,7 @@ def print_sym_help(dbg) -> None:
 
 def _kernel_addr_hint(dbg) -> str:
     """按当前配置给出内核 Image 的预载地址."""
-    kernel_image = get_image(dbg._emu, ImageKind.KERNEL)
+    kernel_image = dbg._emu.get_image(ImageKind.KERNEL)
     if kernel_image is None:
         kernel_pa = dbg._emu.bus.ram_base + configs_gen.FW_RESERVED_MEM_SIZE
     else:

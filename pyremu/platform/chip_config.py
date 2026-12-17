@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -11,12 +12,17 @@ from pyremu import configs_gen
 from pyremu.interrupt.consts import CLINT_SIZE
 from pyremu.interrupt.plic import plic_mem_range
 from pyremu.peripheral.consts import VIRTIO_MMIO_SIZE
+from pyremu.peripheral.virtio.net import default_virtio_net_mac
 from pyremu.platform.specs import DEVICE_SPECS, DeviceSpec, spec_named
-from pyremu.platform.types import PeripheralConfig, UnsupportedDevice
+from pyremu.platform.types import (
+    MmioSlot,
+    PeripheralConfig,
+    UnsupportedDevice,
+)
 
 if TYPE_CHECKING:
     from pyremu.platform.types import PlatformParams
-    from pyremu.utils.dev_tree.chip import ChipDt, DtRegion
+    from pyremu.utils.dev_tree.passes.walk_dts import ChipDt, DtRegion
 
 
 def _device_region(
@@ -81,6 +87,44 @@ def _reg_text(
     return ", ".join(f"<0x{base:x} 0x{size:x}>" for base, size in regions)
 
 
+def _apply_chip_net_slots(
+    periph: PeripheralConfig,
+    chip: ChipDt,
+) -> None:
+    """把芯片设备树中的 virtio 网卡区间与中断源写入槽位.
+
+    槽位的中断域与设备树曝光方式取平台默认值, 树中只提供区间与中断源编号.
+    树中的网卡实例多于默认槽位时按同一方式追加; 其它种类的槽位保持不变.
+    """
+    regions = chip.periph.virtio_nets
+    irqs = chip.irq_vec.virtio_nets
+    slots = list(periph.slots)
+    net_indices = [
+        index for index, slot in enumerate(slots) if slot.kind == "virtio_net"
+    ]
+    for position, index in enumerate(net_indices):
+        region = regions[position] if position < len(regions) else None
+        irq = irqs[position] if position < len(irqs) else None
+        slots[index] = replace(
+            slots[index],
+            base=0 if region is None else region.base,
+            irq=slots[index].irq if irq is None else irq,
+        )
+    for position in range(len(net_indices), len(regions)):
+        irq = irqs[position] if position < len(irqs) else None
+        slots.append(
+            MmioSlot(
+                name=f"net{position}",
+                kind="virtio_net",
+                base=regions[position].base,
+                size=VIRTIO_MMIO_SIZE,
+                irq=0 if irq is None else irq,
+                options=(("mac", default_virtio_net_mac(position)),),
+            )
+        )
+    periph.slots = tuple(slots)
+
+
 def periph_from_chip(
     chip: ChipDt,
     is_aia: bool | None = None,
@@ -112,6 +156,7 @@ def periph_from_chip(
                 setattr(periph, f"{spec.name}_irq", irq)
     # 芯片设备树没有关机与复位请求设备的节点.
     periph.power_base = 0
+    _apply_chip_net_slots(periph, chip)
     reserved: list[tuple[int, int]] = []
     _place_missing_interrupt_controller(
         chip, periph, spec_named("clint"), CLINT_SIZE, reserved

@@ -2,7 +2,11 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import dataclass
 
+
+@dataclass(eq=False, repr=False)
 class AddrRange:
     """
     一段地址区间, 以起始地址与字节数表示.
@@ -11,9 +15,9 @@ class AddrRange:
     base_addr: int = 0
     size: int = 0
 
-    def __init__(self, base_addr: int = 0, size: int = 0) -> None:
-        self.base_addr = base_addr
-        self.size = size
+    @property
+    def base(self) -> int:
+        return self.base_addr
 
     @property
     def end(self) -> int:
@@ -31,3 +35,10 @@ class AddrRange:
     def contains_range(self, addr: int, size: int) -> bool:
         """判定区间 [addr, addr + size) 是否完整落在本区间内."""
         return self.contains(addr) and addr + size <= self.end
+
+    def contains_ranges(self, ranges: Iterable[AddrRange]) -> bool:
+        """判定一组区间是否全部完整落在本区间内."""
+        return all(
+            self.contains_range(region.base_addr, region.size)
+            for region in ranges
+        )

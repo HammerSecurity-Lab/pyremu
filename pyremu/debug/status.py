@@ -3,9 +3,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""StatusOps — Hart 状态、CSR Bitfield 显示.
-
-依赖 DebuggerBase.
+"""
+StatusOps: Hart 状态、CSR Bitfield 显示.
 """
 
 from rich.table import Table
@@ -14,7 +13,7 @@ from pyremu.core.trap_def import trap_cause_name
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.utils import EXC_NAMES, ip_bits, IRQ_NAMES
 from pyremu.peripheral.power_ctrl import PowerRequest
-from pyremu.utils.str_aux import fmt_instr_count, hex_addr
+from pyremu.utils.type_aux.string import fmt_instr_count, hex_addr
 
 
 class StatusOps(SharedAttrs):
@@ -166,7 +165,8 @@ class StatusOps(SharedAttrs):
 
     def _show_hart_overview(self) -> None:
         """终端对齐的全部 hart 概览表."""
-        total = self._backend.hart_count
+        snapshot = self._backend.status_snapshot()
+        total = len(snapshot.harts)
         active_hart = self._hart_id
 
         tbl = Table(
@@ -179,9 +179,8 @@ class StatusOps(SharedAttrs):
         tbl.add_column("Mode", style="yellow", width=5)
         tbl.add_column("State", width=8)
         tbl.add_column("InstrNum", justify="right")
-        request = self._backend.power_request()
-        for index in range(total):
-            status = self._backend.hart_status(index)
+        request = snapshot.power_request
+        for status in snapshot.harts:
             mark = "*" if status.index == active_hart else " "
             if request is not None:
                 state = "[red]off[/]"
@@ -210,7 +209,7 @@ class StatusOps(SharedAttrs):
         elif request is PowerRequest.REBOOT:
             halted_note = " [red]受调试程序已请求复位[/]"
         elif status.is_halted:
-            halted_note = " [red]已暂停 — 不可恢复陷态[/]"
+            halted_note = " [red]已暂停: 不可恢复陷态[/]"
         else:
             halted_note = ""
         instr_fmt = fmt_instr_count(status.instr_count)

@@ -23,7 +23,9 @@ long tee_ioctl_module_req(unsigned long arg) {
 		return -EFAULT;
 	}
 
-	ret = sbi_enclave_ecall_2(SBI_ENCLAVE_MODULE_REQ, kargs.enclave_id, kargs.token);
+	ret = sbi_enclave_ecall_2(
+		SBI_ENCLAVE_EXT_MODULE_REQ, kargs.enclave_id, kargs.token
+	);
 	if ((long)ret.error < 0) {
 		pr_err(
 			"tee_enclave: MODULE_REQ(503) id=%llu failed, error=%ld\n",

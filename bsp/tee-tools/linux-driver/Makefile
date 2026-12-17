@@ -15,9 +15,12 @@ tee_enclave_drv-y := drv_main.o ioctl.o ecall_aux.o
 # ioctl 各命令的实现, 分发表留在 ioctl.c.
 tee_enclave_drv-y += ioctl/create.o ioctl/enter.o ioctl/suspend.o ioctl/resume.o
 tee_enclave_drv-y += ioctl/shutdown.o ioctl/request_shutdown.o
-tee_enclave_drv-y += ioctl/get_id.o ioctl/get_mem.o ioctl/get_cap.o
-tee_enclave_drv-y += ioctl/get_shared_code.o
-tee_enclave_drv-y += ioctl/ta_batch.o ioctl/ta_add.o ioctl/ta_query.o ioctl/enter_batch.o
+tee_enclave_drv-y += ioctl/get_enclave_id.o ioctl/get_available_mem.o
+tee_enclave_drv-y += ioctl/get_capacity.o ioctl/get_shared_code.o
+tee_enclave_drv-y += ioctl/as_one_begin.o ioctl/as_one_add.o
+tee_enclave_drv-y += ioctl/as_one_query.o ioctl/as_one_enter.o
 tee_enclave_drv-y += ioctl/run.o
-tee_enclave_drv-y += ioctl/batch_enclaves.o
+tee_enclave_drv-y += ioctl/batch_begin.o ioctl/batch_add.o ioctl/batch_commit.o
+tee_enclave_drv-y += ioctl/batch_item.o ioctl/batch_wait.o ioctl/batch_result.o
+tee_enclave_drv-y += ioctl/batch_release.o
 tee_enclave_drv-y += ioctl/module_req.o ioctl/module_size.o ioctl/module_img.o

@@ -19,7 +19,7 @@ long tee_ioctl_get_shared_code(unsigned long arg) {
 
 	struct tee_shared_code code;
 
-	ret = sbi_enclave_ecall_0(SBI_ENCLAVE_GET_SHARED_CODE);
+	ret = sbi_enclave_ecall_0(SBI_ENCLAVE_EXT_GET_SHARED_CODE);
 	/*
             a0 = pa,
             a1 = len

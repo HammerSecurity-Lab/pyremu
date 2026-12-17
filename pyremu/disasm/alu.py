@@ -12,7 +12,7 @@ from pyremu.disasm.common import (
     rs2_name,
     UNKNOWN,
 )
-from pyremu.utils.str_aux import fmt_addr
+from pyremu.utils.type_aux.string import fmt_addr
 
 _R_FUNCT3_MAP: dict[int, dict[int, str]] = {
     0b000: {0x00: "add", 0x01: "mul", 0x20: "sub"},

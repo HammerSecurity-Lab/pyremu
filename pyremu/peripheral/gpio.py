@@ -25,6 +25,10 @@ from pyremu.peripheral.consts import (
     GPIO_REG_OUTPUT_EN,
     GPIO_REG_OUTPUT_VAL,
 )
+from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.runtime import RegisterBank
+from pyremu.peripheral.model.semantic import PeripheralModel
+from pyremu.utils.file_ops import ACCESS_READ_ONLY, ACCESS_READ_WRITE
 
 
 class GPIO(Device):
@@ -40,11 +44,8 @@ class GPIO(Device):
         self.size = size
         self._pin_count = pin_count
         self._pin_mask = (1 << pin_count) - 1
-
-        # 寄存器
-        self._input_en: int = 0
-        self._output_en: int = 0
-        self._output_val: int = 0
+        self._bank = RegisterBank(GPIOModel(pin_count))
+        self._bank.set_read_hook("input_val", self._read_input_val)
         self._input_val: int = 0  # 外部驱动值
 
     # ---- 公开方法 (模拟外部引脚) ----
@@ -60,7 +61,7 @@ class GPIO(Device):
 
     def get_pin_output(self, pin: int) -> bool:
         """读取指定引脚的输出值."""
-        return bool(self._output_val & (1 << pin))
+        return bool(self._bank.stored_value("output_val") & (1 << pin))
 
     def set_port(self, val: int) -> None:
         """批量设置外部输入引脚值."""
@@ -72,7 +73,7 @@ class GPIO(Device):
 
     @property
     def output_val(self) -> int:
-        return self._output_val
+        return self._bank.stored_value("output_val")
 
     @property
     def pin_count(self) -> int:
@@ -85,39 +86,98 @@ class GPIO(Device):
         offset: int,
         size: int,
     ) -> bytes:
-        val = self._read_reg(offset)
-        mask = (1 << (size * 8)) - 1
-        return (val & mask).to_bytes(size, "little", signed=False)
+        return self._bank.read(offset, size)
 
     def write(
         self,
         offset: int,
         data: bytes,
     ) -> None:
-        val = int.from_bytes(data, "little", signed=False)
-        self._write_reg(offset, val)
+        self._bank.write(offset, data)
 
-    def _read_reg(self, offset: int) -> int:
-        if offset == GPIO_REG_INPUT_VAL:
-            # 外部电平经输入使能、输出值经输出使能分别掩码后取并集
-            in_part = self._input_val & self._input_en
-            out_part = self._output_val & self._output_en
-            return (in_part | out_part) & self._pin_mask
-        if offset == GPIO_REG_INPUT_EN:
-            return self._input_en
-        if offset == GPIO_REG_OUTPUT_EN:
-            return self._output_en
-        if offset == GPIO_REG_OUTPUT_VAL:
-            return self._output_val
-        return 0
+    def snapshot_state(self) -> dict:
+        """导出寄存器与外部输入电平."""
+        state = self._bank.snapshot_state()
+        state["input_val"] = int(self._input_val)
+        return state
 
-    def _write_reg(self, offset: int, val: int) -> None:
-        if offset == GPIO_REG_INPUT_EN:
-            self._input_en = val & self._pin_mask
-            return
-        if offset == GPIO_REG_OUTPUT_EN:
-            self._output_en = val & self._pin_mask
-            return
-        if offset == GPIO_REG_OUTPUT_VAL:
-            self._output_val = val & self._pin_mask
-            return
+    def restore_state(self, state: dict) -> None:
+        """恢复寄存器与外部输入电平."""
+        self._bank.restore_state({"registers": state.get("registers")})
+        self._input_val = int(state.get("input_val", 0)) & self._pin_mask
+
+    def _read_input_val(self) -> int:
+        input_en = self._bank.stored_value("input_en")
+        output_en = self._bank.stored_value("output_en")
+        output_val = self._bank.stored_value("output_val")
+        return ((self._input_val & input_en) | (output_val & output_en)) & (
+            self._pin_mask
+        )
+
+
+class GPIOModel(PeripheralModel):
+    """通用输入输出控制器的模型."""
+
+    name = "gpio"
+    description = "通用输入输出控制器"
+
+    def __init__(
+        self,
+        pin_count: int = 32,
+    ) -> None:
+        self.pin_count = pin_count
+
+    def registers(self) -> tuple[Register, ...]:
+        pin_mask = (1 << self.pin_count) - 1
+        return (
+            Register(
+                name="input_val",
+                offset=GPIO_REG_INPUT_VAL,
+                access=ACCESS_READ_ONLY,
+                description="输入引脚电平, 由输入与输出方向合成",
+            ),
+            Register(
+                name="input_en",
+                offset=GPIO_REG_INPUT_EN,
+                write_mask=pin_mask,
+                description="输入方向使能",
+            ),
+            Register(
+                name="output_en",
+                offset=GPIO_REG_OUTPUT_EN,
+                write_mask=pin_mask,
+                description="输出方向使能",
+            ),
+            Register(
+                name="output_val",
+                offset=GPIO_REG_OUTPUT_VAL,
+                write_mask=pin_mask,
+                description="输出引脚电平",
+            ),
+        )
+
+    def fields(self) -> tuple[RegisterField, ...]:
+        result: list[RegisterField] = []
+        for register in (
+            "input_val",
+            "input_en",
+            "output_en",
+            "output_val",
+        ):
+            access = (
+                ACCESS_READ_ONLY
+                if register == "input_val"
+                else ACCESS_READ_WRITE
+            )
+            result.extend(
+                RegisterField(
+                    name=f"{register}_pin{pin}",
+                    register=register,
+                    bit_offset=pin,
+                    width=1,
+                    access=access,
+                    description=f"{register} 的第 {pin} 位",
+                )
+                for pin in range(self.pin_count)
+            )
+        return tuple(result)

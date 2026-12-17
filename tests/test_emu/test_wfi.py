@@ -14,7 +14,7 @@ from pyremu.emu import wfi
 from pyremu.emulator import Emulator
 from pyremu.peripheral.consts import UART_IRQ
 from pyremu.peripheral.uart import UART
-from pyremu.termio import TerminalIO
+from pyremu.termio import TerminalHooks, TerminalIO
 
 
 class _FakeTime:
@@ -43,14 +43,14 @@ class _FakeWakeEvent:
 
 
 class TestWfiIdleSleep:
-    """WFI 全 hart 空闲睡眠 — 事件驱动唤醒, 上限取定时器截止时刻与运行超时."""
+    """WFI 全 hart 空闲睡眠: 事件驱动唤醒, 上限取定时器截止时刻与运行超时."""
 
     def test_wfi_sleep_stale_event_does_not_spin(self):
         """回归: 已置位的 _wake_event 电平残留不得阻止睡眠 (忙转).
 
         修复前 drain_rx 无条件 set(_wake_event), 首次外设活动 (UART RX /
         ext_irq / 看门狗 MSIP) 后事件永久置位, 且 _wfi_sleep_if_idle 等待前
-        不 clear — wait(timeout) 每次立即返回, 全 hart WFI 空闲退化为 ~100%
+        不 clear: wait(timeout) 每次立即返回, 全 hart WFI 空闲退化为 ~100%
         CPU 忙转, 宿主被拖满, 键盘输入看似"无响应"。
 
         修复后等待前先 clear() 事件; 陈旧事件仅表示先前循环已处理过的工作,
@@ -198,6 +198,58 @@ class TestWfiIdleSleep:
             "查询中断源期间置位的唤醒事件必须在空闲等待前仍然置位"
         )
 
+    def test_run_clears_stale_wake_event_before_round(self, monkeypatch):
+        """每轮开始处清除上一轮遗留的唤醒事件, 避免空闲等待被陈旧电平打断."""
+        emu = Emulator(harts_num=1, ram_base=0x80000000, ram_size=0x10000)
+        emu._wake_event.set()
+        seen: list[bool] = []
+
+        def fake_round(active, timeout, instr_start):
+            seen.append(emu._wake_event.is_set())
+            return True
+
+        monkeypatch.setattr(emu, "_run_one_round", fake_round)
+        emu.run(timeout=1.0)
+        assert seen == [False], "陈旧事件必须在本轮开始处清除"
+
+    def test_pure_round_keeps_wake_set_during_sync(self, monkeypatch):
+        """纯 Python 轮次查询中断源期间置位的唤醒事件不得在等待前清除.
+
+        事件由轮次开始处统一清除; 若空闲等待的入口再次清除, 查询期间到达的
+        输入不会唤醒主线程, 只能等下一次定时器到期才投递.
+        """
+        emu = Emulator(harts_num=1, ram_base=0x80000000, ram_size=0x10000)
+        emu._native.hart_states = None
+        hart = emu.harts[0]
+        hart._waiting = True
+        real_event = emu._wake_event
+        real_event.clear()
+        observed: list[bool] = []
+
+        class _Event:
+            def clear(self) -> None:
+                real_event.clear()
+
+            def set(self) -> None:
+                real_event.set()
+
+            def wait(self, timeout: float | None = None) -> bool:
+                observed.append(real_event.is_set())
+                return True
+
+        emu._wake_event = _Event()
+        original_sync = hart.sync_pending_interrupts
+
+        def sync_and_notify() -> None:
+            original_sync()
+            emu._wake_event.set()
+
+        monkeypatch.setattr(hart, "sync_pending_interrupts", sync_and_notify)
+        assert emu._run_one_round(emu.harts, 1.0, 0) is False
+        assert observed == [True], (
+            "查询中断源期间置位的唤醒事件必须在空闲等待前仍然置位"
+        )
+
     def test_step_does_not_block_when_all_harts_wait(self):
         """回归: 全部 hart 处于 WFI 等待时 step() 不得进入空闲等待.
 
@@ -288,8 +340,10 @@ class TestWfiIdleSleep:
         termio = TerminalIO(
             uart,
             ev,
-            ext_irq=emu._native_ext_irq,
-            on_irq=emu.interrupts.sink,
+            hooks=TerminalHooks(
+                ext_irq=emu._native_ext_irq,
+                on_irq=emu.interrupts.sink,
+            ),
         )
         # Rust termio 线程写入 stdin -> ring buffer, daemon drain
         termio.rx_buf[0] = ord("H")
@@ -353,8 +407,10 @@ class TestWfiIdleSleep:
         emu._termio = TerminalIO(
             uart,
             ev,
-            ext_irq=emu._native_ext_irq,
-            on_irq=emu.interrupts.sink,
+            hooks=TerminalHooks(
+                ext_irq=emu._native_ext_irq,
+                on_irq=emu.interrupts.sink,
+            ),
         )
         emu._init_for_speedup_lib()
         ctx = emu._native.uart_ffi
@@ -373,7 +429,7 @@ class TestWfiIdleSleep:
         # marshall 复用同一持久对象, 不重建快照
         assert emu._native_marshall_uart().ffi is ctx
         # 第二轮防线: 绕过 _publish_state 直接改状态 (模拟未来新增的遗漏路径),
-        # 每轮 marshall 必须重新同步 — 遗漏至多影响一轮, 不会永久失配.
+        # 每轮 marshall 必须重新同步: 遗漏至多影响一轮, 不会永久失配.
         uart._ie = 0
         uart._rx_fifo.append(0x5A)
         assert ctx.ie == 1 << 1

@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""压缩指令 (C-extension) 测试 — 使用程序化计算的 RV64C 指令编码."""
+"""压缩指令 (C-extension) 测试: 使用程序化计算的 RV64C 指令编码."""
 
 import pytest
 
@@ -39,7 +39,7 @@ def _c2(funct3: int, rd_rs1: int, scatter: int) -> int:
 
 
 # ============================================================
-#  C1 象限测试 — 寄存器直接操作、立即数、分支、跳转
+#  C1 象限测试: 寄存器直接操作、立即数、分支、跳转
 # ============================================================
 
 
@@ -135,7 +135,7 @@ class TestCompressedC1:
         assert h.mepc_val == 0x1000
 
     def test_c_beqz_taken(self):
-        """C.BEQZ x8, +4 — x8==0, 跳转."""
+        """C.BEQZ x8, +4: x8==0, 跳转."""
         h = Hart(id=0)
         h.gprs[8] = 0
         h.pc = 0x2000
@@ -145,7 +145,7 @@ class TestCompressedC1:
         assert h.pc == 0x2004
 
     def test_c_bnez_not_taken(self):
-        """C.BNEZ x8, +4 — x8==0, 不跳转."""
+        """C.BNEZ x8, +4: x8==0, 不跳转."""
         h = Hart(id=0)
         h.gprs[8] = 0
         h.pc = 0x2000
@@ -315,7 +315,7 @@ class TestCompressedC1:
 
 
 # ============================================================
-#  C0 象限测试 — 栈相对 load/store (使用 3-bit 压缩寄存器)
+#  C0 象限测试: 栈相对 load/store (使用 3-bit 压缩寄存器)
 # ============================================================
 
 
@@ -403,7 +403,7 @@ class TestCompressedC0:
     # -- 大偏移量测试 (uimm[7:6] ≠ 0, 验证 C.LD/C.SD 立即数布局) --
 
     def test_c_sd_large_offset(self, hart):
-        """C.SD x14, 144(x12) — uimm[7:6]=2, 偏移 ≠ 8*n 时验证位布局."""
+        """C.SD x14, 144(x12): uimm[7:6]=2, 偏移 ≠ 8*n 时验证位布局."""
         hart.gprs[12] = 0x8000
         hart.gprs[14] = 0xDEAD_BEEF_CAFE
         # offset=144 -> uimm_field=18 -> uimm[5:3]=2, uimm[7:6]=2
@@ -416,7 +416,7 @@ class TestCompressedC0:
         )
 
     def test_c_ld_large_offset(self, hart):
-        """C.LD x14, 144(x12) — uimm[7:6]=2, 验证与 C.SD 相同位布局."""
+        """C.LD x14, 144(x12): uimm[7:6]=2, 验证与 C.SD 相同位布局."""
         test_val = 0xFEED_CACE_BABE
         hart.mem_write_phy(0x8000 + 144, test_val.to_bytes(8, "little"))
         hart.gprs[12] = 0x8000
@@ -444,7 +444,7 @@ class TestCompressedC0:
             f"实际写了偏移 {200 if val_at_200 == 0xAAAA else '?'}"
         )
 
-        # C.SW: 相同 scatter, funct3=110 — 应计算出不同偏移 (uimm[2] 非零)
+        # C.SW: 相同 scatter, funct3=110: 应计算出不同偏移 (uimm[2] 非零)
         hart.gprs[12] = 0xBBBB
         instr_sw = (0b110 << 13) | (1 << 10) | (2 << 7) | (3 << 5) | (4 << 2)
         hart.exec_instr(instr_sw)
@@ -462,7 +462,7 @@ class TestCompressedC0:
 
 
 # ============================================================
-#  C2 象限测试 — SP-relative load/store
+#  C2 象限测试: SP-relative load/store
 # ============================================================
 
 
@@ -527,7 +527,7 @@ class TestCompressedC2:
     # -- 大偏移量测试 (验证 C.LWSP/C.LDSP/C.SDSP 立即数布局分立) --
 
     def test_c_lwsp_large_offset(self, hart):
-        """C.LWSP x10, 40(sp) — uimm[5]=1 验证 imm[5] 位位置."""
+        """C.LWSP x10, 40(sp): uimm[5]=1 验证 imm[5] 位位置."""
         test_val = 0x12345678
         hart.mem_write_phy(0x8000 + 40, test_val.to_bytes(4, "little"))
         # C.LWSP x10, 40(sp): encoding 0x5522 (llvm-mc verified)
@@ -541,7 +541,7 @@ class TestCompressedC2:
         )
 
     def test_c_ldsp_large_offset(self, hart):
-        """C.LDSP x10, 40(sp) — uimm[5]=1, uimm[4:3]=01 验证布局."""
+        """C.LDSP x10, 40(sp): uimm[5]=1, uimm[4:3]=01 验证布局."""
         test_val = 0xFEED_FACE_CAFE
         hart.mem_write_phy(0x8000 + 40, test_val.to_bytes(8, "little"))
         # C.LDSP: funct3=011, uimm=40, rd=10
@@ -555,7 +555,7 @@ class TestCompressedC2:
         )
 
     def test_c_sdsp_large_offset(self, hart):
-        """C.SDSP x10, 40(sp) — uimm[8:6]=000, uimm[5:3]=101 验证布局."""
+        """C.SDSP x10, 40(sp): uimm[8:6]=000, uimm[5:3]=101 验证布局."""
         hart.gprs[10] = 0xDEAD_BEEF_BABE
         # C.SDSP: funct3=111, uimm=40, rs2=10
         # bit[15:13]=111, bits[12:10]=101(uimm[5:3]),
@@ -649,7 +649,7 @@ class TestCompressedC2:
         assert hart.gprs[15] == expected
 
     def test_c_srli_64bit_shift(self, hart):
-        """C.SRLI x15, 7 — RV64 移位, shamt[5] 在 bit12 而非 bit7."""
+        """C.SRLI x15, 7: RV64 移位, shamt[5] 在 bit12 而非 bit7."""
         hart.gprs[15] = 0x8000000000140000
         # C.SRLI: C1, funct3=4, sf=bits[11:10]=00, bit12=0
         # shamt[4:0] = bits[6:2] = 7, shamt[5] = bit12 = 0
@@ -682,7 +682,7 @@ class TestCompressedC2:
         )
 
     def test_c_andi_sf2_encoding(self, hart):
-        """C.ANDI x15, 1 — sf=2 (bits[11:10]=10), 非 sf=1."""
+        """C.ANDI x15, 1: sf=2 (bits[11:10]=10), 非 sf=1."""
         hart.gprs[15] = 0x0100000000002800
         # C.ANDI: C1, funct3=4, bits[12:10]=010 (sf=2)
         instr = (0b100 << 13) | (0b010 << 10) | (7 << 7) | (0b00001 << 2) | 0b01
@@ -739,7 +739,7 @@ class TestCompressedC2:
         test_val = 0xFEED_FACE_CAFE_BABE
         hart.mem_write_phy(0x8000 + 280, test_val.to_bytes(8, "little"))
         hart.mstatus_val = 0x00006000  # FS=Initial (mstatus.FS=1)
-        # 0x2072: C.FLDSP ft0, 280(sp) — libc 中实际出现的编码
+        # 0x2072: C.FLDSP ft0, 280(sp): libc 中实际出现的编码
         advance = hart.exec_instr(0x2072)
         assert advance == 2, "C.FLDSP ft0 应正常完成, 不应陷态"
         assert hart.fpr_bits[0] == test_val, (
@@ -770,7 +770,7 @@ class TestCompressedC2:
 
 
 # ============================================================
-#  FDT 探测场景测试 — 覆盖 fdt_driver_init_by_offset 中的
+#  FDT 探测场景测试: 覆盖 fdt_driver_init_by_offset 中的
 #  关键压缩指令序列和循环终止逻辑
 #
 #  背景: rv64imafdc 在此函数中卡死, rv64g 正常.
@@ -814,7 +814,7 @@ class TestFdtProbeScenario:
         h.exec_instr(addi16sp)
         assert h.gprs[2] == sp_top - 112, f"sp 偏移错误: {h.gprs[2]:#x}"
 
-        # sd ra, 104(sp) — 手工 STORE 指令
+        # sd ra, 104(sp): 手工 STORE 指令
         h.exec_instr(_make_sd(1, 2, 104))
         base = sp_top - 112
         saved = int.from_bytes(
@@ -822,7 +822,7 @@ class TestFdtProbeScenario:
         )
         assert saved == 0xCAFE, f"ra 未保存: {saved:#x}"
 
-        # ld ra, 104(sp) — 手工 LOAD 指令
+        # ld ra, 104(sp): 手工 LOAD 指令
         h.gprs[1] = 0
         h.exec_instr(_make_ld(1, 2, 104))
         assert h.gprs[1] == 0xCAFE, "ra 恢复失败"
@@ -938,7 +938,7 @@ def _make_ld(rd: int, rs1: int, offset: int) -> int:
 
 
 # ============================================================
-#  FDT while 循环终止逻辑 — 纯算法 (与 march 无关)
+#  FDT while 循环终止逻辑: 纯算法 (与 march 无关)
 # ============================================================
 
 
@@ -998,7 +998,7 @@ class TestFdtWhileLoop:
 
 
 # ============================================================
-#  sbi_strnlen / sbi_memcmp — 与 march 无关的逐字节实现
+#  sbi_strnlen / sbi_memcmp: 与 march 无关的逐字节实现
 # ============================================================
 
 

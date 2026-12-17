@@ -1,7 +1,7 @@
 // SPDX-LICENSE-IDENTIFIER: MIT
 // (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-// U 模式 n-Queens — 递归位掩码回溯.
+// U 模式 n-Queens: 递归位掩码回溯.
 // I/O 通过 ECALL (a7=2 putc, a7=3 puts, a7=1 exit).
 // 导出: u_nqueen_entry
 
@@ -155,7 +155,7 @@ dfs_ret:
 
 
 // ============================================================
-//  putdec(v) — 通过 ECALL 输出十进制
+//  putdec(v): 通过 ECALL 输出十进制
 // ============================================================
 putdec:
     addi sp, sp, -32

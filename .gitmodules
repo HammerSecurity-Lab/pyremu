@@ -47,3 +47,9 @@
 [submodule "bsp/eval-suites/fn_apps/stress-ng"]
 	path = bsp/eval-suites/fn_apps/stress-ng
 	url = https://github.com/ColinIanKing/stress-ng
+[submodule "bsp/firm/opensbi"]
+	path = bsp/firm/opensbi
+	url = https://github.com/riscv-software-src/opensbi
+[submodule "bsp/firm/u-boot"]
+	path = bsp/firm/u-boot
+	url = https://github.com/u-boot/u-boot

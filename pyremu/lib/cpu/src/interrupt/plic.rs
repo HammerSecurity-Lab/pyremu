@@ -15,6 +15,7 @@
 
 use crate::ffi::FfiPlicCtx;
 use crate::state::HartState;
+use crate::utils::cache::CacheEntry;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -31,30 +32,34 @@ pub(crate) const PLIC_CTX_CLAIM_OFF: u64 = 0x004;
 /// PLIC 状态变更序号. 影响仲裁结果的写入、claim 与设备中断投递都使其加一.
 static PLIC_STATE_CHANGE: AtomicU64 = AtomicU64::new(0);
 
+/// 在引擎内更新一个中断源的电平并同步当前 hart 的 mip 外部中断位.
+pub(crate) fn publish_source(
+	state: &mut HartState,
+	plic: *mut FfiPlicCtx,
+	source: u32,
+	is_asserted: bool,
+) {
+	set_source_level(plic, source, is_asserted);
+	if plic.is_null() || state.imsic_m.present != 0 || state.imsic_s.present != 0 {
+		return;
+	}
+	let plic_ref = unsafe { &*plic };
+	if plic_ref.base == 0 {
+		return;
+	}
+	let cur = state.mip.load(Ordering::Acquire);
+	plic_recompute_mip_from(state, plic_ref, cur);
+}
+
 /// 串行化同一 PLIC 的 claim、complete 与寄存器写入, 防止多个 hart 重复领走
 /// 同一个挂起源, 或丢失对使能位与 claimed 的并发更新.
 static PLIC_OP_LOCK: Mutex<()> = Mutex::new(());
 
-/// 每个 hart 线程持有的中断缓存状态: 上一次仲裁结果及其对应的 PLIC 状态
-/// 变更序号、PLIC 地址与 hart 编号. 三者任一不符时重新调用
-/// ``plic_pending_mip``.
-#[derive(Clone, Copy)]
-struct IrqCache {
-	change: u64,
-	plic: usize,
-	hart: u32,
-	mip: u64,
-}
-
+// 每个 hart 线程持有的仲裁结果. 标识由 PLIC 地址与 hart 编号组成, 变更序号
+// 取 PLIC 状态变化计数; 任一不符时重新调用 ``plic_pending_mip``.
 std::thread_local! {
-	static IRQ_CACHE: Cell<IrqCache> = const {
-		Cell::new(IrqCache {
-			change: u64::MAX,
-			plic: 0,
-			hart: u32::MAX,
-			mip: 0,
-		})
-	};
+	static IRQ_CACHE: Cell<CacheEntry<(usize, u32), u64>> =
+		const { Cell::new(CacheEntry::new()) };
 }
 
 /// 使全部 hart 的中断缓存失效.
@@ -63,6 +68,35 @@ std::thread_local! {
 /// pending 与 level 后经 ``kick_harts`` 进入本函数.
 pub(crate) fn invalidate_irq_cache() {
 	PLIC_STATE_CHANGE.fetch_add(1, Ordering::AcqRel);
+}
+
+/// 由设备模型在引擎内同步一个中断源的电平与挂起状态.
+///
+/// 电平中断的挂起位镜像电平, 与 Python 的 ``PLIC.set_irq`` 语义一致.
+/// 写完后使各 hart 的中断仲裁缓存失效, 使同一条执行路径上的后续指令
+/// 立即看到新的电平.
+pub(crate) fn set_source_level(
+	plic: *mut FfiPlicCtx,
+	source: u32,
+	is_asserted: bool,
+) {
+	if plic.is_null() {
+		return;
+	}
+	let plic = unsafe { &*plic };
+	if source == 0
+		|| source > plic.irqs_num
+		|| plic.level.is_null()
+		|| plic.pending.is_null()
+	{
+		return;
+	}
+	let val = if is_asserted { 1u8 } else { 0u8 };
+	unsafe {
+		*plic.level.add(source as usize) = val;
+		*plic.pending.add(source as usize) = val;
+	}
+	invalidate_irq_cache();
 }
 
 /// 返回该 context 中优先级最高的待投递中断源编号, 无符合条件者返回 0.
@@ -130,6 +164,12 @@ pub(crate) fn plic_pending_mip(plic: &FfiPlicCtx, hart_id: u32) -> u64 {
 /// 缓存一致时直接复用, 否则重新调用 ``plic_pending_mip``.
 #[inline]
 fn plic_recompute_mip(state: &mut HartState, plic: &FfiPlicCtx) {
+	let cur = state.mip.load(Ordering::Acquire);
+	plic_recompute_mip_from(state, plic, cur);
+}
+
+/// 以调用方给出的 ``mip`` 读取值为基准重算两位.
+fn plic_recompute_mip_from(state: &mut HartState, plic: &FfiPlicCtx, cur: u64) {
 	if state.imsic_m.present != 0 || state.imsic_s.present != 0 {
 		return;
 	}
@@ -137,31 +177,29 @@ fn plic_recompute_mip(state: &mut HartState, plic: &FfiPlicCtx) {
 	let addr = plic as *const FfiPlicCtx as usize;
 	let hart = state.mhartid as u32;
 	let plic_mip = IRQ_CACHE.with(|cell| {
-		let cached = cell.get();
-		if cached.change == change && cached.plic == addr && cached.hart == hart {
-			return cached.mip;
+		let mut entry = cell.get();
+		if let Some(mip) = entry.lookup(change, (addr, hart)) {
+			return mip;
 		}
 		let mip = plic_pending_mip(plic, hart);
-		cell.set(IrqCache {
-			change,
-			plic: addr,
-			hart,
-			mip,
-		});
+		entry.store(change, (addr, hart), mip);
+		cell.set(entry);
 		mip
 	});
 	let ext_mask: u64 = (1 << 11) | (1 << 9);
-	let cur = state.mip.load(Ordering::Acquire);
-	state
-		.mip
-		.store((cur & !ext_mask) | plic_mip, Ordering::Release);
+	let next = (cur & !ext_mask) | plic_mip;
+	if next != cur {
+		state.mip.store(next, Ordering::Release);
+	}
 }
 
 /// 供 step_interrupts 在 ext_irq 置位后核对 MEIP 与 SEIP 的同步.
 /// 返回 true 表示已执行同步; ``plic`` 为空指针或已接入 IMSIC 时不执行.
-pub(crate) fn plic_sync_mip_if_legacy(
+/// 以调用方已读取的 ``mip`` 值判断是否需要重算, 省去一次读取.
+pub(crate) fn plic_sync_mip_if_legacy_from(
 	state: &mut HartState,
 	plic: *mut FfiPlicCtx,
+	mip: u64,
 ) -> bool {
 	if plic.is_null() {
 		return false;
@@ -170,11 +208,11 @@ pub(crate) fn plic_sync_mip_if_legacy(
 	if plic.base == 0
 		|| state.imsic_m.present != 0
 		|| state.imsic_s.present != 0
-		|| (state.mip.load(Ordering::Acquire) & ((1 << 11) | (1 << 9))) == 0
+		|| (mip & ((1 << 11) | (1 << 9))) == 0
 	{
 		return false;
 	}
-	plic_recompute_mip(state, plic);
+	plic_recompute_mip_from(state, plic, mip);
 	true
 }
 
@@ -598,7 +636,12 @@ mod tests {
 		// 显式失效, 否则仲裁结果沿用 claim 之后的缓存.
 		invalidate_irq_cache();
 		state.mip.store(1 << 11, Ordering::Release);
-		assert!(plic_sync_mip_if_legacy(&mut state, plic_ptr(&mut plic)));
+		let mip = state.mip.load(Ordering::Acquire);
+		assert!(plic_sync_mip_if_legacy_from(
+			&mut state,
+			plic_ptr(&mut plic),
+			mip
+		));
 		assert_ne!(state.mip.load(Ordering::Acquire) & (1 << 11), 0);
 	}
 }

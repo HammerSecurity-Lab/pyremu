@@ -5,7 +5,9 @@
 # 用途: C++ 载荷如 bsp/eval-suites/fn_apps/dune 交叉编译时的 stdlib。
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/toolchain.sh"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # 仓库内固定路径与工具
 MUSL_SRC="$ROOT/vendor/musl"
@@ -56,12 +58,7 @@ if [ -z "$LLVM_SRC" ]; then
     exit 1
 fi
 
-for tool in "$CLANG" "$CLANGXX" cmake ninja "$LLVM_AR" "$LLVM_RANLIB"; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "err: miss $tool" >&2
-        exit 1
-    fi
-done
+require_commands "$CLANG" "$CLANGXX" cmake ninja "$LLVM_AR" "$LLVM_RANLIB"
 
 LLVM_AR="$(command -v llvm-ar)"
 LLVM_RANLIB="$(command -v llvm-ranlib)"

@@ -27,6 +27,10 @@ class SockError(ValueError):
         self.code = code
 
 
+class NetLinkError(RuntimeError):
+    """链路传输失败."""
+
+
 __all__ = [
     "BIND_NOT_EXPLICIT",
     "FRAME_BAD_CHECKSUM",
@@ -37,4 +41,5 @@ __all__ = [
     "TOKEN_INVALID",
     "TOKEN_MISSING",
     "SockError",
+    "NetLinkError",
 ]

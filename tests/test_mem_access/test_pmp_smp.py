@@ -19,7 +19,7 @@ cfg 与 addr 按 hart_id 偏移 hid*64, 而非所有 hart 共享 hart0 的 PMP�
 
 run() 无指令配额, 对纯 WFI 无停机固件按设计持续阻塞, 即等待 stdin、定时器
 或看门狗唤醒, 永不返回。以下用例一律以 WFI 作全 hart 同步屏障, 经设备暂停事件
-notify_processor 终止 — 见 ``_run_wfi_firmware``。该方式不依赖 semihosting
+notify_processor 终止: 见 ``_run_wfi_firmware``。该方式不依赖 semihosting
 编译开关, 固件是否执行 SYS_EXIT 序列不影响用例的结束。
 """
 
@@ -44,7 +44,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 RAM_BASE = 0x8000_0000
-# WFI: 全 hart 同步屏障 — WFI_WAIT 仅在所有 hart 均进入等待时才退出批次,
+# WFI: 全 hart 同步屏障: WFI_WAIT 仅在所有 hart 均进入等待时才退出批次,
 # 保证每个 hart 的写操作均已执行。run() 随后经 notify_processor 终止。
 WFI = 0x1050_0073
 # csrw pmpaddr1, x5  ->  csrrw x0, 0x3B1, x5

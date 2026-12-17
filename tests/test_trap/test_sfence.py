@@ -31,7 +31,7 @@ class TestSfenceVma:
         """错误的 funct12 编码 (如旧的 0x104) 应触发 IllInstr (mcause=2)."""
 
         h = Hart(id=0)
-        # 0x104 是旧代码中错误的 funct12 — 不是合法的特权指令编码
+        # 0x104 是旧代码中错误的 funct12: 不是合法的特权指令编码
         instr_val = (0x104 << 20) | Opc.sys.value
         h.exec_instr(instr_val)
         assert h.mcause_val == 2, (

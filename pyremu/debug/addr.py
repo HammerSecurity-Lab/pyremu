@@ -1,5 +1,5 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
-"""AddrOps — 把调试器输入解析为地址."""
+"""AddrOps: 把调试器输入解析为地址."""
 
 from pyremu.core.registers import csr_addr_from_name, gpr_idx_from_name
 from pyremu.debug.attrs import SharedAttrs
@@ -8,7 +8,7 @@ from pyremu.utils.mask import mask64
 
 
 class AddrOps(SharedAttrs):
-    """地址解析 — pc、寄存器、CSR、符号与数值字面量."""
+    """地址解析: pc、寄存器、CSR、符号与数值字面量."""
 
     def _find_gpr(self, name: str) -> int | None:
         """按名称查找 GPR 索引 (x12, t0, a0, sp 等)."""

@@ -1,17 +1,14 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
-"""加速执行 Ops — 调用方唯一入口, 不区分后端是动态库还是纯 Python.
+"""加速执行 Ops: 调用方唯一入口, 不区分后端是动态库还是纯 Python.
 
 各子模块按功能域组织:
-- decode: 指令字段解码
-- compressed: 16 位压缩指令的处理方法与象限分发
+- instr: 指令字段解码、整数与浮点计算、压缩指令处理
 - ext_isa: 扩展判定
-- alu / fpu: 整数与浮点计算
-- mmu: Sv39 页表项拆解、合成与页大小
-- pmp: PMP 访问检查
-- mem: 主存直接读写
+- mem: 主存直接读写、Sv39 页表项操作与 PMP 访问检查
 - engine: 连续执行的配置与 run_parallel 调用
 - hart_ffi: hart 与加速执行引擎之间的状态编组
+- interrupt / peripheral: 中断控制器与外设的加速执行上下文与编组
 
 依赖方向: 本包只导入实现后端 (``pyremu.lib`` 与 ``pyremu.decoder``)、
 ``pyremu.core.priv_defs`` 的枚举与公共工具; 消费方 (``pyremu.emu``、调试器与
@@ -39,49 +36,59 @@ from pyremu.lib import (
     TermIoHandle,
 )
 from pyremu.nexus import (
+    engine,
+    ext_isa,
+    instr,
+    mem,
+)
+from pyremu.nexus.config import DevAddrRange, DeviceRunConfig
+from pyremu.nexus.engine import (
+    HartRunConfig,
+    kick_harts,
+    run_parallel,
+    RunConfig,
+)
+from pyremu.nexus.ext_isa import check_ext_isa
+from pyremu.nexus.hart_ffi import HartFfiOps
+from pyremu.nexus.instr import (
     alu,
     compressed,
     decode,
-    engine,
-    ext_isa,
     fpu,
-    mem,
-    mmu,
-    pmp,
 )
-from pyremu.nexus.alu import (
+from pyremu.nexus.instr.alu import (
     exec_alu,
     exec_op32,
     exec_op_imm,
     exec_op_imm32,
 )
-from pyremu.nexus.compressed import CompressedInstrOps
-from pyremu.nexus.decode import decode_compressed, decode_fields
-from pyremu.nexus.engine import (
+from pyremu.nexus.instr.compressed import CompressedInstrOps
+from pyremu.nexus.instr.decode import decode_compressed, decode_fields
+from pyremu.nexus.instr.fpu import fp_exec_fma, fp_exec_op
+from pyremu.nexus.interrupt import (
     ClintInfo,
-    DeviceRunConfig,
-    DevInfo,
-    HartRunConfig,
     InterruptRunConfig,
-    kick_harts,
-    MemRunConfig,
     PlicInfo,
-    PmpInfo,
-    run_parallel,
-    RunConfig,
-    TlbFlushCounter,
-    UartInfo,
-    VirtIOInfo,
 )
-from pyremu.nexus.ext_isa import check_ext_isa
-from pyremu.nexus.fpu import fp_exec_fma, fp_exec_op
-from pyremu.nexus.hart_ffi import HartFfiOps
-from pyremu.nexus.mem import RamView, read_ram
-from pyremu.nexus.mmu import (
+from pyremu.nexus.mem import (
+    MemRunConfig,
+    mmu,
+    pmp,
+    PmpInfo,
     pte_assemble_pa,
     pte_parse,
+    RamView,
+    read_ram,
     sv39_decompose_va,
     sv39_page_size,
+    TlbFlushCounter,
+)
+from pyremu.nexus.peripheral import (
+    SerialPortInfo,
+    SpiMasterInfo,
+    UartInfo,
+    VirtIOInfo,
+    VirtQueueInfo,
 )
 
 __all__ = [
@@ -95,7 +102,7 @@ __all__ = [
     "decode_compressed",
     "decode_fields",
     "DecodedFields",
-    "DevInfo",
+    "DevAddrRange",
     "DeviceRunConfig",
     "HartRunConfig",
     "InterruptRunConfig",
@@ -113,6 +120,7 @@ __all__ = [
     "fpu",
     "HartFfiOps",
     "HartState",
+    "instr",
     "InstrToBeExec",
     "mem",
     "mmu",
@@ -127,6 +135,8 @@ __all__ = [
     "read_ram",
     "run_parallel",
     "RunConfig",
+    "SerialPortInfo",
+    "SpiMasterInfo",
     "sv39_decompose_va",
     "sv39_page_size",
     "Sv39Vpn",
@@ -141,6 +151,7 @@ __all__ = [
     "TlbFlushCounter",
     "UartInfo",
     "VirtIOInfo",
+    "VirtQueueInfo",
 ]
 
 

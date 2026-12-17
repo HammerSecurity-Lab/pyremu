@@ -9,7 +9,7 @@ import ctypes
 import threading
 
 from pyremu.emulator import Emulator
-from pyremu.termio import TerminalIO
+from pyremu.termio import TerminalHooks, TerminalIO
 
 
 class TestSpeedupPmpBuffers:
@@ -22,8 +22,10 @@ class TestSpeedupPmpBuffers:
         emu._termio = TerminalIO(
             emu.peripherals.get("uart"),
             threading.Event(),
-            ext_irq=emu._native_ext_irq,
-            on_irq=emu.interrupts.sink,
+            hooks=TerminalHooks(
+                ext_irq=emu._native_ext_irq,
+                on_irq=emu.interrupts.sink,
+            ),
         )
         emu._init_for_speedup_lib()
         return emu

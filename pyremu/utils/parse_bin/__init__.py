@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""跨平台二进制解析器 — 从 ELF / PE / Mach-O / 二进制固件中提取机器码。
+"""跨平台二进制解析器: 从 ELF / PE / Mach-O / 二进制固件中提取机器码。
 
 支持格式:
 - ELF    (Linux 可执行文件, RISC-V firmware)
@@ -29,6 +29,7 @@ from pyremu.utils.parse_bin.elf import (
     ELF64_SYM_FMT,
     ELF64_SYM_SIZE,
     parse_elf,
+    parse_elf_entry,
     STB_LOCAL,
     STT_FUNC,
 )
@@ -49,6 +50,7 @@ __all__ = [
     "detect_format",
     "parse_firmware",
     "parse_elf",
+    "parse_elf_entry",
     "parse_mach_o",
     "parse_pe",
     "parse_raw",
@@ -60,7 +62,7 @@ def parse_firmware(
     path: str | PathLike,
     base_addr: int = 0,
 ) -> FirmwareImage | None:
-    """跨平台固件解析入口 — 自动识别格式并提取机器码。
+    """跨平台固件解析入口: 自动识别格式并提取机器码。
 
     格式识别:
         ELF, 即 \\x7fELF 魔数, 提取 LOAD 段与 entrypoint

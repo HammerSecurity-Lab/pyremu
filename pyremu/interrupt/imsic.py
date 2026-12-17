@@ -20,7 +20,7 @@ RISC-V AIA Incoming MSI Controller (IMSIC).
 Linux 内核通过 ``local->msi_pa = base + hart * 0x1000`` 计算 MSI 目标地址
 (IMSIC_MMIO_PAGE_SHIFT=12), 因此每 hart stride 必须为 0x1000 而非 0x2000。
 
-与 CLINT 集成: IMSIC 不实现 InterruptController ABC，而是与 PLIC 相同的角色 —
+与 CLINT 集成: IMSIC 不实现 InterruptController ABC，而是与 PLIC 相同的角色:
 在 check_pending_interrupts 中将 get_pending_mip() 返回的 MEIP/SEIP 位合并
 到 mip 寄存器。CLINT 保留处理软件中断 (MSIP via msip MMIO) 和定时器 (MTIP)。
 
@@ -32,6 +32,7 @@ Linux 内核通过 ``local->msi_pa = base + hart * 0x1000`` 计算 MSI 目标地
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import threading
 
 from pyremu.interrupt.consts import (
@@ -111,26 +112,28 @@ class _ImsicFile:
 
     def set_pending(self, eip_num: int) -> None:
         """置挂起位; 全部中断号 (含软件中断) 都使 _any_ext 置位."""
-        if 0 < eip_num < IMSIC_MAX_INTERRUPT_IDS:
-            word = eip_num >> 5
-            bit = eip_num & 31
-            self.eip[word] |= 1 << bit
-            self._any_ext = True
-            self._refresh_word(word)
+        if eip_num <= 0 or eip_num >= IMSIC_MAX_INTERRUPT_IDS:
+            return
+        word = eip_num >> 5
+        bit = eip_num & 31
+        self.eip[word] |= 1 << bit
+        self._any_ext = True
+        self._refresh_word(word)
 
     def clear_pending(self, eip_num: int) -> None:
         """清 pending 位."""
-        if 0 < eip_num < IMSIC_MAX_INTERRUPT_IDS:
-            word = eip_num >> 5
-            bit = eip_num & 31
-            self.eip[word] &= ~(1 << bit)
-            self._refresh_word(word)
-            self._update_any_ext()
+        if eip_num <= 0 or eip_num >= IMSIC_MAX_INTERRUPT_IDS:
+            return
+        word = eip_num >> 5
+        bit = eip_num & 31
+        self.eip[word] &= ~(1 << bit)
+        self._refresh_word(word)
+        self._update_any_ext()
 
     def _bit_is_set(self, eip_num: int) -> bool:
         """检查指定 identity 的 pending & enabled.
 
-        Software interrupts (IID=1,3): eip only — eie 不参与.
+        Software interrupts (IID=1,3): eip only: eie 不参与.
         External interrupts (IID>=6): eip & eie.
         """
         if not self.eidelivery:
@@ -154,7 +157,7 @@ class _ImsicFile:
     def has_pending(self) -> bool:
         """任一 pending 且 eidelivery=1.
 
-        Software interrupts (IID=1,3) only need eip — no eie requirement.
+        Software interrupts (IID=1,3) only need eip: no eie requirement.
         External interrupts (IID>=6) need both eip & eie; 后者由摘要给出.
         """
         if not self.eidelivery:
@@ -167,14 +170,14 @@ class _ImsicFile:
     def peek_topei(self) -> int:
         """返回 top interrupt identity + priority, 不修改 pending 位.
 
-        mtopi (0xFB0) 使用此方法 — 只读, 不 claim.
+        mtopi (0xFB0) 使用此方法: 只读, 不 claim.
         返回 (IID << 16) | priority, 或 0 表示无中断.
 
         软件中断的中断号为 1 与 3: 只看 eip, eie 不参与, 后者只管控外部中断.
         外部中断的中断号不小于 6: 取 eip 与 eie 的按位与.
         """
         # IPI fast-path: software interrupts (IID=1,3) are always "enabled"
-        # when pending — they do NOT require eie NOR eidelivery.
+        # when pending: they do NOT require eie NOR eidelivery.
         # eidelivery only gates external interrupts (IID >= 6).
         # Checking IPIs first ensures pending IPIs are visible even before
         # the kernel sets eidelivery, matching the Rust imsic_topei_peek.
@@ -212,14 +215,14 @@ class _ImsicFile:
     def read_topei(self) -> int:
         """返回 top interrupt identity + priority 并 claim.
 
-        mtopei (0x35C) / stopei (0x15C) 使用此方法 — 读并清除 pending.
+        mtopei (0x35C) / stopei (0x15C) 使用此方法: 读并清除 pending.
         返回 (IID << 16) | priority, 或 0 表示无中断.
 
-        Software interrupts (IID=1,3): eip only — eie 不参与.
+        Software interrupts (IID=1,3): eip only: eie 不参与.
         External interrupts (IID>=6): eip & eie.
         """
         # IPI fast-path: software interrupts (IID=1,3) are always "enabled"
-        # when pending — they do NOT require eie NOR eidelivery (matching
+        # when pending: they do NOT require eie NOR eidelivery (matching
         # both peek_topei above and Rust's imsic_topei_peek).
         sw_mask = (1 << IID_M_IPI) | (1 << IID_S_IPI)
         ipi_pending = (self.eip[0] & sw_mask) != 0
@@ -251,7 +254,7 @@ class _ImsicFile:
             # claim: 清除 pending 位
             self.eip[i] &= ~(1 << bit)
             self._update_any_ext()
-            # 优先级 = IID 的低 8 位 (简化, 符合 AIA identity-based priority)
+            # 优先级 = IID 的低 8 位
             prio = iid & 0xFF
             if prio > self.eithreshold:
                 return (iid << 16) | prio
@@ -325,8 +328,17 @@ class _ImsicFile:
             self._refresh_word(word)
 
 
+@dataclass(frozen=True)
+class ImsicRouting:
+    """IMSIC 的 IPI 路由与唤醒目标."""
+
+    ipi_target: object = None
+    kick: object = None
+    wake: object = None
+
+
 class IMSIC(Device):
-    """RISC-V AIA Incoming MSI Controller — 每 hart 两个 interrupt file.
+    """RISC-V AIA Incoming MSI Controller: 每 hart 两个 interrupt file.
 
     所有 IMSIC 中断 (软件 IPI IID=1,3 和外部 IID>=6) 通过外部中断线
     (MEIP/SEIP) 投递，符合 AIA 规范。get_pending_mip() 将 eip 映射到
@@ -335,23 +347,22 @@ class IMSIC(Device):
     M-file 和 S-file 使用独立地址范围, 每 hart stride 0x1000.
     """
 
-    def __init__(  # noqa: PLR0913, PLR0917
+    def __init__(
         self,
         harts_num: int,
         m_base_addr: int = 0x2400_0000,
         s_base_addr: int = 0x2800_0000,
-        ipi_target=None,
-        kick=None,
-        wake=None,
+        routing: ImsicRouting | None = None,
     ) -> None:
         self.harts_num = harts_num
         self.m_base_addr = m_base_addr
         self.s_base_addr = s_base_addr
 
         # IPI 路由目标
-        self._ipi_target = ipi_target
-        self._kick = kick
-        self._wake = wake
+        routing = routing or ImsicRouting()
+        self._ipi_target = routing.ipi_target
+        self._kick = routing.kick
+        self._wake = routing.wake
 
         # 每 hart 的 M/S interrupt file: _files[hart_id] = (m_file, s_file)
         self._files: list[tuple[_ImsicFile, _ImsicFile]] = [
@@ -370,7 +381,7 @@ class IMSIC(Device):
         self.base_addr = m_base_addr  # 保留旧接口兼容
 
         # 并发安全: RX daemon 经 set_ip_number 写 eip, 主线程经 get_pending_mip/
-        # csr_read/csr_write/claim/read_topei 读/写 eip — 共享状态访问需互斥.
+        # csr_read/csr_write/claim/read_topei 读/写 eip: 共享状态访问需互斥.
         # 锁顺序 APLIC -> IMSIC (APLIC.set_irq -> _deliver_from_source ->
         # set_ip_number), 不得反向.
         self._lock = threading.Lock()
@@ -426,11 +437,11 @@ class IMSIC(Device):
         return None
 
     def read(self, offset: int, size: int) -> bytes:
-        """IMSIC MMIO 读 — seteipnum/clreipnum 为只写, 返回 0."""
+        """IMSIC MMIO 读: seteipnum/clreipnum 为只写, 返回 0."""
         return b"\x00" * size
 
     def write(self, offset: int, data: bytes) -> None:
-        """IMSIC MMIO 写 — seteipnum / clreipnum.
+        """IMSIC MMIO 写: seteipnum / clreipnum.
 
         所有 IMSIC 中断 (软件 IPI IID=1,3 和外部 IID>=6) 通过
         MEIP/SEIP 外部中断线投递。
@@ -467,7 +478,7 @@ class IMSIC(Device):
 
         Uses peek_topei which correctly handles IPI IID=1,3 even when
         eidelivery=0 (IPI fast-path bypasses eidelivery).  External interrupts
-        (IID>=6) require eidelivery=1 — when eidelivery=0 they are managed
+        (IID>=6) require eidelivery=1: when eidelivery=0 they are managed
         by the legacy PLIC path or Rust ext_irq drain.
         """
         with self._lock:

@@ -7,7 +7,7 @@
 //! 一份实现, 两侧必须逐一对应。
 
 use crate::instr::decode::DecodedFields;
-use crate::state::{IsaExt, IsaExtBits};
+use crate::instr::isa_ext::{IsaExt, IsaExtBits};
 
 /// ``func7`` 取 1 的 OP / OP-32 指令属于 M 扩展。
 const FUNCT7_M: u8 = 0x01;

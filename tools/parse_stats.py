@@ -6,7 +6,7 @@
 
   encl_stat<cycle>       CONFIG_DBG_CYCLE_COUNT
     飞地执行区间的累计周期数
-  encl_stat<alloc-info>  CONFIG_DBG_MEM_INTERACT
+  encl_stat<alloc-info-N>  CONFIG_DBG_MEM_INTERACT
     内存申请、被拒绝的申请与释放
   encl_stat<pmp-...>     CONFIG_DBG_PMP_CACHE
     PMP 条目组的淘汰、装入与故障
@@ -27,8 +27,8 @@ PMP 列按data或instr类别分开:
   3. fault  506 号调用的往返次数, 一次调用计一次; 取指故障归 instr,
              读与写故障归 data, 与装入的节点所属的类别无关
 
-兼容两种较早的日志格式: [dbg-mem-interact] ... 内存报告与
-encl_stat<pmp>: (eid,attr): ... 的 PMP 报告; 后者带有一项命中计数,
+兼容较早的日志格式: [dbg-mem-interact] ... 内存报告、encl_stat<alloc-info> 的
+旧内存报告与 encl_stat<pmp>: (eid,attr): ... 的 PMP 报告; 后者带有一项命中计数,
 本工具不再输出该列。
 
 auto 模式下只输出日志中实际出现的统计组; 某项统计整份日志都未出现时,
@@ -80,6 +80,12 @@ CYCLE_PATTERNS = (
 )
 
 ALLOC_PATTERN = re.compile(
+    r"encl_stat<alloc-info-(\d+)>:\s*\(typ,exit-code\):\s*(\d+),(\d+)\s+"
+    r"alloc\(req,siz(?:;denum,desiz)?\):\s*(\d+),(\d+)(?:,(\d+),(\d+))?\s+"
+    r"free\(req,siz\):\s*(\d+),(\d+)"
+)
+
+LEGACY_ALLOC_INFO_PATTERN = re.compile(
     r"encl_stat<alloc-info>:\s*\(eid,typ,exit-code\):\s*(\d+),(\d+),(\d+)\s+"
     r"alloc\(req,siz(?:;denum,desiz)?\):\s*(\d+),(\d+)(?:,(\d+),(\d+))?\s+"
     r"free\(req,siz\):\s*(\d+),(\d+)"
@@ -240,7 +246,14 @@ def match_cycle(line: str, line_no: int) -> Record | None:
 
 
 def match_alloc(line: str, line_no: int) -> Record | None:
-    match = ALLOC_PATTERN.search(line)
+    match = next(
+        (
+            found
+            for pattern in (ALLOC_PATTERN, LEGACY_ALLOC_INFO_PATTERN)
+            if (found := pattern.search(line)) is not None
+        ),
+        None,
+    )
     if not match:
         return None
     denied_req = int(match.group(6)) if match.group(6) is not None else 0

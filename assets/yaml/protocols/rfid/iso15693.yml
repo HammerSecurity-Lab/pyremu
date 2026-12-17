@@ -1,0 +1,10 @@
+# ISO 15693 请求/响应帧公共前缀.
+name: rfid
+endian: be
+container: [rfid]
+min_size: 2
+fields:
+  - {name: flags, size: 1}
+  - {name: command, size: 1}
+computed:
+  - {name: data_length, value: "frame_length - 2"}

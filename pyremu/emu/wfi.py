@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""WfiOps — 全部 hart 处于 WFI 等待时的宿主侧等待策略.
+"""WfiOps: 全部 hart 处于 WFI 等待时的宿主侧等待策略.
 
 WFI 指令本身的语义由 core/trap_handler.py 的 TrapOps 处理. 本操作集合只决定
 执行线程何时阻塞、阻塞多久, 以及等待期间 mtime 的补偿.
@@ -31,7 +31,11 @@ class WfiOps:
                 rem = max(0, cmp - now)
                 if best is None or rem < best:
                     best = rem
-            sstc = h._csr_read_raw("stimecmp")
+            sstc = (
+                h._csr_read_raw("stimecmp")
+                if h.ratified_hart_attrs.has_ext("sstc")
+                else 0
+            )
             if sstc > 0 and sstc >= now:
                 rem = max(0, sstc - now)
                 if best is None or rem < best:
@@ -59,11 +63,13 @@ class WfiOps:
         self,
         active: list,
         waiting_count: int,
-        *,
         clear_event: bool = True,
     ) -> None:
         """
         全部 hart 处于 WFI 等待时阻塞本线程, 避免处理器空转.
+
+        clear_event 为真时在等待前清除唤醒事件; 调用方若已在本轮开始处
+        清除并完成输入搬运, 应传假, 否则搬运期间置位的事件会丢失.
         """
         if (
             waiting_count < len(active)

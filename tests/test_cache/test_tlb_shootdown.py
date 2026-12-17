@@ -1,4 +1,4 @@
-"""验证跨核 TLB shootdown 同步 — tlb_sync 递增/递减原子模式.
+"""验证跨核 TLB shootdown 同步: tlb_sync 递增/递减原子模式.
 
 模拟 OpenSBI tlb_update、tlb_sync、tlb_entry_process 的调用链:
   - Hart 1 (发起者): amoadd 递增共享计数器, 随后写 MSIP, 随后自旋直到计数器归零
@@ -14,6 +14,7 @@ from pyremu.core.hart import RiscvMode
 from pyremu.emulator import Emulator
 from pyremu.interrupt.clint import CLINT
 from pyremu.memory.bus import Bus
+from pyremu.memory.tlb import TlbAttrs
 from pyremu.platform import PlatformConfig
 from tests.hart_helpers import make_hart, make_pmp
 
@@ -21,7 +22,7 @@ CLINT_BASE = 0x02000000
 
 
 def _encode_amoadd_w(rd=5, rs1=10, rs2=11, aq=1, rl=1):
-    """amoadd.w rd, rs2, (rs1) — funct5=AMOADD=00000."""
+    """amoadd.w rd, rs2, (rs1): funct5=AMOADD=00000."""
     return (
         (0b00000 << 27)
         | (aq << 26)
@@ -48,7 +49,7 @@ def _encode_nop():
 
 
 def _encode_j_self():
-    """j . — 跳转到自身."""
+    """j .: 跳转到自身."""
     return 0x0000006F
 
 
@@ -111,7 +112,7 @@ class TestTlbSyncCounter:
         return cond()
 
     # ================================================================
-    #  Test 1: 基本场景 — H1 amoadd +1 ->H0 amoadd -1
+    #  Test 1: 基本场景: H1 amoadd +1 ->H0 amoadd -1
     # ================================================================
 
     def test_basic_amo_cross_hart_visibility(self):
@@ -126,7 +127,7 @@ class TestTlbSyncCounter:
         # 将共享计数器初始化为 1
         emu.bus.write(self.SHARED_ADDR, struct.pack("<I", 1))
 
-        # H0: amoadd.w t0, a1, (a0) — 递减 1
+        # H0: amoadd.w t0, a1, (a0): 递减 1
         instr = _encode_amoadd_w(rd=5, rs1=10, rs2=11)
         emu.bus.write(self.H0_BASE, struct.pack("<I", instr))
         h0.pc = self.H0_BASE
@@ -151,7 +152,7 @@ class TestTlbSyncCounter:
         )
 
     # ================================================================
-    #  Test 2: WFI 唤醒后执行 AMO — 完整的 MSIP 唤醒与 AMO 执行流程
+    #  Test 2: WFI 唤醒后执行 AMO: 完整的 MSIP 唤醒与 AMO 执行流程
     # ================================================================
 
     def test_wfi_wake_then_amo(self):
@@ -333,7 +334,9 @@ class TestSfenceVmaBroadcast:
         h0 = make_hart(0, bus, clint, make_pmp())
         h1 = make_hart(1, bus, clint, make_pmp())
 
-        h1.itlb.insert(vpn=0x100, ppn=0x200, perm=0x7, level=1, mdid=0)
+        h1.itlb.insert(
+            vpn=0x100, ppn=0x200, perm=0x7, attrs=TlbAttrs(level=1, mdid=0)
+        )
         found, _, _ = h1.itlb.lookup(0x100)
         assert found
 
@@ -357,7 +360,9 @@ class TestSfenceVmaBroadcast:
         emu = Emulator(cfg)
         h0, h1 = emu.harts
 
-        h0.itlb.insert(vpn=0x100, ppn=0x200, perm=0x7, level=1, mdid=0)
+        h0.itlb.insert(
+            vpn=0x100, ppn=0x200, perm=0x7, attrs=TlbAttrs(level=1, mdid=0)
+        )
         assert h0.itlb.lookup(0x100) is not None
 
         emu.step()

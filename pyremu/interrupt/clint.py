@@ -212,6 +212,24 @@ class CLINT(InterruptController, Device):
             if merged is not None:
                 self._mtime = merged
 
+    def snapshot_state(self) -> dict:
+        """导出时钟与每 hart 的比较值、软件中断位."""
+        return {
+            "mtime": int(self._mtime),
+            "mtimecmp": [int(v) for v in self._mtimecmp],
+            "msip": [int(v) for v in self._msip],
+        }
+
+    def restore_state(self, state: dict) -> None:
+        """恢复时钟、比较值与软件中断位."""
+        mtimecmp = [int(v) for v in state["mtimecmp"]]
+        msip = [int(v) for v in state["msip"]]
+        if len(mtimecmp) != self._harts_num or len(msip) != self._harts_num:
+            raise ValueError("CLINT hart 数量与快照不一致")
+        self._mtime = mask64(int(state["mtime"]))
+        self._mtimecmp = [mask64(v) for v in mtimecmp]
+        self._msip = [v & 1 for v in msip]
+
     @property
     def harts_num(self) -> int:
         return self._harts_num

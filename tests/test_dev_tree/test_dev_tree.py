@@ -20,6 +20,7 @@
 import libfdt
 
 from pyremu import configs_gen
+from pyremu.platform import periph_from_chip
 from pyremu.utils import dev_tree
 from pyremu.utils.dev_tree import fdt_node
 
@@ -378,8 +379,7 @@ class TestChipIrqSources:
         assert chip.irq_vec.watchdog == 7
         # 第二格是触发类型, 不计入中断源编号.
         assert chip.irq_vec.virtio_blk == 2
-        assert chip.irq_vec.virtio_net_s == 3
-        assert chip.irq_vec.virtio_net_m == 5
+        assert chip.irq_vec.virtio_nets == (3, 5)
 
     def test_absent_nodes_yield_none(self):
         chip = dev_tree.parse_chip_dts_text(TREE_1_1)
@@ -387,8 +387,22 @@ class TestChipIrqSources:
         assert chip.irq_vec.uart is None
         assert chip.irq_vec.watchdog is None
         assert chip.irq_vec.virtio_blk is None
-        assert chip.irq_vec.virtio_net_s is None
-        assert chip.irq_vec.virtio_net_m is None
+        assert chip.irq_vec.virtio_nets == ()
+
+
+class TestChipNetSlots:
+    """芯片设备树中的 virtio 网卡区间按树中顺序写入 MMIO 槽位."""
+
+    def test_regions_and_sources_follow_tree_order(self):
+        chip = dev_tree.parse_chip_dts_text(TREE_IRQS)
+
+        periph = periph_from_chip(chip)
+
+        net0 = periph.slot_named("net0")
+        net1 = periph.slot_named("net1")
+        assert (net0.base, net0.irq) == (0x2000, 3)
+        assert (net1.base, net1.irq) == (0x3000, 5)
+        assert net0.kind == net1.kind == "virtio_net"
 
 
 def _cpus_dts(*pmp_entries: int) -> str:

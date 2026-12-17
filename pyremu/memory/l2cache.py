@@ -5,7 +5,7 @@
 # Created at 2026/06/09 星期二
 
 """
-共享 L2 缓存 — 多 hart 之间的统一二级缓存。
+共享 L2 缓存: 多 hart 之间的统一二级缓存。
 
 继承 CacheBase, 使用 MESI 一致性协议:
 - M (Modified):  脏数据, 仅此缓存拥有, 逐出时需回写 RAM
@@ -38,7 +38,7 @@ class MESIState(Enum):
 
 @dataclass
 class L2CacheLine(CacheLineBase):
-    """L2 缓存行 — 在 CacheLineBase 基础上增加 MESI 状态和数据块.
+    """L2 缓存行: 在 CacheLineBase 基础上增加 MESI 状态和数据块.
 
     tag = 物理地址高位 (addr >> line_shift)
     每行存储 64 字节数据 (bytearray).
@@ -171,7 +171,7 @@ class L2Cache(CacheBase):
         way_entries = self._sets[set_index]
         self._clock += 1
 
-        # 本次访问落在单条缓存行内 (绝大多数情况 — 取指 4B / 访存 1/2/4/8B)
+        # 本次访问落在单条缓存行内 (绝大多数情况: 取指 4B / 访存 1/2/4/8B)
         if offset + size <= self._line_size:
             for e in way_entries:
                 if not e.valid or e.tag != tag:
@@ -180,7 +180,6 @@ class L2Cache(CacheBase):
                 e.mdid = self._current_mdid
                 self._hits += 1
                 return bytes(e.data[offset : offset + size])
-            # 未命中 — 载入整行
             self._misses += 1
             return self._load_line_and_read(
                 addr, size, way_entries, tag, offset
@@ -390,7 +389,7 @@ class L2Cache(CacheBase):
             if not e.valid:
                 return i
 
-        # 全部有效 — LRU
+        # 全部是有效LRU
         oldest_idx = 0
         oldest_time = way_entries[0].last_access
         for i, e in enumerate(way_entries):
@@ -401,7 +400,7 @@ class L2Cache(CacheBase):
         return oldest_idx
 
     # ----------------------------------------------------------
-    #  总线接口 — 供 Bus 调用
+    #  总线接口: 供 Bus 调用
     # ----------------------------------------------------------
 
     def bus_read(self, addr: int, size: int) -> bytes:

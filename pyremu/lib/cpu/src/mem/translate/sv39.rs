@@ -48,7 +48,7 @@ pub(crate) const PTE_U: u64 = 1 << 4;
 pub(crate) const PTE_A: u64 = 1 << 6;
 pub(crate) const PTE_D: u64 = 1 << 7;
 
-use crate::state::IsaExt;
+use crate::instr::isa_ext::IsaExt;
 
 const SATP_MODE_SV39: u64 = 8;
 
@@ -405,8 +405,3 @@ pub fn sv39_walk(
 
 	walk_l0(ctx, state, pmp, l1_pte.ppn, vpn.vpn0, vpn.offset, rwx)
 }
-
-//  TLB 操作
-
-// 条目总数由 mk/processor.mk 的 TLB_ENTRIES 给出, 经 makefile 生成 configs_gen.rs,
-// 与 Python 侧 configs_gen.py 取自同一处配置, 两侧容量因此始终一致.

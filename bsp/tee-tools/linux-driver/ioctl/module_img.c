@@ -41,7 +41,7 @@ long tee_ioctl_module_img(unsigned long arg) {
 	}
 
 	ret = sbi_enclave_ecall_4(
-		SBI_ENCLAVE_MODULE_IMG, kargs.enclave_id, kargs.token,
+		SBI_ENCLAVE_EXT_MODULE_IMG, kargs.enclave_id, kargs.token,
 		(unsigned long)image_buf, kargs.image.size
 	);
 	if ((long)ret.error < 0) {

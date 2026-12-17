@@ -5,4 +5,4 @@ include pyremu/makefile
 include bsp/sittim/config.mk
 recursive-include mk *.mk
 include assets/toml/defaults.toml
-recursive-include pyremu/_native *.rs *.toml Cargo.lock
+recursive-include pyremu/lib *.rs *.toml Cargo.lock

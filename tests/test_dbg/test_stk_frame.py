@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.stk_frame — 栈回溯与跨特权级边界帧."""
+"""测试 pyremu.debug.stk_frame: 栈回溯与跨特权级边界帧."""
 
 from pyremu.core.hart import RiscvMode
 from tests.conftest import (
@@ -46,7 +46,7 @@ class TestStackWalk:
         bus.write(0x80001100 - 16, (0x80001180).to_bytes(8, "little"))
         bus.write(0x80001100 - 8, (0x80000300).to_bytes(8, "little"))
 
-        # 帧 #3 链接 (fp=0x80001180): terminal — RA=0 导致 walk 截断
+        # 帧 #3 链接 (fp=0x80001180): terminal: RA=0 导致 walk 截断
         bus.write(0x80001180 - 16, (0).to_bytes(8, "little"))
         bus.write(0x80001180 - 8, (0).to_bytes(8, "little"))
 
@@ -115,7 +115,7 @@ class TestStackWalk:
         """Sv39 启用后 SPP=S 时 sepc 为裸 RAM 地址 -> 残留 sepc, 不生成边界帧.
 
         Kernel 在 S 模式运行 (SPP=S), Sv39 启用, 但 sepc 指向 0x80201048
-        (物理 RAM 地址).  这不是真实的 S->S trap 现场 — 内核代码运行在高
+        (物理 RAM 地址).  这不是真实的 S->S trap 现场: 内核代码运行在高
         VA (0xffffffc6XXXXXXXX), sepc 中的低地址是 M->S 过渡后的残留值.
         即使 SPP=S 也应跳过.
         """
@@ -127,7 +127,7 @@ class TestStackWalk:
         h.gprs[2] = 0x80001000  # sp
         # 设置 mstatus: SPP=S (bit 8), MPP=S
         h.csrs["mstatus"].val = h.csrs["mstatus"].val | (1 << 8)  # SPP=1
-        # 启用 Sv39 (satp MODE=8) — 必须经 satp_val setter 更新 _mmu_mode
+        # 启用 Sv39 (satp MODE=8): 必须经 satp_val setter 更新 _mmu_mode
         root_ppn = 0x80000
         h.satp_val = (8 << 60) | root_ppn
         # 模拟残留 sepc: 内核入口 PA (非 Sv39 规范高 VA)
@@ -158,7 +158,7 @@ class TestStackWalk:
 
         # 帧 #0 (当前): 模拟 blake2s_compress_generic
         h.pc = 0x80001000
-        h.gprs[1] = 0xDEADBEEF  # live x1 — 被哈希函数覆盖
+        h.gprs[1] = 0xDEADBEEF  # live x1: 被哈希函数覆盖
         h.gprs[2] = 0x8000F000  # sp
         h.gprs[8] = 0x8000F080  # fp
 
@@ -199,7 +199,7 @@ class TestStackWalk:
         bus = dbg._emu.bus
 
         h.pc = 0x80001000
-        h.gprs[1] = 0xDEADBEEF  # live x1 — 非法
+        h.gprs[1] = 0xDEADBEEF  # live x1: 非法
         h.gprs[2] = 0x8000F000
         h.gprs[8] = 0x8000F080
 
@@ -307,7 +307,7 @@ class TestUmodeBacktrace:
         h.mode = RiscvMode.U
         h._mmu_mode = 0
         h.pc = 0x80001000
-        h.gprs[1] = 0x80002000  # ra — 有效返回地址
+        h.gprs[1] = 0x80002000  # ra: 有效返回地址
         h.gprs[8] = 0  # fp = 0 ->FP 链不可达
 
         frames = dbg._walk_frame_chain()
@@ -366,7 +366,7 @@ class TestUmodeBacktrace:
         )
         bus.write(tvec_addr, trap_entry)
 
-        # S-mode 内核栈上的 trap 帧 — 由栈扫描找到
+        # S-mode 内核栈上的 trap 帧: 由栈扫描找到
         trap_sp = 0x8001E000
         bus.write(trap_sp, (0x80003AE8).to_bytes(8, "little"))  # trapped PC
         bus.write(trap_sp + 0, (0).to_bytes(8, "little"))  # zero verify (sp+0)
@@ -407,7 +407,7 @@ class TestUmodeBacktrace:
         h.csrs["sepc"].val = 0x80001000  # U-mode PC
         h.csrs["mstatus"].val = h.csrs["mstatus"].val & ~(1 << 8)
 
-        # stvec: ret 指令 — _parse_trap_save_offsets 返回 None
+        # stvec: ret 指令: _parse_trap_save_offsets 返回 None
         tvec_addr = 0x80018000
         h.csrs["stvec"].val = tvec_addr
         bus.write(tvec_addr, (0x00008067).to_bytes(4, "little"))  # ret
@@ -450,7 +450,7 @@ class TestUmodeBacktrace:
         h.csrs["sepc"].val = 0x80001000  # U-mode PC
         h.csrs["mstatus"].val = h.csrs["mstatus"].val & ~(1 << 8)  # SPP=U
 
-        # stvec: ret — _parse_trap_save_offsets 返回 None
+        # stvec: ret: _parse_trap_save_offsets 返回 None
         tvec_addr = 0x80018000
         h.csrs["stvec"].val = tvec_addr
         bus.write(tvec_addr, (0x00008067).to_bytes(4, "little"))

@@ -1,10 +1,13 @@
+use crate::consts::exit_reason;
+use crate::consts::riscv_mode;
 use crate::ffi::FfiExtIrqCtx;
 use crate::interrupt::{
 	clint::sync_msip, clint::sync_mtip, ext_line, imsic_topei_peek,
 };
+use crate::mem::translate::mark_tlb_dirty_if_stale;
 use crate::peripheral::bus::BusCtx;
 use crate::shared::{IrqCtx, ModuleState, StopInfo};
-use crate::state::{exit_reason, riscv_mode, HartState};
+use crate::state::HartState;
 use std::sync::atomic::Ordering;
 
 /// 进入等待前检查全部中断源并同步到 ``mip``, 返回 ``(woke, msip_pending)``.
@@ -29,33 +32,22 @@ pub(crate) fn wfi_sync_and_check(
 	let sfile_owns = lines.s_file_owns;
 	let ext_irq_pending = lines.ext_pending;
 
-	if state.imsic_m.present != 0
-		&& (state.mip.load(Ordering::Acquire) & (1 << 11)) != 0
-		&& (state.mie & (1 << 11)) == 0
-	{
-		state.mie |= 1 << 11; // MEIE 置位
-	}
-	if state.imsic_s.present != 0
-		&& (state.mip.load(Ordering::Acquire) & (1 << 9)) != 0
-		&& (state.mie & (1 << 9)) == 0
-	{
-		state.mie |= 1 << 9; // SEIE 置位
-	}
-
 	let rx_ready = bus.has_pending_event();
 	let msip_pending = (state.mip.load(Ordering::Acquire) & (1 << 3)) != 0;
 
-	// 唤醒判定不使用 mip.MEIP. IMSIC M 文件存在且 eidelivery 为 0 时, 外部中断使
-	// mip.MEIP 置位后没有来源清除该位, 受调试程序经 mtopei 响应中断只清除 eip, 而强制
-	// 使能又置位 MEIE; 按 mip 与 mie 判定的唤醒条件因此恒成立, WFI 无法进入等待.
-	//
-	// 故此处与 trap 分发路径 compute_mtopi 一致, 不采信 mip.MEIP, 改为直接查询
-	// IMSIC 是否仍有挂起的中断.
+	// 唤醒判定不使用 mip.MEIP/SEIP. IMSIC 文件的 eidelivery 为 0 时, 外部中断
+	// 使 mip 位置位后没有来源清除; 直接查询文件是否仍有挂起中断, 并以客机设置的
+	// MEIE/SEIE 作为使能条件. 硬件不会替客机修改 mie.
 	let mfile_pending =
 		state.imsic_m.present != 0 && imsic_topei_peek(&state.imsic_m).0 != 0;
+	let sfile_pending =
+		state.imsic_s.present != 0 && imsic_topei_peek(&state.imsic_s).0 != 0;
 	let mut wake_mask = state.mie;
 	if state.imsic_m.present != 0 {
-		wake_mask &= !(1 << 11); // MEIP 排除, 改由上面的 IMSIC 直查承担
+		wake_mask &= !(1 << 11); // MEIP 排除, 由 IMSIC 承担
+	}
+	if state.imsic_s.present != 0 {
+		wake_mask &= !(1 << 9); // SEIP 排除, 由 IMSIC 承担
 	}
 
 	// M 模式的唤醒判定排除已委派的中断, 即 SEI、SSI、STI: 这些中断在 M 模式保持挂起,
@@ -66,8 +58,12 @@ pub(crate) fn wfi_sync_and_check(
 	} else {
 		(state.mip_value() & wake_mask) != 0
 	};
-	// IMSIC 有挂起的中断时, 仍要求 mie 中的 MEIE 已使能, 才作为唤醒来源.
-	let imsic_pending = mfile_pending && (state.mie & (1 << 11)) != 0;
+	let m_delegated =
+		state.mode == riscv_mode::M && (state.mideleg & (1 << 11)) != 0;
+	let s_delegated = state.mode == riscv_mode::M && (state.mideleg & (1 << 9)) != 0;
+	let imsic_pending =
+		(mfile_pending && (state.mie & (1 << 11)) != 0 && !m_delegated)
+			|| (sfile_pending && (state.mie & (1 << 9)) != 0 && !s_delegated);
 	// 唤醒条件取「存在已使能且挂起的中断」; 未使能的中断源不唤醒 hart.
 	// rx_ready 与 ext_irq_pending 为宿主机侧的事件, 仅使 hart 退出等待.
 	// 外部中断线路由 PLIC 仲裁或 IMSIC 文件负责时, ext_irq.pending 只表示设备
@@ -204,6 +200,24 @@ pub(crate) fn wfi_spin(
 	// 本 hart 在 eventfd 上等待, 由设备中断、定时器到期、跨 hart 唤醒与停止请求
 	// 唤醒; 唤醒只是重新检查中断状态, 不影响中断本身.
 	loop {
+		if !ext_irq.is_null()
+			&& unsafe { std::ptr::read_volatile(&(*ext_irq).device_work) } != 0
+		{
+			unsafe { std::ptr::write_volatile(&mut (*ext_irq).device_work, 0) };
+			bus.service_host_work(state);
+		}
+		// 等待期间收到 Python 侧有待服务的工作时, 以 WFI_WAIT 退出本轮.
+		if bus.has_pending_python_work() {
+			module.request_stop(StopInfo {
+				reason: exit_reason::WFI_WAIT,
+				hart_id: hart_id as u8,
+				pc: state.pc,
+				..StopInfo::empty()
+			});
+			module.wfi_flags[hart_id].store(0, Ordering::Release);
+			module.wfi_count.fetch_sub(1, Ordering::Release);
+			return false;
+		}
 		// 同步中断并检查唤醒
 		let (woke, msip_pending) = wfi_sync_and_check(state, clint, ext_irq, bus);
 		if woke {
@@ -239,11 +253,60 @@ pub(crate) fn wfi_spin(
 	true
 }
 
+/// WFI 状态检查后工作线程的下一步动作.
+pub(crate) enum WfiAction {
+	Next,
+	Exit,
+}
+
+/// 处理 WFI 等待与唤醒.
+pub(crate) fn handle_wfi_state(
+	state: &mut HartState,
+	bus: &BusCtx,
+	module: &ModuleState,
+	hart_id: u8,
+	stop_flag: *const u8,
+	ext_irq: *mut FfiExtIrqCtx,
+) -> WfiAction {
+	if state.waiting == 0 {
+		return WfiAction::Next;
+	}
+	// Python 侧有待处理的工作, 如 virtio 的 QueueNotify, 则退出本轮.
+	if bus.has_pending_python_work() {
+		module.request_stop(StopInfo {
+			reason: exit_reason::WFI_WAIT,
+			hart_id,
+			pc: state.pc,
+			..StopInfo::empty()
+		});
+		return WfiAction::Exit;
+	}
+	if !wfi_spin(
+		state,
+		hart_id as usize,
+		bus.irq(),
+		module,
+		stop_flag,
+		ext_irq,
+		bus,
+	) {
+		// 退出 WFI: 等待期间可能有其余 hart 执行了 SFENCE.VMA,
+		// 故按刷新计数标记陈旧条目.
+		mark_tlb_dirty_if_stale(
+			state,
+			&module.tlb_flush_cnt,
+			&module.tlb_flush_cnt_per_hart[hart_id as usize],
+		);
+		return WfiAction::Exit;
+	}
+	WfiAction::Next
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use crate::ffi::{FfiExtIrqCtx, FfiPlicCtx};
-	use crate::interrupt::{imsic_topei_claim_iid, IID_M_IPI};
+	use crate::interrupt::{imsic_topei_claim_iid, IID_M_IPI, IID_S_IPI};
 	use crate::peripheral::DevCtx;
 	use crate::shared::SharedDevCtx;
 	use std::cell::Cell;
@@ -331,10 +394,10 @@ mod tests {
 		);
 	}
 
-	/// 未登记 eventfd 时 ``wfi_spin`` 以线程 park 阻塞; 停止请求与 unpark 使
-	/// 其返回并重新检查 stop_flag.
+	/// 登记 eventfd 时 ``wfi_spin`` 在 eventfd 上阻塞; 停止请求写入该
+	/// eventfd, 计数在等待之前到达也不会丢失, 故测试无需等待线程进入 park.
 	#[test]
-	fn wfi_spin_exits_on_stop_without_any_unpark() {
+	fn wfi_spin_exits_on_stop_with_wake_eventfd() {
 		// 本轮登记表生效期间不能有其它 run_harts 改写全局唤醒表.
 		let _run_guard = crate::concurrent::RUN_LOCK.lock().unwrap();
 		let mut state: HartState = unsafe { std::mem::zeroed() };
@@ -364,7 +427,7 @@ mod tests {
 			},
 		};
 		// active_hart_num 取 4, 大于 wfi_count 的 1, all_in_wfi() 返回 false, 本 hart
-		// 不进入全部 hart 空闲的分支, 而在 wait_wake 的线程 park 回退中阻塞.
+		// 不进入全部 hart 空闲的分支, 而在 wait_wake 的 eventfd 上阻塞.
 		let module = Arc::new(ModuleState::new(
 			1,
 			4,
@@ -374,6 +437,10 @@ mod tests {
 			0,
 			Box::new([]),
 		));
+		let fd = unsafe { libc::eventfd(0, 0) };
+		assert!(fd >= 0, "eventfd 创建失败");
+		let fds = [fd];
+		let table = crate::shared::publish_wake_table(fds.as_ptr(), 1);
 		let module2 = Arc::clone(&module);
 		let (tx, rx) = mpsc::channel();
 
@@ -392,16 +459,18 @@ mod tests {
 			let _ = tx.send(result);
 		});
 
-		// 使 hart 进入 park, 随后设置 stop_flag 并按其唤醒方式 unpark.
-		std::thread::sleep(Duration::from_millis(50));
+		// 停止请求经 kick_all 写入 eventfd; 无论线程是否已经进入等待,
+		// eventfd 的计数都会保留到读取时.
 		module.request_stop(StopInfo {
 			reason: exit_reason::TIMEOUT,
 			..StopInfo::empty()
 		});
-		handle.thread().unpark();
+		let result = rx.recv_timeout(Duration::from_millis(500));
+		handle.join().unwrap();
+		crate::shared::unpublish_wake_table(table);
+		unsafe { libc::close(fd) };
 
-		// kick 唤醒 park 后循环重查 stop_flag, 本 hart 返回 false.
-		match rx.recv_timeout(Duration::from_millis(500)) {
+		match result {
 			Ok(false) => {}
 			Ok(v) => {
 				panic!("stop_flag 置位后 WFI hart 应返回 false (exit), 实际 {v:?}")
@@ -512,8 +581,9 @@ mod tests {
 	#[test]
 	fn wfi_meip_not_stale_after_mfile_ipi_claim_without_eidelivery() {
 		let (mut state, clint) = make_state_aia_no_mfile_delivery();
-		// M 文件中有一个挂起的软件中断, IID 为 3
+		// M 文件中有一个挂起的软件中断, IID 为 3; 客机已使能 MEIE.
 		state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+		state.mie = 1 << 11;
 
 		let (woke_before, _) = wfi_sync_and_check(
 			&mut state,
@@ -543,6 +613,58 @@ mod tests {
 			state.mie
 		);
 	}
+	/// IMSIC 有挂起中断但客机未使能对应的 MEIE/SEIE 时, WFI 不得唤醒,
+	/// 也不得替客机修改 mie.
+	#[test]
+	fn wfi_imsic_pending_does_not_wake_without_enable() {
+		let (mut state, clint) = make_state_aia_no_mfile_delivery();
+		state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+		state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+		state.mie = 0;
+
+		let (woke, _) = wfi_sync_and_check(
+			&mut state,
+			&clint,
+			std::ptr::null_mut(),
+			&empty_bus(&clint),
+		);
+		assert!(!woke, "未使能 MEIE/SEIE 时 IMSIC 挂起不得唤醒 WFI");
+		assert_eq!(state.mie, 0, "硬件不得替客机修改 mie");
+	}
+
+	/// S 文件有挂起 IPI 且客机使能 SEIE 时必须唤醒 WFI.
+	#[test]
+	fn wfi_sfile_ipi_wakes_with_seie() {
+		let (mut state, clint) = make_state_aia_no_mfile_delivery();
+		state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+		state.mie = 1 << 9;
+
+		let (woke, _) = wfi_sync_and_check(
+			&mut state,
+			&clint,
+			std::ptr::null_mut(),
+			&empty_bus(&clint),
+		);
+		assert!(woke, "S 文件挂起 IPI 且 SEIE 使能时必须唤醒");
+	}
+
+	/// M 模式下已委派到 S 的 IMSIC 挂起不得唤醒 WFI.
+	#[test]
+	fn wfi_mmode_ignores_delegated_imsic_pending() {
+		let (mut state, clint) = make_state_aia_no_mfile_delivery();
+		state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+		state.mie = 1 << 9;
+		state.mideleg = 1 << 9;
+
+		let (woke, _) = wfi_sync_and_check(
+			&mut state,
+			&clint,
+			std::ptr::null_mut(),
+			&empty_bus(&clint),
+		);
+		assert!(!woke, "M 模式下委派的 SEI 不得唤醒 WFI");
+	}
+
 	/// 传统 PLIC 模式下 ext_irq.pending 只表示设备曾拉高中断线, 不能单独唤醒
 	/// 或置位外部中断位; 只有 PLIC 仲裁出可投递的源时才唤醒.
 	#[test]

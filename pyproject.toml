@@ -1,6 +1,6 @@
 [project]
 name = "pyremu"
-version = "0.12.0"
+version = "0.13.0"
 description = "a riscv emulator"
 readme = "docs/README.md"
 requires-python = ">=3.14.15"
@@ -79,8 +79,15 @@ norecursedirs = [
 	"__pycache__",
 	".venv"
 ]
+# pylibfdt 的 C 扩展未声明 GIL 安全性, 自由线程解释器导入时会自动启用 GIL
+# 并发出该提示; make test 已用 PYTHON_GIL=0 保持 GIL 关闭, 直接运行 pytest
+# 时忽略这条预期提示.
+filterwarnings = [
+	"ignore:The global interpreter lock \\(GIL\\) has been enabled to load module '_libfdt'.*:RuntimeWarning",
+]
 
 [tool.ruff]
+target-version = "py315"
 indent-width = 4
 line-length = 80
 extend-exclude = [

@@ -49,7 +49,6 @@ def remove_legacy_modules(dbg) -> None:
 def _drop_module(
     dbg,
     mod: "model.SymMod",
-    *,
     is_clear_legacy: bool,
 ) -> None:
     if mod in dbg._sym_mods:
@@ -74,9 +73,7 @@ def refresh_modules(dbg) -> None:
     """指令计数变化后重新校验各模块, 首次失效时报告一次."""
     epoch = dbg._instr_count
     for mod in list(dbg._sym_mods):
-        if not mod.is_verified or not mod.is_valid:
-            continue
-        if mod.verify_epoch == epoch:
+        if not mod.is_verified or not mod.is_valid or mod.verify_epoch == epoch:
             continue
         mod.verify_epoch = epoch
         if loader.verify_module(dbg, mod):

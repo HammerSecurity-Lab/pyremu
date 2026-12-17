@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+from collections.abc import Iterable
 from contextlib import suppress
 import ctypes
 import os
@@ -20,7 +21,6 @@ except ImportError as exc:
         "缺少 FFI 定义生成物 pyremu/lib/defs_gen.py, 请先执行 make ffi-defs"
     ) from exc
 
-from pyremu.lib.export_lib_syms import bind_functions
 from pyremu.utils.file_ops import abs_dir
 
 _EXT = {"linux": ".so", "darwin": ".dylib", "win32": ".dll"}.get(
@@ -32,7 +32,6 @@ _STRUCTS = defs_gen.STRUCTS
 _NATIVE_DIR = abs_dir(__file__)
 _LIB_PATH = _NATIVE_DIR / f"libdecode{_EXT}"
 _lib: ctypes.CDLL | None = None
-_tmp_so_path: str | None = None
 
 
 def _newest_rust_source() -> float:
@@ -63,13 +62,11 @@ def _warn_if_stale(lib_path: Path) -> None:
 
 
 def _load_lib_safe(lib_path: Path) -> ctypes.CDLL | None:
-    global _tmp_so_path  # noqa: PLW0603 — intentional module-level tracking
     try:
         fd, tmp_path = tempfile.mkstemp(suffix=".so", prefix="libdecode_")
         os.close(fd)
         shutil.copy2(str(lib_path), tmp_path)
-        _tmp_so_path = tmp_path
-        atexit.register(_cleanup_tmp_so)
+        atexit.register(_cleanup_tmp_so, tmp_path)
         return ctypes.CDLL(tmp_path)
     except (OSError, IOError) as exc:
         logger.warning("Failed to create temp copy of {}: {}", lib_path, exc)
@@ -79,11 +76,24 @@ def _load_lib_safe(lib_path: Path) -> ctypes.CDLL | None:
             return None
 
 
-def _cleanup_tmp_so() -> None:
-    if _tmp_so_path is None:
-        return
+def _cleanup_tmp_so(path: str) -> None:
     with suppress(OSError):
-        os.unlink(_tmp_so_path)
+        os.unlink(path)
+
+
+def bind_functions(
+    lib: ctypes.CDLL,
+    entries: Iterable[tuple[str, object, list]],
+) -> None:
+    """按 *entries* 逐条给 *lib* 中的函数赋值签名.
+
+    每条为 ``(函数名, 返回类型, 参数类型列表)``, 类型已是 ctypes 对象.
+    签名条目由 ``defs_gen.py`` 给出, 该生成物取自 Rust 侧 LLVM IR 的 DI 元数据.
+    """
+    for name, restype, argtypes in entries:
+        fn = getattr(lib, name)
+        fn.argtypes = list(argtypes)
+        fn.restype = restype
 
 
 try:
@@ -94,7 +104,7 @@ try:
     bind_functions(_lib, defs_gen.FUNCTIONS["cpu"])
 except OSError as exc:
     logger.warning(
-        "无法加载 native 加速库 ({}): {} — 降级为性能较低的纯 Python 实现",
+        "无法加载 native 加速库 ({}): {}: 降级为性能较低的纯 Python 实现",
         _LIB_PATH.name,
         exc,
     )
@@ -134,7 +144,7 @@ try:
     bind_functions(_termio_lib, defs_gen.FUNCTIONS["termio"])
 except OSError as exc:
     logger.warning(
-        "无法加载 terminal I/O 加速库 ({}): {} — 降级为 Python 轮询 stdin",
+        "无法加载 terminal I/O 加速库 ({}): {}: 降级为 Python 轮询 stdin",
         _TERMIO_LIB_PATH.name,
         exc,
     )

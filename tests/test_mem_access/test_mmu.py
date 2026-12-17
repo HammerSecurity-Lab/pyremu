@@ -418,7 +418,7 @@ class TestSv39Walk:
         assert not ok, "PPN 低 9 位非 0 的 2 MiB 超级页必须按缺页处理"
 
     def test_megapage_ppn_bit9_preserved(self, ram_ctx):
-        """2 MiB 大页 PPN bit 9 必须保留 — 它是物理地址的有效位.
+        """2 MiB 大页 PPN bit 9 必须保留: 它是物理地址的有效位.
 
         2026-07-02 修复: 掩码从 10-bit (∼0x3FF) 改为 9-bit (∼0x1FF),
         避免清零 PPN bit 9 导致翻译到错误的物理地址.
@@ -1098,7 +1098,7 @@ class TestSfenceBroadcast:
 
 
 # ============================================================
-#  satp.ASID 硬连线为 0 (WARL) — 回归
+#  satp.ASID 硬连线为 0 (WARL): 回归
 # ============================================================
 
 

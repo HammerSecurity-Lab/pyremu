@@ -21,6 +21,15 @@ say_ok() { printf '%s%s%s\n' "$GREEN" "$*" "$NC"; }
 say_skip() { printf '%s%s%s\n' "$YELLOW" "$*" "$NC"; }
 say_error() { printf '%s%s%s\n' "$RED" "$*" "$NC"; }
 
+# Join the non-empty lines of a file with spaces using shell built-ins, so the
+# log line does not depend on an external tool being executable.
+joined_lines() {
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		printf '%s ' "$line"
+	done <"$1"
+}
+
 FAILED_CASES=0
 FAILED_LABELS=
 BATCH_RAN=0
@@ -47,6 +56,9 @@ run_case() {
 		say_ok "${case_label} ret-val=${case_rc}"
 	elif [ "$case_rc" -eq 77 ]; then
 		say_skip "${case_label} skipped (resource limitation)"
+	elif [ "$case_rc" -eq 126 ]; then
+		say_error "${case_label} ret-val=${case_rc} (cannot execute; check ELF architecture)"
+		note_failure "${case_label}"
 	else
 		say_error "${case_label} ret-val=${case_rc}"
 		note_failure "${case_label}"
@@ -154,6 +166,12 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
+arch=$(uname -m 2>/dev/null)
+if [ "$arch" != "riscv64" ]; then
+	say_error "regress.sh must run inside the RISC-V guest (uname -m=${arch:-unknown})"
+	exit 2
+fi
+
 stage_enabled() {
 	if [ -n "$ONLY_STAGE" ]; then
 		[ "$ONLY_STAGE" -eq "$1" ]
@@ -187,7 +205,7 @@ run_batch_group() {
 	if [ -f "$batch_items" ]; then
 		payload_args=$(random_batch_args "$batch_items")
 		[ -n "$payload_args" ] || payload_args=$BE_PAYLOAD
-		say_info "Regress batch-enclaves-${size} items: $(tr '\n' ' ' <"$batch_items")"
+		say_info "Regress batch-enclaves-${size} items: $(joined_lines "$batch_items")"
 	fi
 	for harts in 1 2 4; do
 		label="Regress batch-enclaves-${size}-h${harts}"
@@ -243,7 +261,7 @@ if stage_enabled 0; then
 		BE_PAYLOAD_ARGS=$(random_batch_args \
 			"$BASIC_DIR/tee_batch_enclaves_3.items")
 		[ -n "$BE_PAYLOAD_ARGS" ] || BE_PAYLOAD_ARGS=$BE_PAYLOAD
-		say_info "Regress batch-first items: $(tr '\n' ' ' <"$BASIC_DIR/tee_batch_enclaves_3.items")"
+		say_info "Regress batch-first items: $(joined_lines "$BASIC_DIR/tee_batch_enclaves_3.items")"
 	fi
 	if [ -x "$BE" ] && [ -f "$BE_MANIFEST" ]; then
 		run_case "Regress batch-first" "$BE" --label batch-first \
@@ -313,7 +331,7 @@ if stage_enabled 3; then
 			[ -n "$name" ] || continue
 			MULTI_ARGS="$MULTI_ARGS /eval/fn_apps/$name@regress_arg"
 		done <"$MULTI_RANDOM_ITEMS"
-		say_info "Regress multi-payload starting (random items: $(tr '\n' ' ' <"$MULTI_RANDOM_ITEMS"))"
+		say_info "Regress multi-payload starting (random items: $(joined_lines "$MULTI_RANDOM_ITEMS"))"
 		run_case "Regress multi-payload" "$BASIC_DIR/tee_multi_payload" --quiet \
 			"$MULTI_RANDOM_MANIFEST" $MULTI_ARGS
 		say_ok "Regress multi-payload completed"
@@ -344,7 +362,7 @@ fi
 
 if stage_enabled 4; then
 	# Stage 4: batch of enclaves — one submission creates one enclave per
-	# payload. Sizes 3, 10 and 100 run; 1000 exceeds the pool and must be
+	# payload. Sizes 3, 10 and 100 run; 256 and 1000 exceed the pool and must be
 	# rejected atomically. Hart counts above the online count are skipped, so a
 	# 3-hart image does not report the 4-hart groups as functional failures.
 	BE=$BASIC_DIR/tee_batch_enclaves

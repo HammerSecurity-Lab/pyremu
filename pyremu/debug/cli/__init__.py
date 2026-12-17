@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""rvdbg 命令行入口 — 依次装配平台、固件与引导映像, 随后进入交互调试器.
+"""rvdbg 命令行入口: 依次装配平台、固件与引导映像, 随后进入交互调试器.
 
 各步骤按职责位于同包下的模块:
 ``args`` 解析命令行与配置日志, ``platform`` 读取芯片设备树并解析平台与外设,
@@ -17,9 +17,14 @@ import sys
 from loguru import logger
 
 from pyremu import configs_gen
+from pyremu.cli import setup_logger
 from pyremu.debug import Debugger
-from pyremu.debug.cli.args import build_arg_parser, setup_logger
-from pyremu.debug.cli.boot import apply_entry, load_boot_images
+from pyremu.debug.cli.args import build_arg_parser
+from pyremu.debug.cli.boot import (
+    apply_entry,
+    load_boot_images,
+    validate_rootfs_mount,
+)
 from pyremu.debug.cli.context import BootContext
 from pyremu.debug.cli.images import load_kernel_image, prepare_firmware
 from pyremu.debug.cli.platform import (
@@ -46,9 +51,14 @@ def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
     prepare_peripherals(ctx)
 
     emu = Emulator(platform_config(ctx), bootargs=ctx.bootargs)
-    emu.load_firmware(
-        ctx.image, load_offset=ctx.load_offset, source=ns.firmware
-    )
+    validate_rootfs_mount(emu)
+    try:
+        emu.load_firmware(
+            ctx.image, load_offset=ctx.load_offset, source=ns.firmware
+        )
+    except ValueError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
     if ns.hart_logs and emu.peripherals.get("uart"):
         emu.peripherals.get("uart").set_hart_log_dir(ns.hart_logs)
         logger.info(f"各 hart 串口输出另存至: {ns.hart_logs}hart<N>.log")

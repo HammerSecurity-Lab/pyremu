@@ -3,12 +3,12 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""DeviceMapOps — 列出本次运行注册的虚拟设备与存储区间."""
+"""DeviceMapOps: 列出本次运行注册的虚拟设备与存储区间."""
 
 from rich.table import Table
 
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.utils.str_aux import fmt_size, hex_addr
+from pyremu.utils.type_aux.string import fmt_size, hex_addr
 
 
 class DeviceMapOps(SharedAttrs):
@@ -68,5 +68,9 @@ class DeviceMapOps(SharedAttrs):
             )
         self._console.print(tbl)
 
-        if all(row[1] == "存储" for row in rows):
+        if not any(row[1] == "设备" for row in rows):
             self._console.print("  [dim]未注册任何虚拟设备[/]")
+        if any(row[1] == "未支持" for row in rows):
+            self._console.print(
+                "  [dim]未支持: 芯片设备树声明, 模拟器未提供模型[/]"
+            )

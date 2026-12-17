@@ -1,0 +1,14 @@
+# ICMPv4 基础头.
+name: icmpv4
+protocol: icmp
+endian: be
+container: [transport, icmp]
+min_size: 8
+fields:
+  - {name: type, size: 1}
+  - {name: code, size: 1}
+  - {name: checksum, size: 2, format: hex}
+  - {name: ident, size: 2}
+  - {name: seq, size: 2}
+computed:
+  - {name: payload_length, value: "frame_length - start - 8"}

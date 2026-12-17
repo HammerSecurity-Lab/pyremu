@@ -54,7 +54,7 @@ class FirmwareImage:
         symbols: 符号名到地址的映射。ELF 从 .symtab 提取已定义的非零符号;
             PE 从导出表提取; Mach-O 从符号表提取; 原始二进制为空字典。
         symbol_ranges: 符号地址范围列表, 按起始地址升序排列.
-            (start, end, name) — 供二分查找做 PC 到名称的解析.
+            (start, end, name): 供二分查找做 PC 到名称的解析.
     """
 
     entry_point: int

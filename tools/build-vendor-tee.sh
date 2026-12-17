@@ -18,7 +18,7 @@
 #   CROSS_COMPILE         交叉工具链前缀, 默认 riscv64-linux-gnu-
 #   PENGLAI_SPMP_SRC      完整的 sPMP 版 OpenSBI 源码目录; 缺省用 vendor 下的 1.3
 #   KEYSTONE_OPENSBI_SRC  供 Keystone 使用的 OpenSBI 源码目录; 缺省按顺序查找
-#   KEYSTONE_PAYLOAD      作为 FW_PAYLOAD 的 Linux Image; 缺省用 bsp/linux 的构建产物
+#   KEYSTONE_PAYLOAD      作为 FW_PAYLOAD 的 Linux Image; 缺省用 bsp/os/linux 的构建产物
 
 set -euo pipefail
 
@@ -40,6 +40,8 @@ PENGLAI_JOBS="$(nproc)"
 
 info() { printf '>> %s\n' "$*"; }
 warn() { printf '>> WARN: %s\n' "$*" >&2; }
+
+. "${REPO_ROOT}/bsp/toolchain.sh"
 die() { printf '>> ERROR: %s\n' "$*" >&2; exit 1; }
 
 # 检查一个 git 工作树中的子模块是否都已拉取. 未初始化的子模块只报告, 由调用方
@@ -57,11 +59,6 @@ check_submodules() {
 
 require_dir() {
     [ -d "$1" ] || die "缺少目录 $1"
-}
-
-check_toolchain() {
-    command -v "${CROSS_COMPILE}gcc" >/dev/null 2>&1 ||
-        die "找不到 ${CROSS_COMPILE}gcc; 用 CROSS_COMPILE 指定工具链前缀"
 }
 
 # 只把三种固件载荷拷贝到产物目录, 不复制中间物.
@@ -213,7 +210,7 @@ build_keystone() {
     out="${KEYSTONE_WORK}/out"
     prepare_keystone_sm
 
-    payload="${KEYSTONE_PAYLOAD:-${REPO_ROOT}/bsp/linux/arch/riscv/boot/Image}"
+    payload="${KEYSTONE_PAYLOAD:-${REPO_ROOT}/bsp/os/linux/arch/riscv/boot/Image}"
     local payload_arg=()
     if [ -f "${payload}" ]; then
         payload_arg=(FW_PAYLOAD_PATH="${payload}" FW_PAYLOAD=y)
@@ -238,7 +235,7 @@ build_keystone() {
 
 main() {
     local target="${1:-all}"
-    check_toolchain
+    require_cross_prefix "${CROSS_COMPILE}"
     mkdir -p "${OUT_ROOT}" "${WORK_ROOT}"
 
     local rc=0

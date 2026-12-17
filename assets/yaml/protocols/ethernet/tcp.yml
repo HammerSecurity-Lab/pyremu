@@ -1,0 +1,28 @@
+# TCP 报文头.
+name: tcp
+endian: be
+container: [transport, tcp]
+min_size: 20
+fields:
+  - {name: src_port, size: 2}
+  - {name: dst_port, size: 2}
+  - {name: seq, size: 4}
+  - {name: ack, size: 4}
+  - name: offset_reserved
+    size: 1
+    internal: true
+    bitfields:
+      - {name: data_offset, bits: 4, scale: 4}
+      - {name: reserved, bits: 4, internal: true}
+  - {name: flags, size: 1}
+  - {name: window, size: 2}
+  - {name: checksum, size: 2, format: hex}
+  - {name: urgent_pointer, size: 2, internal: true}
+  - {name: options, size: "data_offset - 20", internal: true}
+computed:
+  - {name: payload_offset, value: "cursor"}
+  - {name: payload_length, value: "frame_length - cursor"}
+rules:
+  - when: "data_offset < 20 or start + data_offset > frame_length"
+    status: truncated
+    discard: true

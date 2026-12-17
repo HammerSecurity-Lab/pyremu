@@ -1,0 +1,16 @@
+# 协议名到报文头定义文件的索引; 按需加载各协议定义.
+protocols:
+  ethernet: ethernet/ethernet.yml
+  arp: ethernet/arp.yml
+  ipv4: ethernet/ipv4.yml
+  ipv6: ethernet/ipv6.yml
+  tcp: ethernet/tcp.yml
+  udp: ethernet/udp.yml
+  icmpv4: ethernet/icmpv4.yml
+  icmpv6: ethernet/icmpv6.yml
+  hci: bluetooth/hci.yml
+  l2cap: bluetooth/l2cap.yml
+  ble_tunnel: bluetooth/tunnel.yml
+  ieee802154: ieee802154/mac.yml
+  rfid: rfid/iso15693.yml
+  lorawan: lorawan/phy.yml

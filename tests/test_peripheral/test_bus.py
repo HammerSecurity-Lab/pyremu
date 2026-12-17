@@ -227,6 +227,69 @@ class TestBusPMA:
         assert not bus.is_storage_range(0x4000_FFFF, 2)
         assert not bus.is_storage_range(0x3FFF_FF00, 0x100)
 
+    # -------- 存储区间可访问性 --------
+
+    def test_is_accessible_accepts_ram_range(self, bus):
+        """主存内的区间可访问, 越过主存两端则否."""
+        ram_end = self.RAM_BASE + 16 * 1024 * 1024
+        assert bus.is_accessible(self.RAM_BASE, 0x100)
+        assert bus.is_accessible(ram_end - 0x100, 0x100)
+        assert not bus.is_accessible(ram_end - 0x100, 0x101)
+        assert not bus.is_accessible(self.RAM_BASE - 1, 2)
+        assert not bus.is_accessible(self.RAM_BASE, -1)
+
+    def test_is_accessible_accepts_boot_rom_range(self, bus):
+        """引导只读存储器在注册后纳入可访问区间, 越过其两端则否."""
+        assert not bus.is_accessible(0x4000_0000, 0x100)
+        bus.add_boot_rom(0x4000_0000, 0x10000)
+        assert bus.is_accessible(0x4000_0000, 1)
+        assert bus.is_accessible(0x4000_FF00, 0x100)
+        assert not bus.is_accessible(0x4000_FF00, 0x101)
+        assert not bus.is_accessible(0x3FFF_FFFF, 2)
+
+    def test_is_accessible_rejects_range_spanning_adjacent_storages(self):
+        """相邻的两个存储区间之间不连通, 跨边界区间必须拒绝."""
+        bus = Bus(ram_size=0x1000, ram_base=0x1000)
+        bus.add_boot_rom(0x2000, 0x1000)
+        assert bus.is_accessible(0x1FF0, 0x10)
+        assert bus.is_accessible(0x2000, 0x10)
+        assert not bus.is_accessible(0x1FF0, 0x20)
+        assert not bus.is_accessible(0x1000, 0x1001)
+
+    def test_load_dispatches_to_ram_and_boot_rom(self, bus):
+        """Bus.load 按目标区间分派到主存或引导只读存储器."""
+        rom = bus.add_boot_rom(0x4000_0000, 0x1000)
+        bus.load(0x8000_0000, b"\x11\x22")
+        assert bus.read(0x8000_0000, 2) == b"\x11\x22"
+        bus.load(0x4000_0100, b"\x33\x44")
+        assert bytes(rom.data[0x100:0x102]) == b"\x33\x44"
+
+    def test_load_rejects_unmapped_and_device_ranges(self, bus):
+        """装载到空洞、MMIO 设备或越出存储区间时自动拒绝."""
+        dev = _DummyDevice(base=0x1000_0000, sz=0x1000)
+        bus.add_device(0x1000_0000, dev)
+        with pytest.raises(ValueError, match="装载区间"):
+            bus.load(0x2000_0000, b"\x00")
+        with pytest.raises(ValueError, match="装载区间"):
+            bus.load(0x1000_0000, b"\x00")
+        with pytest.raises(ValueError, match="装载区间"):
+            bus.load(0x8000_0000 + 16 * 1024 * 1024 - 1, b"\x00\x00")
+
+    def test_is_storage_range_matches_is_accessible(self, bus):
+        """两种区间判定对同一输入给出一致结果."""
+        bus.add_boot_rom(0x4000_0000, 0x10000)
+        cases = [
+            (self.RAM_BASE, 8),
+            (self.RAM_BASE + 16 * 1024 * 1024 - 4, 8),
+            (0x4000_0000, 8),
+            (0x4000_FFFC, 8),
+            (0x2000_0000, 8),
+        ]
+        for addr, size in cases:
+            assert bus.is_storage_range(addr, size) == bus.is_accessible(
+                addr, size
+            )
+
     # -------- ram_base 可配置 --------
 
     def test_ram_base_zero(self):
@@ -261,11 +324,11 @@ class TestDeviceNarrowRead:
         """UART RXFIFO_EMPTY (bit31=1) 在 lb (size=1) 读取时仅返回低字节."""
         u = UART(base=0x1000_0000)
         # RXDATA (offset=4) 在 RX 空时返回 RXFIFO_EMPTY = 1<<31
-        val4 = u.read(4, 4)  # 4 字节读 — 应成功
+        val4 = u.read(4, 4)  # 4 字节读: 应成功
         assert len(val4) == 4
         assert int.from_bytes(val4, "little", signed=False) == (1 << 31)
 
-        val1 = u.read(4, 1)  # 1 字节读 — bit31 被截断, 返回 0x00
+        val1 = u.read(4, 1)  # 1 字节读: bit31 被截断, 返回 0x00
         assert len(val1) == 1
         assert val1 == b"\x00"
 

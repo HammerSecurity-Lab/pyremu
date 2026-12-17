@@ -1,0 +1,22 @@
+# ICMPv6 基础头、回显与邻居发现字段.
+name: icmpv6
+endian: be
+container: [transport, icmpv6]
+min_size: 8
+fields:
+  - {name: type, size: 1}
+  - {name: code, size: 1}
+  - {name: checksum, size: 2, format: hex}
+  - {name: ident, size: 2, when: "type == 128 or type == 129"}
+  - {name: seq, size: 2, when: "type == 128 or type == 129"}
+  - {name: flags, size: 1, when: "type == 135 or type == 136"}
+  - {name: reserved, size: 3, internal: true, when: "type == 135 or type == 136"}
+  - name: target
+    size: 16
+    format: ipv6
+    when: "type == 135 or type == 136"
+computed:
+  - {name: payload_length, value: "frame_length - start - 8"}
+  - name: options_length
+    value: "frame_length - start - 24"
+    when: "type == 135 or type == 136"

@@ -5,6 +5,8 @@
 
 """CLINT 设备测试: MSIP (IPI), MTIMECMP (定时器), MTIME."""
 
+import struct
+
 import pytest
 
 from pyremu.core.hart import RiscvMode
@@ -217,12 +219,12 @@ class TestCLINTMmioPath:
     """
 
     # RV64 指令编码
-    SW_INSTR = 0x00552023  # sw x5, 0(x10) — 将 x5 的值存入 *x10
-    SD_INSTR = 0x00553023  # sd x5, 0(x10) — 同上 (64-bit)
+    SW_INSTR = 0x00552023  # sw x5, 0(x10): 将 x5 的值存入 *x10
+    SD_INSTR = 0x00553023  # sd x5, 0(x10): 同上 (64-bit)
     LW_INSTR = 0x00052283  # lw x5, 0(x10)
     WFI_INSTR = 0x10500073  # wfi
 
-    BASE_REG = 10  # x10 (a0) — 用于 store 指令的基址寄存器
+    BASE_REG = 10  # x10 (a0): 用于 store 指令的基址寄存器
 
     @staticmethod
     def _make_hart_with_clint(
@@ -428,7 +430,7 @@ class TestHardwareMipClear:
         # Step 4: 恢复 MIE (模拟 mret)
         h0._csr_write_raw("mstatus", h0.mstatus_val | MSTATUS_MIE)
 
-        # Step 5: 核心断言 — MTIP 已清除
+        # Step 5: 核心断言: MTIP 已清除
         delivered_again = h0.check_pending_interrupts()
         assert not delivered_again, (
             "mtimecmp 已禁用, check_pending_interrupts 不应再投递 MTIP 中断"
@@ -510,3 +512,44 @@ class TestHardwareMipClear:
         assert (h0._csr_read_raw("mip") & (1 << 3)) == 0, (
             "Hart 0 的 MSIP 不应被污染"
         )
+
+
+class TestMultiHartClintTimer:
+    """多 hart 内核运行时的 CLINT 定时器."""
+
+    def test_clint_mtime_advances(self, multi_hart_emu):
+        """CLINT mtime 应随 step() 推进 (按指令计数)."""
+        emu = multi_hart_emu
+        mtime_before = emu.interrupts.clint.get_mtime()
+        for _ in range(100):
+            emu.step()
+        mtime_after = emu.interrupts.clint.get_mtime()
+        assert mtime_after > mtime_before, (
+            f"mtime 应推进，但 {mtime_before} >= {mtime_after}"
+        )
+
+    def test_mtimecmp_writable(self, multi_hart_emu):
+        """mtimecmp 可通过总线写入."""
+        emu = multi_hart_emu
+        # 写入 hart 0 的 mtimecmp (CLINT_BASE + 0x4000)
+        val = 50000
+        emu.bus.write(0x02004000, struct.pack("<Q", val))
+        raw = emu.bus.try_read(0x02004000, 8)
+        assert raw is not None, "无法读取 mtimecmp"
+        assert int.from_bytes(raw, "little") == val, "mtimecmp 回读不匹配"
+
+    def test_timer_interrupt_signaled(self, multi_hart_emu):
+        """当 mtime >= mtimecmp > 0 时 MTIP 应置位."""
+        emu = multi_hart_emu
+        # 等待内核完成 mtimecmp 初始化 (boot 期间设为 -1)
+        for _ in range(300):
+            emu.step()
+        # 获取当前 mtime, 设置 mtimecmp = mtime + 50
+        mtime = emu.interrupts.clint.get_mtime()
+        emu.bus.write(0x02004000, struct.pack("<Q", mtime + 50))
+        # mtime 按指令计数推进, 直接 tick 越过 mtimecmp 而非依赖大量 step
+        emu.interrupts.clint.tick(60)
+        # 再 step 一次, 指令边界 check_pending_interrupts 将 MTIP 同步到 mip CSR
+        emu.step()
+        mip = emu.harts[0].csrs["mip"].val
+        assert mip & (1 << 7), f"MTIP 未置位, mip=0x{mip:x}"

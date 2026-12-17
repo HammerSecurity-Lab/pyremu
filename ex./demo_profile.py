@@ -21,17 +21,17 @@ DEBUGGER_ARGS = [
     "--rom-base=0x40000000",
     "--rom-size=0x20000",
     "--preload=build/firm-bin/kei.sav:0x40000000",
-    "--kernel=bsp/linux/arch/riscv/boot/Image",
-    "--fdt=-1",
+    "--kernel=bsp/os/linux/arch/riscv/boot/Image",
+    "--fdt-addr=-1",
     "--disk=bsp/setup-rootfs/debootstrap/riscv-sd.ext4",
     "--bootargs=earlycon=sbi console=ttySIF0 irqaffinity=0"
-    " root=/dev/vda rw TERM=xterm-256color init=/bin/zsh",
+    " root=/dev/vda ro TERM=xterm-256color init=/bin/zsh",
     "--harts=3",
     "build/elf/custom_opensbi_fw_jump.elf",
 ]
 
 # 启动到 shell 提示符约需 20 秒; 该窗口覆盖完整启动过程.
-BOOT_SECONDS = 30.0
+BOOT_SECONDS = 25.0
 
 
 def main() -> int:

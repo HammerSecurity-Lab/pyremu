@@ -5,16 +5,19 @@
 //! 处理函数.
 
 use crate::ffi::{
-	FfiPlicCtx, FfiUartCtx, FfiVirtIoCtx, FFI_DEV_KIND_PLIC, FFI_DEV_KIND_UART,
-	FFI_DEV_KIND_VIRTIO,
+	FfiDeviceEntry, FfiExtIrqCtx, FfiPlicCtx, FfiSerialCtx, FfiSpiCtx, FfiUartCtx,
+	FfiVirtIoCtx, FFI_DEV_KIND_PLIC, FFI_DEV_KIND_SERIAL, FFI_DEV_KIND_SPI,
+	FFI_DEV_KIND_UART, FFI_DEV_KIND_VIRTIO,
 };
 use crate::interrupt::clint::try_handle_clint_concurrent;
 use crate::interrupt::imsic::{
 	try_handle_imsic_concurrent, try_handle_imsic_read_concurrent,
 };
 use crate::interrupt::plic::{
-	plic_pending_mip, plic_sync_mip_if_legacy, try_handle_plic_concurrent,
+	plic_pending_mip, plic_sync_mip_if_legacy_from, try_handle_plic_concurrent,
 };
+use crate::peripheral::serial::{serial_has_pending, try_handle_serial_concurrent};
+use crate::peripheral::spi::try_handle_spi_concurrent;
 use crate::peripheral::uart::{try_handle_uart_concurrent, uart_tx_push};
 use crate::peripheral::virtio::try_handle_virtio;
 use crate::peripheral::DevCtx;
@@ -66,14 +69,8 @@ pub(crate) trait MmioDevice {
 	) -> Option<u64> {
 		None
 	}
-	/// 外部中断线由本设备仲裁时, 返回其给出的 ``mip.SEIP`` 与 ``mip.MEIP`` 位.
-	fn legacy_ext_mip(&self, _state: &HartState) -> Option<u64> {
-		None
-	}
-	/// 按设备仲裁结果重算 ``mip.SEIP`` 与 ``mip.MEIP``; 执行了同步时为真.
-	fn sync_legacy_ext_mip(&self, _state: &mut HartState) -> bool {
-		false
-	}
+	/// 服务宿主侧待处理数据, 例如把接收环形缓冲区填入 virtio-net 接收队列.
+	fn service_host_work(&self, _state: &mut HartState) {}
 }
 
 /// UART 设备: 寄存器读取、TXDATA 写入与 SBI 控制台输出.
@@ -112,6 +109,46 @@ impl MmioDevice for UartDevice<'_> {
 		} else {
 			None
 		}
+	}
+}
+
+/// 串行外设串口: 双向环形缓冲区、寄存器与 PLIC 电平.
+struct SerialDevice<'a>(&'a FfiSerialCtx);
+
+impl MmioDevice for SerialDevice<'_> {
+	fn read(&self, _state: &mut HartState, pa: u64, size: u8) -> Option<u64> {
+		try_handle_serial_concurrent(pa, false, 0, size, 0, self.0)
+	}
+
+	fn write(&self, state: &mut HartState, pa: u64, val: u64, size: u8) -> bool {
+		try_handle_serial_concurrent(
+			pa,
+			true,
+			val,
+			size,
+			state.mhartid as u8,
+			self.0,
+		)
+		.is_some()
+	}
+
+	fn has_pending_event(&self) -> bool {
+		serial_has_pending(self.0)
+	}
+}
+
+/// SPI 主控制器与 AT86RF230 收发器: 寄存器访问与收发器状态机.
+struct SpiDevice {
+	raw: *mut FfiSpiCtx,
+}
+
+impl MmioDevice for SpiDevice {
+	fn read(&self, _state: &mut HartState, pa: u64, size: u8) -> Option<u64> {
+		try_handle_spi_concurrent(pa, false, 0, size, self.raw)
+	}
+
+	fn write(&self, _state: &mut HartState, pa: u64, val: u64, size: u8) -> bool {
+		try_handle_spi_concurrent(pa, true, val, size, self.raw).is_some()
 	}
 }
 
@@ -155,24 +192,6 @@ impl MmioDevice for PlicDevice {
 	fn write(&self, state: &mut HartState, pa: u64, val: u64, size: u8) -> bool {
 		try_handle_plic_concurrent(pa, true, val, size, state, self.raw).is_some()
 	}
-
-	fn legacy_ext_mip(&self, state: &HartState) -> Option<u64> {
-		if self.raw.is_null()
-			|| state.imsic_m.present != 0
-			|| state.imsic_s.present != 0
-		{
-			return None;
-		}
-		let plic = unsafe { &*self.raw };
-		if plic.base == 0 {
-			return None;
-		}
-		Some(plic_pending_mip(plic, state.mhartid as u32))
-	}
-
-	fn sync_legacy_ext_mip(&self, state: &mut HartState) -> bool {
-		plic_sync_mip_if_legacy(state, self.raw)
-	}
 }
 
 /// virtio-blk 设备.
@@ -181,16 +200,51 @@ struct VirtioDevice {
 }
 
 impl MmioDevice for VirtioDevice {
-	fn read(&self, _state: &mut HartState, pa: u64, size: u8) -> Option<u64> {
-		try_handle_virtio(pa, false, 0, size, self.raw)
+	fn read(&self, state: &mut HartState, pa: u64, size: u8) -> Option<u64> {
+		try_handle_virtio(pa, false, 0, size, self.raw, state)
 	}
 
-	fn write(&self, _state: &mut HartState, pa: u64, val: u64, size: u8) -> bool {
-		try_handle_virtio(pa, true, val, size, self.raw).is_some()
+	fn write(&self, state: &mut HartState, pa: u64, val: u64, size: u8) -> bool {
+		try_handle_virtio(pa, true, val, size, self.raw, state).is_some()
 	}
 
 	fn has_pending_python_work(&self) -> bool {
 		!self.raw.is_null() && unsafe { (*self.raw).notify_pending != 0 }
+	}
+
+	fn service_host_work(&self, state: &mut HartState) {
+		crate::peripheral::virtio_net::service_rx(self.raw, state);
+	}
+}
+
+/// 按登记项类别构造一个设备; 未识别的类别返回 None.
+#[inline]
+fn build_device<'a>(
+	entry: &FfiDeviceEntry,
+	plic: &mut *mut FfiPlicCtx,
+) -> Option<Box<dyn MmioDevice + 'a>> {
+	match entry.kind {
+		FFI_DEV_KIND_UART => Some(Box::new(UartDevice(unsafe {
+			&*(entry.ctx as *const FfiUartCtx)
+		}))),
+		FFI_DEV_KIND_SERIAL => Some(Box::new(SerialDevice(unsafe {
+			&*(entry.ctx as *const FfiSerialCtx)
+		}))),
+		FFI_DEV_KIND_SPI => Some(Box::new(SpiDevice {
+			raw: entry.ctx as *mut FfiSpiCtx,
+		})),
+		FFI_DEV_KIND_VIRTIO => Some(Box::new(VirtioDevice {
+			raw: entry.ctx as *mut FfiVirtIoCtx,
+		})),
+		FFI_DEV_KIND_PLIC => {
+			if plic.is_null() {
+				*plic = entry.ctx as *mut FfiPlicCtx;
+			}
+			Some(Box::new(PlicDevice {
+				raw: entry.ctx as *mut FfiPlicCtx,
+			}))
+		}
+		_ => None,
 	}
 }
 
@@ -202,6 +256,11 @@ pub(crate) struct BusCtx<'a> {
 	range: DevCtx,
 	devices: Vec<Box<dyn MmioDevice + 'a>>,
 	irq: &'a IrqCtx,
+	/// 设备表中至多登记一个 PLIC; 未登记时为空指针. 外部中断线路的仲裁与
+	/// ``mip.SEIP``、``mip.MEIP`` 的重算均使用该指针.
+	plic: *mut FfiPlicCtx,
+	/// 外部中断上下文; 其中的 ``host_work`` 表示 Python 侧有待服务的主机事件.
+	ext_irq: *mut FfiExtIrqCtx,
 }
 
 impl<'a> BusCtx<'a> {
@@ -212,6 +271,7 @@ impl<'a> BusCtx<'a> {
 	pub(crate) fn new(range: DevCtx, irq: &'a IrqCtx, dev: &SharedDevCtx) -> Self {
 		let mut devices: Vec<Box<dyn MmioDevice + 'a>> =
 			Vec::with_capacity(4 + dev.dev_num as usize);
+		let mut plic: *mut FfiPlicCtx = std::ptr::null_mut();
 		devices.push(Box::new(ClintDevice(irq)));
 		let entries = if dev.devices.is_null() {
 			&[][..]
@@ -222,17 +282,8 @@ impl<'a> BusCtx<'a> {
 			if entry.ctx.is_null() {
 				continue;
 			}
-			match entry.kind {
-				FFI_DEV_KIND_UART => devices.push(Box::new(UartDevice(unsafe {
-					&*(entry.ctx as *const FfiUartCtx)
-				}))),
-				FFI_DEV_KIND_VIRTIO => devices.push(Box::new(VirtioDevice {
-					raw: entry.ctx as *mut FfiVirtIoCtx,
-				})),
-				FFI_DEV_KIND_PLIC => devices.push(Box::new(PlicDevice {
-					raw: entry.ctx as *mut FfiPlicCtx,
-				})),
-				_ => {}
+			if let Some(device) = build_device(entry, &mut plic) {
+				devices.push(device);
 			}
 		}
 		devices.push(Box::new(ImsicDevice(irq)));
@@ -240,11 +291,23 @@ impl<'a> BusCtx<'a> {
 			range,
 			devices,
 			irq,
+			plic,
+			ext_irq: std::ptr::null_mut(),
 		}
+	}
+
+	/// 绑定外部中断上下文, 使 WFI 检查能够看到 Python 侧的待服务标志.
+	pub(crate) fn set_ext_irq(&mut self, ext_irq: *mut FfiExtIrqCtx) {
+		self.ext_irq = ext_irq;
 	}
 
 	/// 处理一次设备读取, 地址未落在任何设备区间时返回 ``BusRead::Memory``.
 	pub(crate) fn read(&self, state: &mut HartState, pa: u64, size: u8) -> BusRead {
+		// 主存访问占绝大多数; 区间表非空时先确认地址属于某个设备窗口,
+		// 未命中直接返回, 不再逐个询问设备与后备字节.
+		if self.range.num != 0 && self.range.find(pa).is_none() {
+			return BusRead::Memory;
+		}
 		for d in &self.devices {
 			if let Some(v) = d.read(state, pa, size) {
 				return BusRead::Value(v);
@@ -268,6 +331,9 @@ impl<'a> BusCtx<'a> {
 		val: u64,
 		size: u8,
 	) -> BusWrite {
+		if self.range.num != 0 && self.range.find(pa).is_none() {
+			return BusWrite::Memory;
+		}
 		for d in &self.devices {
 			if d.write(state, pa, val, size) {
 				return BusWrite::Handled;
@@ -280,14 +346,24 @@ impl<'a> BusCtx<'a> {
 		}
 	}
 
-	/// 任一设备把工作延迟到 Python 侧处理时为真.
+	/// Python 侧有待服务的主机事件, 或任一设备把工作延迟到 Python 侧处理时为真.
 	pub(crate) fn has_pending_python_work(&self) -> bool {
+		if !self.ext_irq.is_null() && unsafe { (*self.ext_irq).host_work != 0 } {
+			return true;
+		}
 		self.devices.iter().any(|d| d.has_pending_python_work())
 	}
 
 	/// 任一设备报告宿主侧有待处理事件时为真, 处于 WFI 的 hart 据此退出等待.
 	pub(crate) fn has_pending_event(&self) -> bool {
 		self.devices.iter().any(|d| d.has_pending_event())
+	}
+
+	/// 服务各设备的宿主侧待处理数据.
+	pub(crate) fn service_host_work(&self, state: &mut HartState) {
+		for d in &self.devices {
+			d.service_host_work(state);
+		}
 	}
 
 	/// 依次询问各设备能否在引擎内完成本次 ecall.
@@ -305,16 +381,28 @@ impl<'a> BusCtx<'a> {
 		None
 	}
 
-	/// 外部中断控制器按仲裁结果给出的 ``mip.SEIP`` 与 ``mip.MEIP`` 位.
+	/// PLIC 按仲裁结果给出的 ``mip.SEIP`` 与 ``mip.MEIP`` 位.
 	pub(crate) fn legacy_ext_mip(&self, state: &HartState) -> Option<u64> {
-		self.devices.iter().find_map(|d| d.legacy_ext_mip(state))
+		if self.plic.is_null()
+			|| state.imsic_m.present != 0
+			|| state.imsic_s.present != 0
+		{
+			return None;
+		}
+		let plic = unsafe { &*self.plic };
+		if plic.base == 0 {
+			return None;
+		}
+		Some(plic_pending_mip(plic, state.mhartid as u32))
 	}
 
-	/// 按各设备的仲裁结果重算 ``mip.SEIP`` 与 ``mip.MEIP``.
-	pub(crate) fn sync_legacy_ext_mip(&self, state: &mut HartState) -> bool {
-		self.devices
-			.iter()
-			.fold(false, |done, d| d.sync_legacy_ext_mip(state) || done)
+	/// 按 PLIC 的仲裁结果重算 ``mip.SEIP`` 与 ``mip.MEIP``.
+	pub(crate) fn sync_legacy_ext_mip(
+		&self,
+		state: &mut HartState,
+		mip: u64,
+	) -> bool {
+		plic_sync_mip_if_legacy_from(state, self.plic, mip)
 	}
 
 	/// pa 是否落在某个设备区间内.
@@ -336,7 +424,7 @@ impl<'a> BusCtx<'a> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::ffi::DevAddrInfo;
+	use crate::ffi::{DevAddrInfo, FfiDeviceEntry, FfiExtIrqCtx};
 	use std::cell::Cell;
 	use std::sync::atomic::{AtomicU64, AtomicU8};
 
@@ -366,7 +454,7 @@ mod tests {
 	fn shared_dev(
 		addrs: *const DevAddrInfo,
 		num: u64,
-		devices: *const crate::ffi::FfiDeviceEntry,
+		devices: *const FfiDeviceEntry,
 		dev_num: u64,
 	) -> SharedDevCtx {
 		SharedDevCtx {
@@ -398,7 +486,7 @@ mod tests {
 		let mut uart: FfiUartCtx = unsafe { std::mem::zeroed() };
 		uart.base = 0x1000_0000;
 		uart.txctrl = 1;
-		let entries = [crate::ffi::FfiDeviceEntry {
+		let entries = [FfiDeviceEntry {
 			ctx: &mut uart as *mut FfiUartCtx as *mut core::ffi::c_void,
 			base: uart.base,
 			kind: crate::ffi::FFI_DEV_KIND_UART,
@@ -430,6 +518,36 @@ mod tests {
 			bus.read(&mut state, 0x8000_0000, 4),
 			BusRead::Memory
 		));
+	}
+
+	/// 主机事件标志置位时设备报告有待服务的工作, 清零后不再报告.
+	#[test]
+	fn bus_reports_pending_python_work_from_host_work_flag() {
+		let irq = empty_irq();
+		let mut ext: FfiExtIrqCtx = unsafe { std::mem::zeroed() };
+		let mut serial: FfiSerialCtx = unsafe { std::mem::zeroed() };
+		serial.base = 0x1000_1000;
+		serial.ext_irq = &mut ext as *mut FfiExtIrqCtx;
+		let entries = [FfiDeviceEntry {
+			ctx: &mut serial as *mut FfiSerialCtx as *mut core::ffi::c_void,
+			base: serial.base,
+			kind: crate::ffi::FFI_DEV_KIND_SERIAL,
+		}];
+		let dev = shared_dev(std::ptr::null(), 0, entries.as_ptr(), 1);
+		let mut bus = BusCtx::new(
+			DevCtx {
+				addrs: std::ptr::null(),
+				num: 0,
+			},
+			&irq,
+			&dev,
+		);
+		bus.set_ext_irq(&mut ext as *mut FfiExtIrqCtx);
+		assert!(!bus.has_pending_python_work());
+		ext.host_work = 1;
+		assert!(bus.has_pending_python_work());
+		ext.host_work = 0;
+		assert!(!bus.has_pending_python_work());
 	}
 
 	/// 写入落在无人处理的设备区间时必须报告 ``Device``, 由调用方退出到 Python.

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""APLIC (Advanced Platform Level Interrupt Controller) 单元测试 — AIA MSI 模式.
+"""APLIC (Advanced Platform Level Interrupt Controller) 单元测试: AIA MSI 模式.
 
 寄存器布局与语义对齐 RISC-V AIA 规范 §4 与 QEMU ``riscv_aplic.c`` /
 Linux ``irq-riscv-aplic-msi.c``。测试通过 MMIO 配置 sourcecfg/target/setie,
@@ -46,7 +46,7 @@ def _configure(
     *,
     level: bool,
 ) -> None:
-    """通过 MMIO 配置一个源 — 模拟内核 aplic_msi_write_msg + set_type 流程."""
+    """通过 MMIO 配置一个源: 模拟内核 aplic_msi_write_msg + set_type 流程."""
     # 目标寄存器写入 hart 编号左移 18 位后与 EIID 的并集
     _w(
         a,
@@ -69,7 +69,7 @@ def _configure(
 
 
 class TestAplicMMIO:
-    """APLIC MMIO 寄存器读写 — 偏移与 AIA 规范对齐."""
+    """APLIC MMIO 寄存器读写: 偏移与 AIA 规范对齐."""
 
     def test_domaincfg_rw(self):
         """domaincfg IE 位往返."""
@@ -165,7 +165,7 @@ class TestAplicRouting:
 
 
 class TestAplicSetipnum:
-    """setipnum 单源置 pending — 供 EOI retrigger 使用."""
+    """setipnum 单源置 pending: 供 EOI retrigger 使用."""
 
     def test_setipnum_retriggers_delivery(self):
         """setipnum 置 pending 后投递 MSI."""

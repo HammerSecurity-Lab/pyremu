@@ -20,3 +20,14 @@ trim_trailing_whitespace = false
 [*.{yml,yaml}]
 indent_style = space
 indent_size = 2
+
+[*.cs]
+# 大括号 K&R
+csharp_brace_style = same_line
+csharp_indent_style = block
+csharp_space_after_method_name = false
+csharp_wrap_parameters = when_exceeds_length
+csharp_max_line_length = 80
+csharp_new_line_before_close_parentheses_in_method_declaration = true
+csharp_new_line_before_open_brace = none
+

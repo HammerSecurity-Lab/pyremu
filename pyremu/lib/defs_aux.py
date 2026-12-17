@@ -24,6 +24,8 @@ import re
 import subprocess
 import tempfile
 
+from pyremu.utils.file_ops import write_if_changed
+
 NATIVE_DIR = Path(__file__).resolve().parent
 
 SPEC_PATH = NATIVE_DIR / "ffi_spec.json"
@@ -41,6 +43,8 @@ CRATES: dict[str, tuple[str, str]] = {
 # 构造这些上下文, 在此显式登记.
 EXTRA_STRUCT_ROOTS: tuple[str, ...] = (
     "FfiUartCtx",
+    "FfiSerialCtx",
+    "FfiSpiCtx",
     "FfiVirtIoCtx",
     "FfiPlicCtx",
     "FfiWatchdogCtx",
@@ -411,7 +415,7 @@ def render(spec: dict) -> str:
     structs = spec["structs"]
     lines = [
         f"# generated from lib/ffi_spec.json by {Path(__file__).name}"
-        + " — do not edit",
+        + ": do not edit",
         '"""FFI 结构体与导出函数签名, 由 Rust 侧 LLVM IR 的 DI 元数据生成."""',
         "",
         "from __future__ import annotations",
@@ -458,12 +462,10 @@ def render(spec: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_if_changed(path: Path, text: str) -> None:
-    """内容变化时写文件."""
-    if path.exists() and path.read_text(encoding="utf-8") == text:
-        return
-    path.write_text(text, encoding="utf-8")
-    print(f"refresh {path.name}")
+def write_generated(path: Path, text: str) -> None:
+    """生成物内容变化时写入并打印刷新提示."""
+    if write_if_changed(path, text):
+        print(f"refresh {path.name}")
 
 
 def main() -> None:
@@ -476,10 +478,10 @@ def main() -> None:
         },
         "functions": functions,
     }
-    write_if_changed(
+    write_generated(
         SPEC_PATH, json.dumps(spec, ensure_ascii=False, indent=2) + "\n"
     )
-    write_if_changed(DEFS_PATH, render(spec))
+    write_generated(DEFS_PATH, render(spec))
     print(
         f"{len(structs)} structs, "
         f"{sum(len(entries) for entries in functions.values())} functions"

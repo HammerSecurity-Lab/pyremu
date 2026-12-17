@@ -10,13 +10,14 @@
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::ffi::FfiExtIrqCtx;
-use crate::hart_sched::{hart_worker, HartRun};
+use crate::hart_sched::hart_worker;
 use crate::shared::{
 	self, IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx,
 };
 use crate::state::HartState;
 
 use super::scheduler::{clock_loop, watchdog_loop};
+use super::HartRun;
 
 /// 线程池允许的 hart 数上限. 缓冲区按此容量预留, 扩容不重新分配.
 /// 池内线程总数为该值加看门狗线程与时钟线程共 2 个; termio 的守护线程
@@ -296,11 +297,10 @@ fn clock_loop_pool(shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use std::time::Duration;
 
 	/// 扩容出来的线程在批次间隙进入等待时, 不得把空批次槽误判为关闭.
 	#[test]
-	fn next_batch_waits_while_no_job_is_published() {
+	fn next_batch_waits_for_job_instead_of_treating_empty_slot_as_shutdown() {
 		let shared = Arc::new(Shared {
 			slot: Mutex::new(Slot {
 				generation: 7,
@@ -317,14 +317,60 @@ mod tests {
 				sh.next_batch(&mut seen).is_some()
 			})
 		};
-		std::thread::sleep(Duration::from_millis(20));
-		assert!(!worker.is_finished(), "没有批次时线程必须继续等待");
+		{
+			let mut slot = shared.slot.lock().unwrap();
+			slot.generation = slot.generation.wrapping_add(1);
+			slot.job = Some(Arc::new(test_batch()));
+		}
+		shared.cv.notify_all();
+		assert!(worker.join().unwrap(), "空批次槽之后的真实批次应被线程取得");
 
 		{
 			let mut slot = shared.slot.lock().unwrap();
 			slot.shutdown = true;
 		}
 		shared.cv.notify_all();
-		assert!(!worker.join().unwrap(), "关闭后应返回 None");
+		let mut seen = 0u64;
+		assert!(shared.next_batch(&mut seen).is_none(), "关闭后应返回 None");
+	}
+
+	fn test_batch() -> Batch {
+		Batch {
+			harts_num: 0,
+			states: std::ptr::null_mut(),
+			stop_flag: std::ptr::null(),
+			ext_irq: std::ptr::null_mut(),
+			clint: std::ptr::null(),
+			mem: crate::shared::SharedMemCtx {
+				ram: std::ptr::null_mut(),
+				ram_size: 0,
+				ram_base: 0,
+				shadow_base: 0,
+				shadow_size: 0,
+				lr_reserved: std::ptr::null_mut(),
+			},
+			pmp: crate::shared::SharedPmpCtx {
+				cfg: std::ptr::null_mut(),
+				addr: std::ptr::null_mut(),
+				num: 0,
+			},
+			dev: crate::shared::SharedDevCtx {
+				devices: std::ptr::null(),
+				dev_num: 0,
+				addrs: std::ptr::null(),
+				addrs_num: 0,
+			},
+			module: Arc::new(ModuleState::new(
+				1,
+				1,
+				0,
+				vec![0].into_boxed_slice(),
+				false,
+				0,
+				Box::new([]),
+			)),
+			breakpoints: &[],
+			timeout_ns: 0,
+		}
 	}
 }

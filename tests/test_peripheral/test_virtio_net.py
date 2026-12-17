@@ -22,6 +22,7 @@ import struct
 
 import pytest
 
+from pyremu.configs_gen import VIRTIO_NET0_IRQ, VIRTIO_NET1_IRQ
 from pyremu.interrupt.consts import (
     PLIC_ENABLE_BASE,
     PLIC_ENABLE_STRIDE,
@@ -30,6 +31,7 @@ from pyremu.interrupt.consts import (
     PLIC_PRIORITY_STRIDE,
 )
 from pyremu.interrupt.plic import PLIC
+from pyremu.lib import defs_gen
 from pyremu.peripheral.consts import (
     ETHERNET_FRAME_MAX,
     ETHERNET_MTU,
@@ -64,10 +66,8 @@ from pyremu.peripheral.consts import (
     VIRTIO_NET_DEVICE_ID,
     VIRTIO_NET_F_MAC,
     VIRTIO_NET_HDR_SIZE,
-    VIRTIO_NET_M_IRQ,
     VIRTIO_NET_RX_QUEUE,
     VIRTIO_NET_RX_QUEUE_LIMIT,
-    VIRTIO_NET_S_IRQ,
     VIRTIO_NET_S_LINK_UP,
     VIRTIO_NET_TX_QUEUE,
     VIRTIO_STATUS_ACKNOWLEDGE,
@@ -78,14 +78,15 @@ from pyremu.peripheral.consts import (
     VRING_DESC_F_WRITE,
     VRING_DESC_SIZE,
 )
-from pyremu.peripheral.virtio_net import (
+from pyremu.peripheral.virtio.net import (
+    NET_OFFLOAD_SLOT_BYTES,
     NetBackend,
     VirtIONet,
 )
 from pyremu.utils.mask import mask32
 
 # ============================================================
-#  辅助: 受调试程序 RAM 模拟 — 用 bytearray 承载 virtqueue 与帧
+#  辅助: 受调试程序 RAM 模拟: 用 bytearray 承载 virtqueue 与帧
 # ============================================================
 
 _GUEST_RAM_BASE = 0x8000_0000
@@ -591,6 +592,32 @@ class TestTransmit:
 
         assert backend.frames == [frame]
 
+    def test_tx_strips_mergeable_header(
+        self, mem_read, mem_write, guest_ram
+    ) -> None:
+        """首部为 12 字节, 其中末两字节 num_buffers 不得并入帧.
+
+        设备宣告 VIRTIO_F_VERSION_1 后, 受调试程序按
+        struct virtio_net_hdr_mrg_rxbuf 写入首部; 按 10 字节切分会把
+        num_buffers 当成帧的前两个字节, 使后续全部字段偏移两位。
+        """
+        backend = RecordingBackend()
+        net = VirtIONet(mem_read=mem_read, mem_write=mem_write, backend=backend)
+        _configure_queue(net, VIRTIO_NET_TX_QUEUE)
+
+        frame = _make_frame(b"mergeable")
+        buf_pa = _make_gpa(_TX_BUF_OFF)
+        buf = bytes(10) + b"\x01\x00" + frame
+        off = _to_offset(buf_pa)
+        guest_ram[off : off + len(buf)] = buf
+        _write_chain(guest_ram, VIRTIO_NET_TX_QUEUE, [(buf_pa, len(buf), 0, 0)])
+        _write_avail_entry(guest_ram, VIRTIO_NET_TX_QUEUE, 0, 0)
+        _set_avail_idx(guest_ram, VIRTIO_NET_TX_QUEUE, 1)
+
+        _kick(net, VIRTIO_NET_TX_QUEUE)
+
+        assert backend.frames == [frame]
+
     def test_tx_writes_used_ring(
         self, net: VirtIONet, guest_ram: bytearray
     ) -> None:
@@ -701,6 +728,23 @@ class TestReceive:
         header = bytes(guest_ram[buf_off : buf_off + VIRTIO_NET_HDR_SIZE])
         assert header == bytes(VIRTIO_NET_HDR_SIZE)
         assert _read_guest_frame(guest_ram, addrs[0], written) == frame
+
+    def test_rx_header_is_twelve_bytes(
+        self, net: VirtIONet, guest_ram: bytearray
+    ) -> None:
+        """写入的 virtio_net_hdr 为 12 字节, 以太帧从偏移 12 开始."""
+        _configure_queue(net, VIRTIO_NET_RX_QUEUE)
+        addrs = _post_rx_buffers(guest_ram, 1)
+        _kick(net, VIRTIO_NET_RX_QUEUE)
+
+        frame = _make_frame(b"header-size")
+        net.deliver_frame(frame)
+
+        buf_off = _to_offset(addrs[0])
+        assert bytes(guest_ram[buf_off : buf_off + 12]) == bytes(12)
+        assert (
+            bytes(guest_ram[buf_off + 12 : buf_off + 12 + len(frame)]) == frame
+        )
 
     def test_frame_pending_until_buffer_posted(self, net, guest_ram) -> None:
         """缓冲区尚未挂上时帧暂存, 挂上并通知后补投, 不丢失."""
@@ -918,11 +962,11 @@ class TestInterrupt:
     @pytest.fixture
     def net_with_plic(self, mem_read, mem_write) -> tuple[VirtIONet, PLIC]:
         plic = PLIC(irqs_num=128, num_contexts=2)
-        _enable_plic_m_context(plic, VIRTIO_NET_S_IRQ)
+        _enable_plic_m_context(plic, VIRTIO_NET0_IRQ)
         net = VirtIONet(
             mem_read=mem_read,
             mem_write=mem_write,
-            irq_sink=(VIRTIO_NET_S_IRQ, plic.set_irq),
+            irq_sink=(VIRTIO_NET0_IRQ, plic.set_irq),
         )
         return net, plic
 
@@ -934,12 +978,12 @@ class TestInterrupt:
         _configure_queue(net, VIRTIO_NET_RX_QUEUE)
         _post_rx_buffers(guest_ram, 1)
         _kick(net, VIRTIO_NET_RX_QUEUE)
-        assert not _plic_pending(plic, VIRTIO_NET_S_IRQ)
+        assert not _plic_pending(plic, VIRTIO_NET0_IRQ)
 
         net.deliver_frame(_make_frame())
 
         assert _mmio_read(net, VIRTIO_MMIO_INTERRUPT_STATUS) & 1 == 1
-        assert _plic_pending(plic, VIRTIO_NET_S_IRQ)
+        assert _plic_pending(plic, VIRTIO_NET0_IRQ)
         mip = plic.get_pending_mip(0)
         assert mip & _MEIP, "M context 上应产出 MEIP"
         assert not mip & _SEIP, "S context 上不得产出 SEIP"
@@ -954,7 +998,7 @@ class TestInterrupt:
 
         _kick(net, VIRTIO_NET_TX_QUEUE)
 
-        assert _plic_pending(plic, VIRTIO_NET_S_IRQ)
+        assert _plic_pending(plic, VIRTIO_NET0_IRQ)
 
     def test_ack_lowers_irq(self, net_with_plic, guest_ram: bytearray) -> None:
         """受调试程序确认中断后中断源被拉低, MEIP 随之清除."""
@@ -963,12 +1007,12 @@ class TestInterrupt:
         _post_rx_buffers(guest_ram, 1)
         _kick(net, VIRTIO_NET_RX_QUEUE)
         net.deliver_frame(_make_frame())
-        assert _plic_pending(plic, VIRTIO_NET_S_IRQ)
+        assert _plic_pending(plic, VIRTIO_NET0_IRQ)
 
         _mmio_write(net, VIRTIO_MMIO_INTERRUPT_ACK, 1)
 
         assert _mmio_read(net, VIRTIO_MMIO_INTERRUPT_STATUS) == 0
-        assert not _plic_pending(plic, VIRTIO_NET_S_IRQ)
+        assert not _plic_pending(plic, VIRTIO_NET0_IRQ)
         assert not plic.get_pending_mip(0) & _MEIP
 
     def test_no_irq_sink_no_crash(
@@ -990,14 +1034,14 @@ class TestInterrupt:
         本用例断言宿主侧的源号不同于飞地侧的源号,
         且一张卡拉高线时另一张卡的源保持不挂起。
         """
-        assert VIRTIO_NET_M_IRQ != VIRTIO_NET_S_IRQ
+        assert VIRTIO_NET1_IRQ != VIRTIO_NET0_IRQ
         plic = PLIC(irqs_num=128, num_contexts=2)
-        _enable_plic_m_context(plic, VIRTIO_NET_S_IRQ)
-        _enable_plic_m_context(plic, VIRTIO_NET_M_IRQ)
+        _enable_plic_m_context(plic, VIRTIO_NET0_IRQ)
+        _enable_plic_m_context(plic, VIRTIO_NET1_IRQ)
         debuggee = VirtIONet(
             mem_read=mem_read,
             mem_write=mem_write,
-            irq_sink=(VIRTIO_NET_S_IRQ, plic.set_irq),
+            irq_sink=(VIRTIO_NET0_IRQ, plic.set_irq),
         )
         _configure_queue(debuggee, VIRTIO_NET_RX_QUEUE)
         _post_rx_buffers(guest_ram, 1)
@@ -1005,5 +1049,29 @@ class TestInterrupt:
 
         debuggee.deliver_frame(_make_frame())
 
-        assert _plic_pending(plic, VIRTIO_NET_S_IRQ)
-        assert not _plic_pending(plic, VIRTIO_NET_M_IRQ)
+        assert _plic_pending(plic, VIRTIO_NET0_IRQ)
+        assert not _plic_pending(plic, VIRTIO_NET1_IRQ)
+
+
+def test_net_offload_ffi_context_and_rx_ring() -> None:
+    """内联队列上下文填充环形缓冲区指针, 接收帧按槽位写入并统计丢弃."""
+    net = VirtIONet(
+        mem_read=lambda pa, size: bytes(size),
+        mem_write=lambda pa, data: None,
+    )
+    offload = net.enable_native_offload()
+    try:
+        ffi = defs_gen.FfiVirtIoCtx()
+        offload.fill_ffi(ffi)
+        assert ffi.net_offload == 1
+        assert ffi.tx_frames.slots == ffi.rx_frames.slots
+        assert ffi.tx_frames.buf != 0
+        assert ffi.rx_frames.buf != 0
+        assert ffi.tx_notify_fd >= 0
+        assert offload.feed_rx(b"frame") is True
+        frame = b"x" * (ETHERNET_FRAME_MAX + 1)
+        assert offload.feed_rx(frame) is False
+        assert offload.rx_dropped == 1
+        assert NET_OFFLOAD_SLOT_BYTES > ETHERNET_FRAME_MAX + 2
+    finally:
+        net.stop()

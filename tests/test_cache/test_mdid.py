@@ -12,7 +12,7 @@ from pyremu.emu.hart import Hart
 from pyremu.memory.bus import Bus
 from pyremu.memory.l2cache import L2CacheLine
 from pyremu.memory.pmp import Pmp, PmpAccessInfo
-from pyremu.memory.tlb import TLB, TLBLine
+from pyremu.memory.tlb import TLB, TlbAttrs, TLBLine
 from tests.conftest import make_test_emu
 
 # ============================================================
@@ -92,7 +92,7 @@ _MFENCE_DID = 0x5A000073
 
 
 class TestMfenceDid:
-    """mfence.did 指令 — 执行、flush 语义、隔离性."""
+    """mfence.did 指令: 执行、flush 语义、隔离性."""
 
     # -- 指令编码 --
 
@@ -126,9 +126,9 @@ class TestMfenceDid:
         h = emu.harts[0]
 
         # 插入 3 条: mdid=0, mdid=1, mdid=2
-        h.dtlb.insert(vpn=0x1000, ppn=0xAAA, perm=7, mdid=0)
-        h.dtlb.insert(vpn=0x2000, ppn=0xBBB, perm=7, mdid=1)
-        h.dtlb.insert(vpn=0x3000, ppn=0xCCC, perm=7, mdid=2)
+        h.dtlb.insert(vpn=0x1000, ppn=0xAAA, perm=7, attrs=TlbAttrs(mdid=0))
+        h.dtlb.insert(vpn=0x2000, ppn=0xBBB, perm=7, attrs=TlbAttrs(mdid=1))
+        h.dtlb.insert(vpn=0x3000, ppn=0xCCC, perm=7, attrs=TlbAttrs(mdid=2))
 
         # 设 mdid=1, 执行 mfence.did
         h.mdid_val = 1
@@ -149,8 +149,8 @@ class TestMfenceDid:
         emu = make_test_emu(ram_size=8 * 1024 * 1024)
         h = emu.harts[0]
 
-        h.itlb.insert(vpn=0x100, ppn=0x10, perm=5, mdid=1)
-        h.dtlb.insert(vpn=0x200, ppn=0x20, perm=7, mdid=1)
+        h.itlb.insert(vpn=0x100, ppn=0x10, perm=5, attrs=TlbAttrs(mdid=1))
+        h.dtlb.insert(vpn=0x200, ppn=0x20, perm=7, attrs=TlbAttrs(mdid=1))
 
         h.mdid_val = 1
         h.pc = 0x80000000
@@ -164,8 +164,8 @@ class TestMfenceDid:
         emu = make_test_emu(ram_size=8 * 1024 * 1024)
         h = emu.harts[0]
 
-        h.dtlb.insert(vpn=0x1000, ppn=0xAAA, perm=7, mdid=1)
-        h.dtlb.insert(vpn=0x2000, ppn=0xBBB, perm=7, mdid=2)
+        h.dtlb.insert(vpn=0x1000, ppn=0xAAA, perm=7, attrs=TlbAttrs(mdid=1))
+        h.dtlb.insert(vpn=0x2000, ppn=0xBBB, perm=7, attrs=TlbAttrs(mdid=2))
 
         h.mdid_val = 3  # 无匹配
         h.pc = 0x80000000
@@ -221,7 +221,7 @@ class TestMfenceDid:
         """hart 0 执行 mfence.did, 全部 hart 的 TLB 均被刷新."""
         emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
         for h in emu.harts:
-            h.dtlb.insert(vpn=0x42, ppn=0x42, perm=7, mdid=1)
+            h.dtlb.insert(vpn=0x42, ppn=0x42, perm=7, attrs=TlbAttrs(mdid=1))
 
         # hart 0 执行 mfence.did (mdid=1)
         emu.harts[0].mdid_val = 1
@@ -238,8 +238,8 @@ class TestMfenceDid:
         h0, h1 = emu.harts
 
         # hart 0: mdid=1, hart 1: mdid=2
-        h0.dtlb.insert(vpn=0x100, ppn=0x10, perm=7, mdid=1)
-        h1.dtlb.insert(vpn=0x200, ppn=0x20, perm=7, mdid=2)
+        h0.dtlb.insert(vpn=0x100, ppn=0x10, perm=7, attrs=TlbAttrs(mdid=1))
+        h1.dtlb.insert(vpn=0x200, ppn=0x20, perm=7, attrs=TlbAttrs(mdid=2))
 
         h0.mdid_val = 1
         h0.pc = 0x80000000
@@ -260,7 +260,7 @@ class TestTLBAutoMdid:
     def test_insert_stores_mdid(self):
         """直接调用 tlb.insert(vpn, ppn, perm, mdid=...) 应存储."""
         tlb = TLB(size=8)
-        tlb.insert(vpn=0x100, ppn=0xAAA, perm=7, mdid=5)
+        tlb.insert(vpn=0x100, ppn=0xAAA, perm=7, attrs=TlbAttrs(mdid=5))
         hit, ppn, perm = tlb.lookup(0x100)
         assert hit, "应命中"
         assert ppn == 0xAAA
@@ -278,36 +278,16 @@ class TestTLBAutoMdid:
     def test_update_preserves_new_mdid(self):
         """同 VPN 更新时, mdid 也被更新."""
         tlb = TLB(size=8)
-        tlb.insert(vpn=0x100, ppn=0xAAA, perm=7, mdid=1)
-        tlb.insert(vpn=0x100, ppn=0xBBB, perm=7, mdid=2)  # 同 VPN 更新
+        tlb.insert(vpn=0x100, ppn=0xAAA, perm=7, attrs=TlbAttrs(mdid=1))
+        tlb.insert(
+            vpn=0x100, ppn=0xBBB, perm=7, attrs=TlbAttrs(mdid=2)
+        )  # 同 VPN 更新
         entries = [e for e in tlb.entries if e.valid and e.tag == 0x100]
         assert len(entries) == 1, "应只有一条同 VPN 条目"
         assert entries[0].mdid == 2, "更新后 mdid 应为 2"
 
-    def test_translate_addr_tags_tlb_with_hart_mdid(self):  # noqa: PLR0915
-        """Sv39 翻译时, TLB 条目自动标记为当前 hart.mdid."""
-
+    def _mapping_ram(self) -> bytearray:
         ram = bytearray(2 * 1024 * 1024)
-
-        def read_fn(addr, size):
-            return bytes(ram[addr : addr + size])
-
-        def write_fn(addr, data):
-            ram[addr : addr + len(data)] = data
-
-        h = Hart(id=0)
-        # 本用例校验 TLB 的 mdid 标记, 故声明 Svadu 保留硬件置位 A/D.
-        h.ratified_hart_attrs.isa_exts["svadu"] = True
-        h.mem_read_phy, h.mem_write_phy = read_fn, write_fn
-        h.bus = None  # 无 Bus, 绕过 PMA 检查
-
-        # 标记此飞地为 mdid=7
-        h.mdid_val = 7
-
-        # 构建 Sv39 三级 4 KiB 映射 va=0 -> DATA_PA
-        vpn0 = 0
-        vpn1 = 0
-        vpn2 = 0
         target_ppn = DATA_PA >> PAGE_SHIFT
 
         def write_pte(table_base, index, pte_val):
@@ -327,61 +307,66 @@ class TestTLBAutoMdid:
             val |= ((ppn >> 19) & 0x1FFFFFFF) << 29
             return val
 
-        write_pte(L1_BASE, vpn2, make_pte(v=True, ppn=L2_BASE >> PAGE_SHIFT))
-        write_pte(L2_BASE, vpn1, make_pte(v=True, ppn=L3_BASE >> PAGE_SHIFT))
+        write_pte(L1_BASE, 0, make_pte(v=True, ppn=L2_BASE >> PAGE_SHIFT))
+        write_pte(L2_BASE, 0, make_pte(v=True, ppn=L3_BASE >> PAGE_SHIFT))
         write_pte(
             L3_BASE,
-            vpn0,
+            0,
             make_pte(v=True, r=True, w=True, x=True, ppn=target_ppn),
         )
+        return ram
 
-        h.mode = RiscvMode.S  # MMU 翻译仅在 S/U 模式生效
-        h.satp_val = (8 << 60) | (L1_BASE >> PAGE_SHIFT)  # Sv39
-        # PMP: 1 条 NAPOT 规则覆盖全部地址空间 R+W+X,
-        # 否则 S 模式下页表遍历被拒绝
+    def _mapping_hart(self, ram: bytearray) -> Hart:
+        def read_fn(addr, size):
+            return bytes(ram[addr : addr + size])
+
+        def write_fn(addr, data):
+            ram[addr : addr + len(data)] = data
+
+        h = Hart(id=0)
+        # 本用例校验 TLB 的 mdid 标记, 故声明 Svadu 保留硬件置位 A/D.
+        h.ratified_hart_attrs.isa_exts["svadu"] = True
+        h.mem_read_phy, h.mem_write_phy = read_fn, write_fn
+        h.bus = None
+        h.mdid_val = 7
+        h.mode = RiscvMode.S
+        h.satp_val = (8 << 60) | (L1_BASE >> PAGE_SHIFT)
         h.csrs["pmpcfg0"].val, h.csrs["pmpaddr0"].val = (
             0x1F,
             0x003F_FFFF_FFFF_FFFF,
         )
+        return h
 
-        # 触发地址翻译, TLB 插入
+    def test_translate_addr_tags_tlb_with_hart_mdid(self):
+        """Sv39 翻译时, TLB 条目自动标记为当前 hart.mdid."""
+        h = self._mapping_hart(self._mapping_ram())
+
         try:
             h.mem_read(0x0, 4)
         except MemoryAccessError:
-            pass  # PMP/Access 拒绝时 TLB 不插入, 测试下面断言自然失败
+            pass
 
-        # 验证 TLB 条目被标记为 mdid=7
-        dtlb_entries = [e for e in h.dtlb.entries if e.valid]
-        if dtlb_entries:
-            for e in dtlb_entries:
-                assert e.mdid == 7, f"TLB 条目 mdid 应为 7, 实际 {e.mdid}"
+        for entry in (e for e in h.dtlb.entries if e.valid):
+            assert entry.mdid == 7, f"TLB 条目 mdid 应为 7, 实际 {entry.mdid}"
 
-        # 切换飞地: mdid 由 7 变为 9, 用 mdid=9 执行 mfence.did
-        # — 不应刷掉 mdid=7 的条目 (飞地隔离)
         h.mdid_val = 9
         h.pc = 0x80000000
         h.exec_instr(_MFENCE_DID)
-
-        remaining_after_9 = len(h.dtlb)
-        assert remaining_after_9 >= 1, (
+        assert len(h.dtlb) >= 1, (
             f"mfence.did(mdid=9) 不应刷掉 mdid=7 的条目 (飞地隔离), "
-            f"实际剩余 {remaining_after_9}"
+            f"实际剩余 {len(h.dtlb)}"
         )
 
-        # 切回 mdid=7, 再次执行 mfence.did — 此时应清空
         h.mdid_val = 7
         h.pc = 0x80000000
         h.exec_instr(_MFENCE_DID)
-
-        remaining_after_7 = len(h.dtlb)
-        assert remaining_after_7 == 0, (
-            f"mfence.did(mdid=7) 应刷掉 mdid=7 的条目, "
-            f"实际剩余 {remaining_after_7}"
+        assert len(h.dtlb) == 0, (
+            f"mfence.did(mdid=7) 应刷掉 mdid=7 的条目, 实际剩余 {len(h.dtlb)}"
         )
 
 
 # ============================================================
-#  Bare 模式 (satp 未启用) — TLB 不自动填充, 手动条目可刷
+#  Bare 模式 (satp 未启用): TLB 不自动填充, 手动条目可刷
 # ============================================================
 
 
@@ -407,7 +392,7 @@ class TestBareModeMdid:
         # Bare 模式 (satp.MODE=0)
         assert h.mmu_mode == 0
 
-        # 访问内存 — 不应插入 TLB
+        # 访问内存: 不应插入 TLB
         h.mem_read(0x1000, 4)
         assert len(h.dtlb) == 0, "Bare 模式不应自动填充 TLB"
 
@@ -418,8 +403,8 @@ class TestBareModeMdid:
 
         # Bare 模式, 手动插入
         assert h.mmu_mode == 0
-        h.dtlb.insert(vpn=0x100, ppn=0x10, perm=7, mdid=2)
-        h.itlb.insert(vpn=0x100, ppn=0x10, perm=5, mdid=2)
+        h.dtlb.insert(vpn=0x100, ppn=0x10, perm=7, attrs=TlbAttrs(mdid=2))
+        h.itlb.insert(vpn=0x100, ppn=0x10, perm=5, attrs=TlbAttrs(mdid=2))
 
         h.mdid_val = 2
         h.pc = 0x80000000
@@ -450,9 +435,9 @@ class TestMdidField:
 
     def test_flush_by_mdid_returns_count(self):
         tlb = TLB(size=8)
-        tlb.insert(vpn=0x100, ppn=0xA, perm=7, mdid=1)
-        tlb.insert(vpn=0x200, ppn=0xB, perm=7, mdid=1)
-        tlb.insert(vpn=0x300, ppn=0xC, perm=7, mdid=2)
+        tlb.insert(vpn=0x100, ppn=0xA, perm=7, attrs=TlbAttrs(mdid=1))
+        tlb.insert(vpn=0x200, ppn=0xB, perm=7, attrs=TlbAttrs(mdid=1))
+        tlb.insert(vpn=0x300, ppn=0xC, perm=7, attrs=TlbAttrs(mdid=2))
 
         count = tlb.flush_by_mdid(1)
         assert count == 2, f"应刷掉 2 条, 实际 {count}"
@@ -461,14 +446,14 @@ class TestMdidField:
 
     def test_flush_by_mdid_miss_returns_zero(self):
         tlb = TLB(size=8)
-        tlb.insert(vpn=0x100, ppn=0xA, perm=7, mdid=1)
+        tlb.insert(vpn=0x100, ppn=0xA, perm=7, attrs=TlbAttrs(mdid=1))
         count = tlb.flush_by_mdid(99)
         assert count == 0
         assert len(tlb) == 1, "不匹配的 mdid 不应刷掉任何条目"
 
 
 # ============================================================
-#  L2 缓存自动 mdid 标记 — 经 emulator 内存访问路径
+#  L2 缓存自动 mdid 标记: 经 emulator 内存访问路径
 # ============================================================
 
 
@@ -622,7 +607,7 @@ class TestL2AutoMdid:
 
 
 # ============================================================
-#  pmpsplit CSR — PMP 条目拆分与飞地隔离
+#  pmpsplit CSR: PMP 条目拆分与飞地隔离
 # ============================================================
 
 
@@ -764,7 +749,7 @@ class TestPmpsplitPmpIsolation:
 
 
 # ============================================================
-#  多飞地 mdid 隔离 — TLB / L2 缓存
+#  多飞地 mdid 隔离: TLB / L2 缓存
 # ============================================================
 
 
@@ -777,11 +762,11 @@ class TestMultiEnclaveMdid:
         h = emu.harts[0]
 
         # 飞地 A (mdid=1): vpn=0x100
-        h.dtlb.insert(vpn=0x100, ppn=0xA00, perm=7, mdid=1)
+        h.dtlb.insert(vpn=0x100, ppn=0xA00, perm=7, attrs=TlbAttrs(mdid=1))
         # 飞地 B (mdid=2): vpn=0x200
-        h.dtlb.insert(vpn=0x200, ppn=0xB00, perm=7, mdid=2)
+        h.dtlb.insert(vpn=0x200, ppn=0xB00, perm=7, attrs=TlbAttrs(mdid=2))
         # 飞地 C (mdid=3): vpn=0x300
-        h.dtlb.insert(vpn=0x300, ppn=0xC00, perm=7, mdid=3)
+        h.dtlb.insert(vpn=0x300, ppn=0xC00, perm=7, attrs=TlbAttrs(mdid=3))
 
         # 模拟飞地 B 执行 mfence.did
         h.mdid_val = 2
@@ -826,7 +811,7 @@ class TestMultiEnclaveMdid:
         for m in mdids:
             assert m in present, f"mdid={m} 应有 L2 条目"
 
-        # 刷 mdid=20 — 仅该飞地受影响
+        # 刷 mdid=20: 仅该飞地受影响
         h = emu.harts[0]
         h.mdid_val = 20
         h.pc = 0x80000000
@@ -842,8 +827,8 @@ class TestMultiEnclaveMdid:
         """同 VPN 插入不同 mdid, 原地更新, 因为 TLB 以 tag 为键, mdid 仅用于
         刷新."""
         tlb = TLB(size=8)
-        tlb.insert(vpn=0x42, ppn=0x100, perm=7, mdid=1)
-        tlb.insert(vpn=0x42, ppn=0x200, perm=7, mdid=2)
+        tlb.insert(vpn=0x42, ppn=0x100, perm=7, attrs=TlbAttrs(mdid=1))
+        tlb.insert(vpn=0x42, ppn=0x200, perm=7, attrs=TlbAttrs(mdid=2))
 
         # 同 VPN 对应同 tag, 原地更新, 只有一条有效条目
         entries = [e for e in tlb.entries if e.valid and e.tag == 0x42]
@@ -858,8 +843,12 @@ class TestMultiEnclaveMdid:
         emu = make_test_emu(ram_size=8 * 1024 * 1024)
         h = emu.harts[0]
 
-        h.dtlb.insert(vpn=0x100, ppn=0xA00, perm=7, mdid=0)  # host
-        h.dtlb.insert(vpn=0x200, ppn=0xB00, perm=7, mdid=5)  # enclave
+        h.dtlb.insert(
+            vpn=0x100, ppn=0xA00, perm=7, attrs=TlbAttrs(mdid=0)
+        )  # host
+        h.dtlb.insert(
+            vpn=0x200, ppn=0xB00, perm=7, attrs=TlbAttrs(mdid=5)
+        )  # enclave
 
         # 飞地 5 执行 mfence.did
         h.mdid_val = 5
@@ -873,7 +862,7 @@ class TestMultiEnclaveMdid:
 
 
 # ============================================================
-#  pmpsplit + mdid 集成 — PMP 条目隔离
+#  pmpsplit + mdid 集成: PMP 条目隔离
 # ============================================================
 
 
@@ -890,8 +879,8 @@ class TestPmpsplitMdidIntegration:
 
         # Host 区域: PMP 条目 0-5
         # 飞地区域: PMP 条目 6-15 (pmpsplit=6)
-        # 飞地 A (mdid=1): 条目 8 — 0x8000_0000-0x8000_0FFF (R+W)
-        # 飞地 B (mdid=2): 条目 10 — 0x8000_2000-0x8000_2FFF (R+W)
+        # 飞地 A (mdid=1): 条目 8: 0x8000_0000-0x8000_0FFF (R+W)
+        # 飞地 B (mdid=2): 条目 10: 0x8000_2000-0x8000_2FFF (R+W)
         k_4k = 9
         addr_a = (0x8000_0000 >> 2) | ((1 << k_4k) - 1)
         addr_b = (0x8000_2000 >> 2) | ((1 << k_4k) - 1)

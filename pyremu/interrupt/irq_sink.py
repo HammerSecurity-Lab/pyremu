@@ -4,7 +4,7 @@
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
 """
-设备中断投递目标 — 把设备的中断线电平变化写入中断控制器。
+设备中断投递目标: 把设备的中断线电平变化写入中断控制器。
 """
 
 from __future__ import annotations

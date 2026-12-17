@@ -49,7 +49,7 @@ long tee_ioctl_create(unsigned long arg) {
 
 	struct tee_guest_state guest_state = tee_guest_enter();
 	ret								   = sbi_enclave_ecall_6(
-		SBI_ENCLAVE_CREATE, kargs.token, (unsigned long)payload_buf,
+		SBI_ENCLAVE_EXT_CREATE, kargs.token, (unsigned long)payload_buf,
 		kargs.payload_size, kargs.argc, (unsigned long)argv_buf, kargs.flags
 	);
 	tee_guest_exit(guest_state);

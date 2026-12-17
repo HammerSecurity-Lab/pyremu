@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""DiskViewOps — disk-info: 磁盘映像的格式摘要与块布局."""
+"""DiskViewOps: disk-info: 磁盘映像的格式摘要与块布局."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.sym.cmd_files import parse_name_arg
 from pyremu.disk import DiskFormatError, DiskLayout, ext4, probe_image
-from pyremu.utils.str_aux import fmt_display_name, fmt_size
+from pyremu.utils.type_aux.string import fmt_display_name, fmt_size
 
 DISK_USAGE = "用法: disk-info [<映像路径>]"
 GROUP_ROWS_LIMIT = 128

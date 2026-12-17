@@ -3,9 +3,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""RegisterOps — GPR/CSR 读写命令.
-
-依赖 DebuggerBase.
+"""
+RegisterOps: GPR/CSR 读写命令.
 """
 
 from rich.table import Table
@@ -14,7 +13,7 @@ from pyremu.core.registers import gpr_alias, gpr_name
 from pyremu.core.trap_def import trap_cause_name
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.utils.mask import mask64
-from pyremu.utils.str_aux import hex_addr
+from pyremu.utils.type_aux.string import hex_addr
 from pyremu.utils.wrapper import seize_val_err
 
 
@@ -80,16 +79,12 @@ class RegisterOps(SharedAttrs):
             f"[yellow]{hex_addr(old)}[/] -> [green]{hex_addr(v)}[/]"
         )
 
-    # ----------------------------------------------------------
-    #  CSR 命令
-    # ----------------------------------------------------------
-
     def cmd_csr(self, raw_args: str) -> None:
         """读取 CSR.
 
-        csr <name>                  — 单个
-        csr <name1>, <name2>, ...   — 多个 (逗号分隔), 对齐显示
-        csr list                    — 列出所有可用 CSR 名称
+        csr <name>                 : 单个
+        csr <name1>, <name2>, ...  : 多个 (逗号分隔), 对齐显示
+        csr list                   : 列出所有可用 CSR 名称
         """
         h = self.hart
 

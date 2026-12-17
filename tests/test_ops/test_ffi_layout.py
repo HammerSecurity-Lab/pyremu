@@ -29,8 +29,8 @@ from pyremu.lib import (
     loaded_lib,
     TlbEntry,
 )
-from pyremu.nexus.decode import decode_compressed, decode_fields
-from pyremu.nexus.engine import ClintInfo, ClintMarshal
+from pyremu.nexus.instr.decode import decode_compressed, decode_fields
+from pyremu.nexus.interrupt import ClintInfo, ClintMarshal
 from pyremu.utils.isa import ISA_EXT_IDS, isa_ext_list
 from pyremu.utils.mask import mask64
 
@@ -282,20 +282,23 @@ class TestClockDecoupling:
     """指令计数时钟模型: mtime 按已执行指令数推进, mcycle 按时钟源推进.
 
     回归: 旧实现按时钟源 (time.monotonic()) 推进 mtime, 使 mtime 速率与执行
-    速度无关 — 固件忙等 (rdtime 自旋) 期间 mtime 仍推进, SMP bringup 超时.
+    速度无关: 固件忙等 (rdtime 自旋) 期间 mtime 仍推进, SMP bringup 超时.
     改为 mtime 按指令计数推进 (100 指令 = 1 tick), mcycle 仍按时钟源推进.
     """
 
     @pytest.fixture
     def nop_emu(self) -> Emulator:
-        """单 hart 模拟器, 加载 4096 条 NOP — 无 WFI/ECALL/trap.
+        """单 hart 模拟器, 加载 4096 条 NOP: 无 WFI/ECALL/trap.
 
         时钟源频率固定为 10 MHz, 使换算结果不随 TIMER_FREQ 变化.
         """
         emu = Emulator(harts_num=1, timebase_freq=10_000_000)
         nops = b"\x13\x00\x00\x00" * 4096  # addi x0, x0, 0
         emu.load_code(0x8000_0000, nops)
-        return emu
+        try:
+            yield emu
+        finally:
+            emu.close()
 
     def test_mtime_advances_per_100_instructions(self, nop_emu):
         """mtime 按指令计数推进: 100 条指令 = 20 tick
@@ -397,7 +400,6 @@ class TestClockDecoupling:
         assert mtime <= expected + 1000, (
             f"mtime 应不超过宿主流逝对应的 {expected + 1000} tick, 实际 {mtime}"
         )
-        emu.close()
 
     def test_no_clk_src_leak_on_idle(self, nop_emu):
         """无指令执行时, mtime 不随流逝时间推进 (无实时泄漏).
@@ -416,7 +418,6 @@ class TestClockDecoupling:
         assert emu.interrupts.clint.get_mtime() == mtime_before, (
             "空闲期 mtime 不得随流逝时间推进 (实时泄漏)"
         )
-        emu.close()
 
 
 class TestMarshalUnmarshallRoundtrip:
@@ -424,7 +425,7 @@ class TestMarshalUnmarshallRoundtrip:
 
     batch 边界 marshall/unmarshall 是 Python HartWithRegs ↔ Rust HartState
     的唯一数据通道.  若任一字段在往返过程中丢失或损坏, batch 内部的 Rust
-    执行会基于错误状态继续运行 — 产生静默错误 (如 ld-linux s4=-1 消失).
+    执行会基于错误状态继续运行: 产生静默错误 (如 ld-linux s4=-1 消失).
 
     本测试覆盖 HartState 中所有非 pad 字段的往返保真度.
     """
@@ -459,7 +460,7 @@ class TestMarshalUnmarshallRoundtrip:
             hart.gprs[i] = mask64(
                 i * 0x1111_1111_1111_1111 + 0xDEAD_BEEF_CAFE_BABE
             )
-        # x0 写保护 — GprFile 应忽略写入
+        # x0 写保护: GprFile 应忽略写入
         hart.gprs[0] = 0  # explicitly ensure
         out = self._roundtrip(hart)
         assert out.gprs[0] == 0, "x0 must always be 0"
@@ -473,7 +474,7 @@ class TestMarshalUnmarshallRoundtrip:
         """s4 (x20) = -1 (0xFFFF_FFFF_FFFF_FFFF) 在往返后必须保持.
 
         ld-linux 用 s4=-1 作为循环退出哨兵.  若 unmarshall 在某处将其清零
-        或截断, BNE s2,s4 将永不退出 — 继续迭代到 DT_RELA=7 -> LoadPageFault.
+        或截断, BNE s2,s4 将永不退出: 继续迭代到 DT_RELA=7 -> LoadPageFault.
         """
         hart = self._fresh_hart()
         hart.gprs[20] = 0xFFFF_FFFF_FFFF_FFFF  # s4 = -1

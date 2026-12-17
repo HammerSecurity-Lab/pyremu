@@ -7,7 +7,7 @@
 
 import pytest
 
-from pyremu.memory.tlb import decode_tlb_perm, TLB
+from pyremu.memory.tlb import decode_tlb_perm, TLB, TlbAttrs
 
 
 class TestTLBBasic:
@@ -163,7 +163,7 @@ class TestTLBEdgeCases:
     def test_level_parameter(self):
         """level 参数应正确保存."""
         tlb = TLB(size=4)
-        tlb.insert(vpn=0x100, ppn=0x200, perm=0xF, level=2)
+        tlb.insert(vpn=0x100, ppn=0x200, perm=0xF, attrs=TlbAttrs(level=2))
         hit, _, _ = tlb.lookup(0x100)
         assert hit
         # level 不通过 lookup 返回, 但应不影响基本功能

@@ -3,6 +3,9 @@
 use crate::utils::arith::sext;
 use std::sync::atomic::{self, AtomicU32, AtomicU64, Ordering};
 
+use crate::consts::exit_reason;
+use crate::consts::riscv_mode;
+use crate::consts::CFG_HAS_SEMIHOSTING;
 use crate::ffi::InstrToBeExec;
 use crate::instr::atom_instr::handle_amo_concurrent_dispatch;
 use crate::instr::fetch::check_bp_hit;
@@ -22,9 +25,7 @@ use crate::mem::translate::{
 };
 use crate::peripheral::bus::{BusRead, BusWrite};
 use crate::shared::{ModuleState, StopInfo};
-use crate::state::{
-	exit_reason, read_gpr, riscv_mode, write_gpr, HartState, CFG_HAS_SEMIHOSTING,
-};
+use crate::state::{read_gpr, write_gpr, HartState};
 use crate::trap::{
 	deliver_illegal_instruction, deliver_trap, exc_code, mcause_val,
 	priv_ecall_concurrent, priv_mret_concurrent, priv_sret_concurrent,
@@ -76,6 +77,170 @@ pub(crate) fn dispatch_concurrent(
 			deliver_illegal_instruction(state, instr as u64);
 			0
 		}
+	}
+}
+
+/// 本次访问是否跨过 4 KiB 页边界.
+#[inline]
+pub(crate) fn va_crosses_page(va: u64, size: u8) -> bool {
+	(va & 0xfff) + (size as u64) > 0x1000
+}
+
+/// 读取同一物理页内的一次对齐访问, 直接展开原子宽度读取.
+#[inline(always)]
+fn read_ram_aligned(ctx: &WalkCtx, pa: u64, size: u8) -> u64 {
+	let off = match ram_offset(
+		pa,
+		size as u32,
+		ctx.ram_base,
+		ctx.ram_size,
+		ctx.shadow_base,
+		ctx.shadow_size,
+	) {
+		Some(o) => o as usize,
+		None => return 0,
+	};
+	let ptr = ctx.ram as *mut u8;
+	match size {
+		1 => {
+			atomic::fence(Ordering::Acquire);
+			unsafe { *ptr.add(off) as u64 }
+		}
+		2 => {
+			atomic::fence(Ordering::Acquire);
+			let b0 = unsafe { *ptr.add(off) } as u64;
+			let b1 = unsafe { *ptr.add(off + 1) } as u64;
+			b0 | (b1 << 8)
+		}
+		4 if (pa & 3) == 0 => {
+			let a = unsafe { &*(ptr.add(off) as *const AtomicU32) };
+			a.load(Ordering::Acquire) as u64
+		}
+		4 => {
+			atomic::fence(Ordering::Acquire);
+			let b0 = unsafe { *ptr.add(off) } as u64;
+			let b1 = unsafe { *ptr.add(off + 1) } as u64;
+			let b2 = unsafe { *ptr.add(off + 2) } as u64;
+			let b3 = unsafe { *ptr.add(off + 3) } as u64;
+			b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+		}
+		8 if (pa & 7) == 0 => unsafe {
+			let a = &*(ptr.add(off) as *const AtomicU64);
+			a.load(Ordering::Acquire)
+		},
+		8 => {
+			atomic::fence(Ordering::Acquire);
+			let b0 = unsafe { *ptr.add(off) } as u64;
+			let b1 = unsafe { *ptr.add(off + 1) } as u64;
+			let b2 = unsafe { *ptr.add(off + 2) } as u64;
+			let b3 = unsafe { *ptr.add(off + 3) } as u64;
+			let b4 = unsafe { *ptr.add(off + 4) } as u64;
+			let b5 = unsafe { *ptr.add(off + 5) } as u64;
+			let b6 = unsafe { *ptr.add(off + 6) } as u64;
+			let b7 = unsafe { *ptr.add(off + 7) } as u64;
+			b0 | (b1 << 8)
+				| (b2 << 16) | (b3 << 24)
+				| (b4 << 32) | (b5 << 40)
+				| (b6 << 48) | (b7 << 56)
+		}
+		_ => 0,
+	}
+}
+
+/// 写入同一物理页内的一次对齐访问, 直接展开原子宽度存储.
+#[inline(always)]
+fn write_ram_aligned(ctx: &WalkCtx, pa: u64, val: u64, size: u8) {
+	let off = match ram_offset(
+		pa,
+		size as u32,
+		ctx.ram_base,
+		ctx.ram_size,
+		ctx.shadow_base,
+		ctx.shadow_size,
+	) {
+		Some(o) => o as usize,
+		None => return,
+	};
+	// RISC-V 规范 §8.2: 所有 LR 预留必须在写入对其他 hart 可见之前作废.
+	lr_clear_all(ctx);
+	atomic::fence(Ordering::SeqCst);
+	let ptr = ctx.ram as *mut u8;
+	match size {
+		1 => unsafe {
+			*ptr.add(off) = val as u8;
+			atomic::fence(Ordering::Release);
+		},
+		2 => unsafe {
+			*ptr.add(off) = val as u8;
+			*ptr.add(off + 1) = (val >> 8) as u8;
+			atomic::fence(Ordering::Release);
+		},
+		4 if (pa & 3) == 0 => unsafe {
+			let a = &*(ptr.add(off) as *const AtomicU32);
+			a.store(val as u32, Ordering::Release);
+		},
+		4 => unsafe {
+			*ptr.add(off) = val as u8;
+			*ptr.add(off + 1) = (val >> 8) as u8;
+			*ptr.add(off + 2) = (val >> 16) as u8;
+			*ptr.add(off + 3) = (val >> 24) as u8;
+			atomic::fence(Ordering::Release);
+		},
+		8 if (pa & 7) == 0 => unsafe {
+			let a = &*(ptr.add(off) as *const AtomicU64);
+			a.store(val, Ordering::Release);
+		},
+		8 => unsafe {
+			*ptr.add(off) = val as u8;
+			*ptr.add(off + 1) = (val >> 8) as u8;
+			*ptr.add(off + 2) = (val >> 16) as u8;
+			*ptr.add(off + 3) = (val >> 24) as u8;
+			*ptr.add(off + 4) = (val >> 32) as u8;
+			*ptr.add(off + 5) = (val >> 40) as u8;
+			*ptr.add(off + 6) = (val >> 48) as u8;
+			*ptr.add(off + 7) = (val >> 56) as u8;
+			atomic::fence(Ordering::Release);
+		},
+		_ => {}
+	}
+}
+
+/// 读取同一物理页内的一次访问: 对齐时直接读, 未对齐时逐字节拼接.
+#[inline(always)]
+pub(crate) fn read_ram_page(ctx: &WalkCtx, va: u64, pa: u64, size: u8) -> u64 {
+	if (va & ((size as u64) - 1)) == 0 {
+		return read_ram_aligned(ctx, pa, size);
+	}
+	read_ram_unaligned(ctx, pa, size)
+}
+
+#[cold]
+#[inline(never)]
+fn read_ram_unaligned(ctx: &WalkCtx, pa: u64, size: u8) -> u64 {
+	let mut result: u64 = 0;
+	for b in 0..size {
+		let byte = ram_read_raw(ctx, pa + (b as u64), 1);
+		result |= byte << (b * 8);
+	}
+	result
+}
+
+/// 写入同一物理页内的一次访问: 对齐时直接写, 未对齐时逐字节写入.
+#[inline(always)]
+pub(crate) fn write_ram_page(ctx: &WalkCtx, va: u64, pa: u64, val: u64, size: u8) {
+	if (va & ((size as u64) - 1)) == 0 {
+		write_ram_aligned(ctx, pa, val, size);
+		return;
+	}
+	write_ram_unaligned(ctx, pa, val, size)
+}
+
+#[cold]
+#[inline(never)]
+fn write_ram_unaligned(ctx: &WalkCtx, pa: u64, val: u64, size: u8) {
+	for b in 0..size {
+		let byte = (val >> (b * 8)) as u8;
+		ram_write_raw(ctx, pa + (b as u64), byte as u64, 1);
 	}
 }
 
@@ -193,8 +358,6 @@ pub(crate) fn handle_load_concurrent(
 		}
 	};
 
-	let aligned = (va & ((size as u64) - 1)) == 0;
-
 	let tr = match translate_va(state, exec.walk, va, rwx_read(), exec.pmp) {
 		Ok(t) => t,
 		Err(TranslateFault::PageFault(cause)) => {
@@ -248,22 +411,15 @@ pub(crate) fn handle_load_concurrent(
 	// 例如，VA 0x1FF8 上的 8 字节访问按 8 字节对齐,
 	// 却跨过 4 KiB 页边界. 两个虚拟页可能映射到不相邻的物理页, 故第二页单独翻译
 	// 后再拼接字节.
-	let val = if (va & 0xfff) + (size as u64) > 0x1000 {
-		let (v, ok) = read_ram_cross_page(state, exec.walk, va, tr.pa, size, exec.pmp);
+	let val = if va_crosses_page(va, size) {
+		let (v, ok) =
+			read_ram_cross_page(state, exec.walk, va, tr.pa, size, exec.pmp);
 		if !ok {
 			return 0;
 		}
 		v
-	} else if aligned {
-		ram_read_raw(exec.walk, tr.pa, size)
 	} else {
-		// 同一物理页内地址未对齐: 逐字节读取.
-		let mut result: u64 = 0;
-		for b in 0..size {
-			let byte = ram_read_raw(exec.walk, tr.pa + (b as u64), 1);
-			result |= byte << (b * 8);
-		}
-		result
+		read_ram_page(exec.walk, va, tr.pa, size)
 	};
 	write_gpr(state, f.rd, sign_extend(val, size, signed));
 	4
@@ -301,8 +457,6 @@ pub(crate) fn handle_store_concurrent(
 			return 0;
 		}
 	};
-	let aligned = (va & ((size as u64) - 1)) == 0;
-
 	let tr = match translate_va(state, exec.walk, va, rwx_write(), exec.pmp) {
 		Ok(t) => t,
 		Err(TranslateFault::PageFault(cause)) => {
@@ -353,18 +507,12 @@ pub(crate) fn handle_store_concurrent(
 	}
 
 	// 跨页判定必须在地址对齐判定之前.
-	if (va & 0xfff) + (size as u64) > 0x1000 {
+	if va_crosses_page(va, size) {
 		if !write_ram_cross_page(state, exec.walk, va, tr.pa, val, size, exec.pmp) {
 			return 0;
 		}
-	} else if aligned {
-		ram_write_raw(exec.walk, tr.pa, val, size);
 	} else {
-		// 同一物理页内地址未对齐: 逐字节写入.
-		for b in 0..size {
-			let byte = (val >> (b * 8)) as u8;
-			ram_write_raw(exec.walk, tr.pa + (b as u64), byte as u64, 1);
-		}
+		write_ram_page(exec.walk, va, tr.pa, val, size);
 	}
 	4
 }
@@ -516,8 +664,12 @@ fn handle_csr_concurrent(
 	exec: &ExecCtx,
 ) -> u64 {
 	let mut dummy = unsafe { std::mem::zeroed() };
-	let mut csr_ctx =
-		crate::csr::CsrContext::new(state, exec.hart_id as u32, exec.pmp, exec.bus.irq());
+	let mut csr_ctx = crate::csr::CsrContext::new(
+		state,
+		exec.hart_id as u32,
+		exec.pmp,
+		exec.bus.irq(),
+	);
 	return crate::csr::handle_csr(
 		&mut csr_ctx,
 		f.rd,
@@ -634,8 +786,7 @@ pub(crate) fn exec_compressed_concurrent(
 ) -> bool {
 	let half = (instr_word & 0xffff) as u16;
 	let mut instr_group: InstrToBeExec = unsafe { std::mem::zeroed() };
-	let advance =
-		handle_compressed(state, half, instr_word, &mut instr_group, exec);
+	let advance = handle_compressed(state, half, instr_word, &mut instr_group, exec);
 
 	if advance == EXIT_SENTINEL {
 		let reason = if instr_group.exit_reason != exit_reason::NORMAL {

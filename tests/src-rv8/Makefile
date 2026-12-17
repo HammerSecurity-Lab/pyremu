@@ -1,4 +1,4 @@
-# rv8-bench — RISC-V (及 host) 基准测试套件
+# rv8-bench: RISC-V (及 host) 基准测试套件
 # https://github.com/larkmjc/rv8-bench
 #
 # 交叉编译 (默认, RISC-V):
@@ -52,7 +52,7 @@ npm:
 phony += npm
 
 help:
-	@echo "rv8-bench — RISC-V benchmark suite"
+	@echo "rv8-bench: RISC-V benchmark suite"
 	@echo ""
 	@echo "  make                    = make all     (cross-compile -> bin/riscv64/)"
 	@echo "  make all TARGET=host                   (native compile -> bin/native-isa/)"

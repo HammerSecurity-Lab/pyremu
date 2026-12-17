@@ -521,9 +521,13 @@ static int run_batch(
 	int is_ok		= wait_batch_and_join(fd, batch_id, ctl, children, child_count);
 	free(children);
 
-	if (!collect_results(fd, batch_id, opts, label, payloads, payload_count) ||
-		!release_batch(fd, batch_id) ||
-		!report_usage_reset(fd, label, mem_before, cap_before)) {
+	if (!collect_results(fd, batch_id, opts, label, payloads, payload_count)) {
+		is_ok = 0;
+	}
+	if (!release_batch(fd, batch_id)) {
+		is_ok = 0;
+	}
+	if (!report_usage_reset(fd, label, mem_before, cap_before)) {
 		is_ok = 0;
 	}
 	host_report(label, is_ok);

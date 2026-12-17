@@ -1,12 +1,17 @@
 pub(crate) mod clint;
+pub(crate) mod clock;
 pub(crate) mod ext_line;
 pub(crate) mod imsic;
 pub(crate) mod plic;
 pub(crate) mod wfi;
 
+use self::clint::{sync_msip, sync_mtip};
+use crate::consts::riscv_mode;
+use crate::consts::HOST_MDID;
 use crate::ffi::FfiExtIrqCtx;
+use crate::peripheral::bus::BusCtx;
 use crate::shared::IrqCtx;
-use crate::state::{riscv_mode, HartState};
+use crate::state::HartState;
 use std::sync::atomic::Ordering;
 
 use crate::trap::{deliver_trap, deliver_trap_mmode, mcause_val};
@@ -176,12 +181,48 @@ pub(crate) fn sync_ext_irq_mip(
 	ext_line::apply_device_pending(state, ext_irq)
 }
 
+/// 同步硬件中断线路, 并投递优先级最高的挂起中断.
+/// 投递了陷阱时返回 true, 调用方应继续主循环.
+pub(crate) fn step_interrupts(state: &mut HartState, bus: &BusCtx) -> bool {
+	let clint = bus.irq();
+	sync_mtip(state, clint);
+	sync_msip(state, clint);
+
+	// IMSIC 文件中已无来源的挂起位在此清除; 归属判定见 interrupt::ext_line.
+	ext_line::clear_stale_files(state);
+
+	// 仅当 IMSIC 拥有外部中断线路时才强制使能 MEIE: AIA 模式下 OpenSBI 可能不显式
+	// 置位 mie.MEIE, IID=1 与 IID=3 的 IPI 经 MEIP 与 SEIP 投递, 分发依赖 IMSIC
+	// 中断控制器路径. 例如, 传统 PLIC 模式下强制使能会使 M 级外部陷阱进入 OpenSBI
+	// 无法处理的 irqchip, 经 sbi_trap_error 与 sbi_hart_hang 使整个 SMP 启动停滞.
+	let mip = state.mip.load(Ordering::Acquire);
+	if state.imsic_m.present != 0
+		&& (mip & (1 << 11)) != 0
+		&& (state.mie & (1 << 11)) == 0
+	{
+		state.mie |= 1 << 11;
+	}
+	if state.imsic_s.present != 0
+		&& state.mdid == HOST_MDID
+		&& (mip & (1 << 9)) != 0
+		&& (state.mie & (1 << 9)) == 0
+	{
+		state.mie |= 1 << 9;
+	}
+	// 传统 PLIC 模式下, 按 PLIC 的 pending、enable 与优先级重算 MEIP 与 SEIP,
+	// 覆盖设备拉高早于受调试程序使能所产生的置位, 以及读取 claim 寄存器清除
+	// pending 之后仍置位的两位. IMSIC 存在、PLIC 基址为 0 或两位均为 0 时跳过.
+	bus.sync_legacy_ext_mip(state, mip);
+	check_and_deliver_interrupt_concurrent(state, clint)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::consts::riscv_mode;
 	use crate::ffi::FfiExtIrqCtx;
 	use crate::shared::IrqCtx;
-	use crate::state::{riscv_mode, HartState};
+	use crate::state::HartState;
 	use std::cell::Cell;
 	use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
@@ -344,7 +385,8 @@ mod tests {
 			pending: 1,
 			sources: 0,
 			max_priority: 0,
-			_pad: [0; 2],
+			host_work: 0,
+			device_work: 0,
 		};
 		let ext_ptr: *mut FfiExtIrqCtx = &mut ext;
 
@@ -416,7 +458,8 @@ mod tests {
 			pending: 1,
 			sources: 0,
 			max_priority: 0,
-			_pad: [0; 2],
+			host_work: 0,
+			device_work: 0,
 		};
 		let ext_ptr: *mut FfiExtIrqCtx = &mut ext;
 
@@ -466,7 +509,8 @@ mod tests {
 			pending: 1,
 			sources: 0,
 			max_priority: 0,
-			_pad: [0; 2],
+			host_work: 0,
+			device_work: 0,
 		};
 		let ext_ptr: *mut FfiExtIrqCtx = &mut ext;
 

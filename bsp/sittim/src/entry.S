@@ -253,6 +253,7 @@ save_kern_ctx:
     // 记下陷入前的 sp: 由 sscratch 取出后存入陷入前的上下文, sscratch 同时清零
     csrrw t1, sscratch, x0
     sd    t1, 256(sp)
+    sd    t1, 16(sp)
     j     trap_common
 
 save_user_ctx:
@@ -261,6 +262,7 @@ save_user_ctx:
     // 记下陷入前的 sp: 用户 sp 由 sscratch 取出后存入陷入前的上下文
     csrrw t1, sscratch, x0
     sd   t1, 256(sp)
+    sd   t1, 16(sp)
 
 trap_common:
     // 设置trap_dispatch(gprs, sepc, scause, stval)的C ABI参数

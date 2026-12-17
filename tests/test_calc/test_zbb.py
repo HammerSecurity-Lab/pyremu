@@ -40,7 +40,7 @@ class TestZbbRtype:
     及 OP-32 (opcode=0x3B) 的 rolw/rorw."""
 
     @pytest.mark.parametrize(
-        "rs1, rs2, fn7, fn3, opcode, expect_rd, instr_name",
+        "case",
         [
             # ---- andn/orn/xnor (funct7=0x20): andn=rs1&~rs2, orn=rs1|~rs2 ----
             (
@@ -229,17 +229,8 @@ class TestZbbRtype:
             ),
         ],
     )
-    def test_zbb_rtype(  # noqa: PLR0913, PLR0917 — 参数化测试, 每列一个形参
-        self,
-        hart,
-        rs1: int,
-        rs2: int,
-        fn7: int,
-        fn3: int,
-        opcode: int,
-        expect_rd: int,
-        instr_name: str,
-    ):
+    def test_zbb_rtype(self, hart, case):
+        rs1, rs2, fn7, fn3, opcode, expect_rd, instr_name = case
         hart.gprs[1] = rs1
         hart.gprs[2] = rs2
         instr = r_type(opcode, 3, pack_funct(fn7, fn3), pack_src_regs(1, 2))
@@ -273,7 +264,7 @@ class TestZbbItype:
     clz/ctz/cpop/sext/rori 及 32 位变体."""
 
     @pytest.mark.parametrize(
-        "gpr1_val, imm, fn3, gpr3_val, instruction, opcode",
+        "case",
         [
             # ---- OP-IMM (64 位语义) ----
             # clz
@@ -336,16 +327,8 @@ class TestZbbItype:
             (0x80000000, 0x600, 0b101, 0xFFFFFFFF80000000, "roriw", OP_IMM32),
         ],
     )
-    def test_zbb_itype(  # noqa: PLR0913, PLR0917
-        self,
-        hart,
-        gpr1_val: int,
-        imm: int,
-        fn3: int,
-        gpr3_val: int,
-        instruction: str,
-        opcode: int,
-    ):
+    def test_zbb_itype(self, hart, case):
+        gpr1_val, imm, fn3, gpr3_val, instruction, opcode = case
         hart.gprs[1] = gpr1_val
         instr = i_type(opcode, 3, fn3, 1, imm)
         hart.exec_instr(instr)

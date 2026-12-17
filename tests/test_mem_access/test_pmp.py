@@ -18,6 +18,7 @@ from pyremu.emulator import Emulator
 from pyremu.memory.bus import Bus
 from pyremu.memory.consts import (
     PMP_A_NAPOT,
+    PMP_A_TOR,
     PMP_L,
     PMP_R,
     PMP_W,
@@ -68,7 +69,7 @@ class TestPmpCheck:
     def _set_csrs(self, pmp: Pmp, entries: list[tuple[int, int]]):
         """设置 pmpaddr 和对应的 pmpcfg.
 
-        *entries* 为 [(cfg, addr), ...] — cfg 为 8-bit, addr 为 pmpaddr 原始值.
+        *entries* 为 [(cfg, addr), ...]: cfg 为 8-bit, addr 为 pmpaddr 原始值.
         """
 
         class FakeCSR:
@@ -125,7 +126,7 @@ class TestPmpCheck:
 
     def test_m_mode_mprv_uses_mpp(self, pmp):
         """M 模式 + MPRV=1: 按 MPP 特权级检查."""
-        # MPRV=1, MPP=0 (U) — 应作为 U 模式检查
+        # MPRV=1, MPP=0 (U): 应作为 U 模式检查
         # 0 条目时 U 模式拒绝
         mstatus = (1 << 17) | (0 << 11)  # MPRV=1, MPP=U
         assert not pmp.check(
@@ -539,7 +540,7 @@ class TestPmpInHart:
 
 
 # ============================================================
-#  check_instruction_fetch — 取指路径的 PMP 检查
+#  check_instruction_fetch: 取指路径的 PMP 检查
 # ============================================================
 
 
@@ -618,7 +619,7 @@ class TestInstrFetchPmp:
         # MPRV=1, MPP=S (bits[12:11]=01)
         hart.mstatus_val = (1 << 17) | (1 << 11)
         ok, pa = hart.check_instruction_fetch(0x8000_1000)
-        assert ok, "MPRV=1 不应影响取指 — M 模式取指必须绕过 PMP"
+        assert ok, "MPRV=1 不应影响取指: M 模式取指必须绕过 PMP"
         assert pa == 0x8000_1000
 
     def test_fetch_pma_invalid_addr(self, hart):
@@ -631,7 +632,7 @@ class TestInstrFetchPmp:
 
 
 # ============================================================
-#  Native batch PMP 取指检查 — 确保 Rust 侧与 Python 侧一致
+#  Native batch PMP 取指检查: 确保 Rust 侧与 Python 侧一致
 # ============================================================
 
 
@@ -678,7 +679,7 @@ class TestNativeBatchPmpFetch:
         hart._pmp.invalidate_cache()
 
     def test_native_batch_smode_fetch_allowed(self, emu: Emulator):
-        """S 模式取指 — PMP 覆盖该区域且权限为 RWX 时正常执行, 无 trap."""
+        """S 模式取指: PMP 覆盖该区域且权限为 RWX 时正常执行, 无 trap."""
         hart = emu.harts[0]
 
         # 配置 PMP 条目 0: NAPOT 覆盖 [0x8000_0000, 0x8200_0000) 32 MiB RWX
@@ -705,7 +706,7 @@ class TestNativeBatchPmpFetch:
         assert hart.mcause_val == 0, f"不应有 trap, mcause={hart.mcause_val}"
 
     def test_native_batch_smode_fetch_denied(self, emu: Emulator):
-        """S 模式取指 — PMP X=0 -> InstrAccessFault."""
+        """S 模式取指: PMP X=0 -> InstrAccessFault."""
         hart = emu.harts[0]
 
         # 配置 PMP 条目 0: NAPOT 覆盖目标区域但 X=0 (仅 RW)
@@ -728,7 +729,7 @@ class TestNativeBatchPmpFetch:
         )
 
     def test_native_batch_smode_no_match_denied(self, emu: Emulator):
-        """S 模式取指 — 所有 PMP 条目 OFF 时拒绝."""
+        """S 模式取指: 所有 PMP 条目 OFF 时拒绝."""
         hart = emu.harts[0]
 
         addi_instr = (42 << 20) | (5 << 7) | 0b0010011
@@ -746,7 +747,7 @@ class TestNativeBatchPmpFetch:
         )
 
     def test_native_batch_mmode_fetch_always_ok(self, emu: Emulator):
-        """M 模式 (MPRV=0) 取指 — PMP 检查始终通过."""
+        """M 模式 (MPRV=0) 取指: PMP 检查始终通过."""
         hart = emu.harts[0]
 
         # 配置 PMP 条目 0: X=0 (不应影响 M 模式取指)
@@ -946,3 +947,23 @@ class TestPmpLockWriteSemantics:
         hart.write_csr(0x3A0, PMP_A_NAPOT)
         hart.write_csr(0x3A0, 0)
         assert hart.read_csr(0x3A0) == 0
+
+    def test_pmpaddr_write_ignored_when_next_entry_locked_tor(self, hart):
+        """后一条目锁定且为 TOR 时, 该地址寄存器是下界, 写入被忽略."""
+        hart.write_csr(0x3A0, (PMP_L | PMP_A_TOR) << 8)
+        hart.write_csr(0x3B0, 0x400)
+        assert hart.read_csr(0x3B0) == 0
+
+    def test_pmpaddr_write_allowed_when_next_entry_unlocked_tor(self, hart):
+        """后一条目为 TOR 但未锁定时, 该地址寄存器可写."""
+        hart.write_csr(0x3A0, PMP_A_TOR << 8)
+        hart.write_csr(0x3B0, 0x400)
+        assert hart.read_csr(0x3B0) == 0x400
+
+    def test_pmpaddr_write_allowed_when_next_entry_locked_without_tor(
+        self, hart
+    ):
+        """后一条目锁定但匹配方式不是 TOR 时, 该地址寄存器可写."""
+        hart.write_csr(0x3A0, PMP_L << 8)
+        hart.write_csr(0x3B0, 0x400)
+        assert hart.read_csr(0x3B0) == 0x400

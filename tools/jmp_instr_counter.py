@@ -59,8 +59,10 @@ import lief
 
 # 反汇编器的 GPR/CSR 名称由 core.registers 在模块初始化时注入, 不导入该模块
 # 则反汇编结果的寄存器一律退化为裸编号 (x0 显示成 ?x0). 此处仅为触发注入.
-import pyremu.core.registers  # noqa: F401
+from pyremu.core.registers import register_gpr
 from pyremu.disasm import disasm, parse_compressed
+
+register_gpr()
 
 # ELF 节头属性: 含该属性的节才承载指令.
 SHF_EXECINSTR = 0x4

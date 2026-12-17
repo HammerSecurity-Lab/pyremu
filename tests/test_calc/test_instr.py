@@ -92,12 +92,12 @@ class TestAuipcSignExtension:
         return h.gprs[5]
 
     def test_auipc_positive(self, emu):
-        """AUIPC with positive offset (bit 19=0) — 原代码也可正确处理."""
+        """AUIPC with positive offset (bit 19=0): 原代码也可正确处理."""
         result = self._exec_auipc(emu, 1)
         assert result == 0x80001000  # 0x80000000 + 0x1000
 
     def test_auipc_negative(self, emu):
-        """AUIPC with negative offset (bit 19=1) — 原 bug 导致高位错误."""
+        """AUIPC with negative offset (bit 19=1): 原 bug 导致高位错误."""
         result = self._exec_auipc(emu, 0xFFFFF)  # -1 in 20-bit signed
         # PC + (-1 << 12) = 0x80000000 - 0x1000 = 0x7FFFF000
         assert result == 0x7FFFF000
@@ -188,7 +188,7 @@ class TestITypeShifts:
 
     @staticmethod
     def _slli(rd, rs1, shamt):
-        """slli rd, rs1, shamt — RV64."""
+        """slli rd, rs1, shamt: RV64."""
         return (
             (0b000000 << 26)  # funct6
             | (shamt << 20)  # 6-bit shamt
@@ -239,7 +239,7 @@ class TestITypeShifts:
         assert h.gprs[11] == 0x2
 
     def test_slli_shamt_32(self, h):
-        """SLLI shamt=32 — bit 25 置位, 曾触发 funct7≠0 的误判."""
+        """SLLI shamt=32: bit 25 置位, 曾触发 funct7≠0 的误判."""
         h.gprs[12] = 0xFFFFFFFFDEADBEEF
         self._exec(h, self._slli(12, 12, 32))
         assert h.gprs[12] == 0xDEADBEEF00000000
@@ -259,7 +259,7 @@ class TestITypeShifts:
     # -- SRLI --
 
     def test_srli_shamt_32(self, h):
-        """SRLI shamt=32 — bit 25 置位."""
+        """SRLI shamt=32: bit 25 置位."""
         h.gprs[15] = 0xDEADBEEF00000000
         self._exec(h, self._srli(15, 15, 32))
         assert h.gprs[15] == 0xDEADBEEF
@@ -272,19 +272,19 @@ class TestITypeShifts:
     # -- SRAI --
 
     def test_srai_shamt_32_positive(self, h):
-        """SRAI 正数算术右移 — 高位补 0."""
+        """SRAI 正数算术右移: 高位补 0."""
         h.gprs[17] = 0x7ABCDEF000000000
         self._exec(h, self._srai(17, 17, 32))
         assert h.gprs[17] == 0x7ABCDEF0
 
     def test_srai_shamt_32_negative(self, h):
-        """SRAI 负数算术右移 — 高位补 1 (符号扩展)."""
+        """SRAI 负数算术右移: 高位补 1 (符号扩展)."""
         h.gprs[18] = 0x8000000000000000  # 最小负值
         self._exec(h, self._srai(18, 18, 32))
         assert h.gprs[18] == 0xFFFFFFFF80000000
 
     def test_srai_shamt_63(self, h):
-        """SRAI 最大移位量 — 符号位填满全部位."""
+        """SRAI 最大移位量: 符号位填满全部位."""
         h.gprs[19] = 0x8000000000000000
         self._exec(h, self._srai(19, 19, 63))
         assert h.gprs[19] == 0xFFFFFFFFFFFFFFFF
@@ -387,7 +387,7 @@ class TestLdLinuxAddrChain:
 
 
 class TestBranchEdgeCases:
-    """分支边界值测试 — ld-linux 循环退出条件.
+    """分支边界值测试: ld-linux 循环退出条件.
 
     ld-linux 偏移 0x3ab6:  bltz s2, 0x3b0a  (s2<0 时跳过循环)
     ld-linux 偏移 0x3b06:  bne  s2, s4, 0x3ad0  (s2!=-1 时继续循环)

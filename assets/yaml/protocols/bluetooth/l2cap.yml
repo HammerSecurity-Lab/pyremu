@@ -1,0 +1,30 @@
+# L2CAP 基础头与信令头.
+name: l2cap
+endian: le
+container: [l2cap]
+min_size: 4
+fields:
+  - {name: length, size: 2}
+  - {name: cid, size: 2}
+  - name: code
+    size: 1
+    group: signaling
+    when: "cid == 1 and length >= 4 and frame_length >= start + 8"
+  - name: ident
+    size: 1
+    group: signaling
+    when: "cid == 1 and length >= 4 and frame_length >= start + 8"
+  - name: signal_length
+    key: length
+    size: 2
+    group: signaling
+    when: "cid == 1 and length >= 4 and frame_length >= start + 8"
+computed:
+  - {name: payload_offset, value: "start + 4"}
+  - name: payload_length
+    value: "max(min(length, frame_length - start - 4), 0)"
+derived:
+  - {field: length, value: "max(frame_length - start - 4, 0)"}
+  - field: signal_length
+    value: "max(length - 4, 0)"
+    when: "cid == 1 and length >= 4"

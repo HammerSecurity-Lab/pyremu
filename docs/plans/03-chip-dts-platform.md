@@ -52,7 +52,7 @@
 
 ### 4. 冲突断言
 
-- 参数: `--chip-dts`、`--fdt-file`、`--no-fdt` 入同一互斥组; `--fdt` 只决定设备树的装载地址,
+- 参数: `--chip-dts`、`--fdt-file`、`--no-fdt` 入同一互斥组; `--fdt-addr` 只决定设备树的装载地址,
   留在组外.
 - 地址窗口: `PlatformConfig.__post_init__` 断言 RAM、引导只读存储器、启动地址寄存器与全部
   外设窗口两两不重叠; 基址取 0 的设备不参与.
@@ -82,7 +82,7 @@
 - 新增用例: 宿主管道写满时保留待发送字节且不阻塞, 重试上限到达后丢弃并计数;
   两个 hart 交替写同一串口时字节按写入顺序到达; 启动地址寄存器的读写与越界;
   设备树取值覆盖与命令行优先; 参数冲突与地址窗口冲突各一条.
-- 既有相关用例: `tests/test_peripheral/test_uart.py`、`tests/test_dbg/test_cli.py`、
+- 既有相关用例: `tests/test_peripheral/test_uart.py`、`tests/test_dbg/cli/test_cli.py`、
   `tests/test_emu/`、`tests/test_dev_tree/test_dtb.py`.
 - 静态检查: `uv run ruff check .` 与 `uv run ruff format --check .`.
 - 手工: 以 chip.dts 启动, 控制台按整行输出, hart 日志与原顺序一致.

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 
 from pyremu import configs_gen
+from pyremu.utils.cast import cast_bool, cast_float, cast_int, cast_str
 from pyremu.utils.file_ops import path_join
 from pyremu.utils.wrapper import die_if_err
 
@@ -24,7 +25,8 @@ from pyremu.utils.wrapper import die_if_err
 def cfg_str(name: str) -> str:
     """读取环境变量 *name*, 未设置时回退到 configs_gen 中的同名默认值."""
     val = os.environ.get(name, "")
-    return val if val != "" else str(getattr(configs_gen, name, ""))
+    default = str(configs_gen.__dict__.get(name, ""))
+    return cast_str(val if val != "" else default)
 
 
 @die_if_err
@@ -32,10 +34,8 @@ def cfg_bool(name: str) -> bool:
     """布尔语义: env 为空或为 "0" 时得到 False, 其他值得到 True.
     未设置时回退到 configs_gen 默认值."""
     val = os.environ.get(name, "")
-    if val != "":
-        return val != "0"
-    default = str(getattr(configs_gen, name, "0"))
-    return default != "0"
+    default = str(configs_gen.__dict__.get(name, "0"))
+    return cast_bool(val if val != "" else default)
 
 
 @die_if_err
@@ -45,18 +45,16 @@ def cfg_int(name: str) -> int:
     env 值支持十进制与 ``0x`` 前缀十六进制, 如 ``FAST_LOAD_THRESHOLD=0x200000``.
     """
     val = os.environ.get(name, "")
-    if val != "":
-        return int(val, 0)
-    return int(getattr(configs_gen, name, 0))
+    default = configs_gen.__dict__.get(name, 0)
+    return cast_int(val if val != "" else default)
 
 
 @die_if_err
 def cfg_float(name: str) -> float:
     """浮点配置: env 优先, 否则回退到 configs_gen 同名默认值."""
     val = os.environ.get(name, "")
-    if val != "":
-        return float(val)
-    return float(getattr(configs_gen, name, 0.0))
+    default = configs_gen.__dict__.get(name, 0.0)
+    return cast_float(val if val != "" else default)
 
 
 def cfg_is_set(name: str) -> bool:
@@ -76,20 +74,21 @@ def force_config(name: str, value: object) -> Iterator[None]:
         with force_config("PYREMU_AIA", 0):
             emu = Emulator(harts_num=2)
     """
-    old = getattr(configs_gen, name)
-    setattr(configs_gen, name, value)
+    namespace = configs_gen.__dict__
+    old = namespace[name]
+    namespace[name] = value
     try:
         yield
     finally:
-        setattr(configs_gen, name, old)
+        namespace[name] = old
 
 
 ## 相关文件路径
 firmware_dir = partial(
-    path_join, getattr(configs_gen, "FIRM_DIR", "build/firm-bin")
+    path_join, configs_gen.__dict__.get("FIRM_DIR", "build/firm-bin")
 )
 
-elf_dir = partial(path_join, getattr(configs_gen, "ELF_DIR", "build/elf"))
+elf_dir = partial(path_join, configs_gen.__dict__.get("ELF_DIR", "build/elf"))
 
 examed_elf_dir = partial(
     path_join,

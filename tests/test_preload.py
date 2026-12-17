@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.preload.preloader — 载荷的注入位置、占用尺寸与文件读取."""
+"""测试 pyremu.preload.preloader: 载荷的注入位置、占用尺寸与文件读取."""
 
 import pytest
 
@@ -102,6 +102,20 @@ class TestInjectFile:
 class TestPlacementValidation:
     """注入位置的窗口归属与区间范围重叠判定."""
 
+    def test_payload_inside_reserved_memory_rejected(self):
+        """载荷落在保留内存内时拒绝注入."""
+        emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
+        emu.config.reserved_memory_ranges = [(ADDR, 0x1000)]
+        with pytest.raises(ValueError, match="保留内存"):
+            Preloader(emu).inject(PAYLOAD, ADDR)
+
+    def test_payload_adjacent_to_reserved_memory_accepted(self):
+        """载荷紧接保留内存末尾时允许注入."""
+        emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
+        emu.config.reserved_memory_ranges = [(ADDR, 0x1000)]
+        addr = ADDR + 0x1000
+        assert Preloader(emu).inject(PAYLOAD, addr) == addr
+
     def test_address_below_ram_window_is_rejected(self):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         with pytest.raises(ValueError) as exc_info:
@@ -145,3 +159,21 @@ class TestPlacementValidation:
         with pytest.raises(ValueError) as exc_info:
             Preloader(emu).inject(PAYLOAD, initrd.start + 0x100)
         assert "initramfs" in str(exc_info.value)
+
+    def test_payload_inside_boot_rom_is_accepted(self):
+        """引导只读存储器内的载荷可以注入."""
+        emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
+        rom = emu.bus.boot_rom
+        assert rom is not None
+        addr = rom.base_addr + 0x100
+        assert Preloader(emu).inject(PAYLOAD, addr) == addr
+        assert bytes(rom.data[0x100 : 0x100 + len(PAYLOAD)]) == PAYLOAD
+
+    def test_payload_crossing_boot_rom_end_is_rejected(self):
+        """载荷末尾越过引导只读存储器上界时拒绝注入."""
+        emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
+        rom = emu.bus.boot_rom
+        assert rom is not None
+        addr = rom.base_addr + rom.size - 1
+        with pytest.raises(ValueError, match="RAM 或引导只读"):
+            Preloader(emu).inject(PAYLOAD, addr)

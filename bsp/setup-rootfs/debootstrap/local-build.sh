@@ -82,7 +82,7 @@ CHROOT_SETUP_SRC="${CURR_DIR}/chroot-setup.sh"
 EVAL_MK_SRC="${CURR_DIR}/eval.mk"
 TEE_DRV_SRC="${REPO_DIR}/bsp/tee-tools/linux-driver"
 SIDECHANNEL_SRC="${REPO_DIR}/bsp/eval-suites/cache-sidechannel"
-KDIR="${REPO_DIR}/bsp/linux"
+KDIR="${REPO_DIR}/bsp/os/linux"
 CARGO_BIN="$(command -v cargo 2>/dev/null || true)"
 LANGLANDS_SYSROOT="${FNAPP_SRC}/Langlands/build/sysroot/lib/libflint.a"
 

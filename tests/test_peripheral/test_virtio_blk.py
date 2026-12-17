@@ -68,15 +68,15 @@ from pyremu.peripheral.consts import (
     VRING_DESC_F_WRITE,
     VRING_DESC_SIZE,
 )
-from pyremu.peripheral.virtio_blk import (
+from pyremu.peripheral.virtio.blk import (
     VirtIOBlock,
 )
-from pyremu.peripheral.virtio_mmio import VirtQueue
+from pyremu.peripheral.virtio.mmio import VirtQueue
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from pyremu.utils.mask import mask32
 
 # ============================================================
-#  辅助: Guest RAM 模拟 — 用 bytearray 作为 virtqueue 描述符的存储
+#  辅助: Guest RAM 模拟: 用 bytearray 作为 virtqueue 描述符的存储
 # ============================================================
 
 # 模拟的 Guest 物理 RAM 起始地址
@@ -194,7 +194,7 @@ def _setup_virtqueue(
     """在 guest_ram 中分配并初始化 virtqueue 结构.
 
     Returns:
-        (desc_pa, driver_pa, device_pa) —
+        (desc_pa, driver_pa, device_pa):
         三部分在受调试程序物理地址空间中的地址.
     """
     if desc_pa is None:
@@ -244,9 +244,9 @@ def _setup_blk_request(
     hdr 为 (请求类型, 扇区号), data 为 (数据缓冲区物理地址, 长度).
 
     描述符链布局:
-      desc[0]: virtio_blk_outhdr (16 bytes) — DEVICE 读取
-      desc[1]: data buffer — DEVICE 写入 (IN) 或读取 (OUT)
-      desc[2]: status byte (1 byte) — DEVICE 写入
+      desc[0]: virtio_blk_outhdr (16 bytes): DEVICE 读取
+      desc[1]: data buffer: DEVICE 写入 (IN) 或读取 (OUT)
+      desc[2]: status byte (1 byte): DEVICE 写入
 
     请求头存储在描述符表之后的 RAM 中.
 
@@ -266,10 +266,10 @@ def _setup_blk_request(
     hdr_off = _to_offset(hdr_pa)
     guest_ram[hdr_off : hdr_off + 16] = hdr_data
 
-    # desc[0]: 请求头 — host reads
+    # desc[0]: 请求头: host reads
     _write_descriptor(guest_ram, 0, (hdr_pa, 16, VRING_DESC_F_NEXT, 1))
 
-    # desc[1]: data buffer — direction depends on req_type
+    # desc[1]: data buffer: direction depends on req_type
     if req_type == VIRTIO_BLK_T_OUT:
         # WRITE: host reads data from guest
         _write_descriptor(
@@ -280,7 +280,7 @@ def _setup_blk_request(
         flags = VRING_DESC_F_WRITE | VRING_DESC_F_NEXT
         _write_descriptor(guest_ram, 1, (data_pa, data_len, flags, 2))
 
-    # desc[2]: status byte — host writes
+    # desc[2]: status byte: host writes
     _write_descriptor(guest_ram, 2, (status_pa, 1, VRING_DESC_F_WRITE, 0))
 
     return 0  # head = descriptor[0]
@@ -443,7 +443,7 @@ class TestStatusRegister:
         ],
     )
     def test_incremental(self, vblk, status: int):
-        """逐步协商状态 — 写入值完整读回."""
+        """逐步协商状态: 写入值完整读回."""
         _mmio_write(vblk, VIRTIO_MMIO_STATUS, status)
         assert _mmio_read(vblk, VIRTIO_MMIO_STATUS) == status
 

@@ -156,7 +156,7 @@ class TestInterruptControllerInterface:
     def test_base_implementations_do_nothing(self):
         """基类的抽象方法体为空: 直接调用基类实现不产生任何动作.
 
-        接口的默认行为不存在, 全部行为由子类给出 —— 该断言锁住这一点.
+        接口的默认行为不存在, 全部行为由子类给出:— 该断言锁住这一点.
         """
         ctrl = StubController()
         assert InterruptController.check_interrupt(ctrl, 0) is None

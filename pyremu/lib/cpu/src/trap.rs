@@ -2,11 +2,12 @@
 //!
 //! 依据 ``medeleg`` 与 ``mideleg`` 把陷态委派到 S 模式
 
+use crate::consts::riscv_mode;
 use crate::csr::MSTATUS_MPRV;
 use crate::interrupt::clint::write_mtimecmp;
 use crate::peripheral::bus::BusCtx;
 use crate::state::read_gpr;
-use crate::state::{riscv_mode, HartState};
+use crate::state::HartState;
 use std::sync::atomic::Ordering;
 
 /// RISC-V 异常的原因码, 由 mcause 第 63 位的取值确定是异常还是中断。

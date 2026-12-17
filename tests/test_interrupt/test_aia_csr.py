@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""AIA CSR 测试 — 验证 PYREMU_AIA=0/1 时 8 个 AIA CSR 的可达性.
+"""AIA CSR 测试: 验证 PYREMU_AIA=0/1 时 8 个 AIA CSR 的可达性.
 
 被门控的 CSR:
   miselect (0x350), mireg (0x351), mtopei (0x35C),  mtopi (0xFB0),
@@ -49,7 +49,7 @@ _AIA_NAMES: dict[int, str] = {
 
 
 # ============================================================
-#  check_csr_access 层 — 直接验证 CSR 权限
+#  check_csr_access 层: 直接验证 CSR 权限
 # ============================================================
 
 
@@ -103,7 +103,7 @@ class TestAiaCsrGateCheckAccess:
 
 
 # ============================================================
-#  指令执行层 — 通过 Hart.exec_instr 验证
+#  指令执行层: 通过 Hart.exec_instr 验证
 # ============================================================
 
 
@@ -148,7 +148,7 @@ class TestAiaCsrGateInstruction:
     _RDONLY_AIA = frozenset({0xFB0, 0xDB0})
 
     def test_aia_csr_write(self, h: Hart) -> None:
-        """CSRRW x0, AIA_CSR, a0 — 根据 PYREMU_AIA 验证 IllInstr.
+        """CSRRW x0, AIA_CSR, a0: 根据 PYREMU_AIA 验证 IllInstr.
         mtopi/stopi 为只读 CSR, 写操作在 AIA=1 时也应报 IllInstr."""
         for addr in _AIA_CSRS:
             h.mcause_val = 0
@@ -166,7 +166,7 @@ class TestAiaCsrGateInstruction:
                 )
 
     def test_aia_csr_read(self, h: Hart) -> None:
-        """CSRRS t0, AIA_CSR, x0 (csrr) — 根据 PYREMU_AIA 验证 IllInstr."""
+        """CSRRS t0, AIA_CSR, x0 (csrr): 根据 PYREMU_AIA 验证 IllInstr."""
         for addr in _AIA_CSRS:
             h.mcause_val = 0
             h.pc = 0x8000_0000
@@ -185,7 +185,7 @@ class TestAiaCsrGateInstruction:
     # ---- probe pattern (OpenSBI csr_read_allowed) ----
 
     def test_mtopi_probe(self, h: Hart) -> None:
-        """csrrs t0, mtopi, x0 — OpenSBI 的 csr_read_allowed(CSR_MTOPI) 探测.
+        """csrrs t0, mtopi, x0: OpenSBI 的 csr_read_allowed(CSR_MTOPI) 探测.
 
         AIA=0 时必须触发 IllInstr (mcause=2), 使 sbi_trap_info.cause 置位,
         从而 imsic_cold_irqchip_init 提前返回且不触碰 miselect/mireg.

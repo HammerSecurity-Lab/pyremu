@@ -253,7 +253,7 @@ class TestComplete:
         claim = _read_u32(plic, _context_claim_offset(0))
         assert claim == 5
 
-        # Complete — 写回 claim 得到的值
+        # Complete: 写回 claim 得到的值
         _write_u32(plic, _context_claim_offset(0), 5)
 
         # 再次触发
@@ -262,17 +262,17 @@ class TestComplete:
         assert claim2 == 5
 
     def test_complete_wrong_source_ignored(self, plic):
-        """写回不匹配的 source id 无效 — complete 不生效, claimed 不变."""
+        """写回不匹配的 source id 无效: complete 不生效, claimed 不变."""
         _write_u32(plic, _priority_offset(5), 3)
         _write_u32(plic, _enable_offset(0, 0), 1 << 5)
         plic.set_irq(5, True)
         _read_u32(plic, _context_claim_offset(0))  # claim source 5
 
-        # 尝试 complete source 3 (不匹配) — 应无效
+        # 尝试 complete source 3 (不匹配): 应无效
         _write_u32(plic, _context_claim_offset(0), 3)
         # claimed[0] 仍为 5, _do_complete 不生效
 
-        # 再次触发 source 5 — PLIC spec: pending 是 per-source (非 per-context),
+        # 再次触发 source 5: PLIC spec: pending 是 per-source (非 per-context),
         # re-pend 后任何 context (含原 claimer) 均可再次 claim.
         plic.set_irq(5, True)
         claim2 = _read_u32(plic, _context_claim_offset(0))
@@ -376,7 +376,7 @@ class TestMultiSource:
 
 
 # ============================================================
-#  Tests: 电平中断 gateway — complete 重挂起
+#  Tests: 电平中断 gateway: complete 重挂起
 # ============================================================
 
 
@@ -449,13 +449,13 @@ class TestLevelRetrigger:
         _write_u32(plic, _context_claim_offset(0), 7)
         # complete 时电平仍高则 pending 必须重挂
         assert _read_u32(plic, _pending_word_offset(0)) & (1 << 7) != 0, (
-            "第一轮 complete: 电平仍高但 pending 未重挂 — "
+            "第一轮 complete: 电平仍高但 pending 未重挂: "
             "TX 中断在第一批 8 字符后永久丢失"
         )
 
         # 第二轮 claim+complete (中间无 set_irq 调用, 模拟 TXDATA Rust inline)
         assert _read_u32(plic, _context_claim_offset(0)) == 7, (
-            "第二轮 claim 失败 — 电平仍高但找不到中断源, "
+            "第二轮 claim 失败: 电平仍高但找不到中断源, "
             "旧 _do_claim 错误清除了 _level"
         )
         _write_u32(plic, _context_claim_offset(0), 7)

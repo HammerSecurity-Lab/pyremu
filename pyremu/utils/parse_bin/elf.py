@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import os
 import struct
 
-import lief
+lazy import lief
 
 from pyremu.basic_types.exceptions import ElfFormatError
 from pyremu.utils.parse_bin.common import (
@@ -30,7 +30,7 @@ ELF64_SYM_SIZE = struct.calcsize(ELF64_SYM_FMT)  # 24
 
 # 符号绑定 (bits 7:4 of st_info)
 STB_LOCAL = 0
-# 符号类型 (bits 3:0 of st_info) — ELF64 STT_* 常量
+# 符号类型 (bits 3:0 of st_info): ELF64 STT_* 常量
 _STT_NOTYPE = 0
 _STT_OBJECT = 1
 STT_FUNC = 2
@@ -52,6 +52,19 @@ PT_LOAD = 1
 
 # 超过该条目数时跳过 LOCAL 的非函数符号
 LOCAL_SYMBOL_SKIP_THRESHOLD = 500_000
+
+
+def parse_elf_entry(raw: bytes) -> int:
+    """校验 64 位小端 ELF 文件头并返回入口地址."""
+    if len(raw) < ELF_HEADER_SIZE:
+        raise ElfFormatError("文件长度不足一个 ELF 头")
+    if raw[:4] != ELF_MAGIC:
+        raise ElfFormatError("不是 ELF 文件")
+    if raw[4] != 2:
+        raise ElfFormatError("不是 64 位 ELF")
+    if raw[5] != 1:
+        raise ElfFormatError("不是小端 ELF")
+    return int(struct.unpack_from("<Q", raw, 24)[0])
 
 
 @dataclass
@@ -104,16 +117,7 @@ class ElfFile:
     def _load_headers(self) -> None:
         self.file_size = os.fstat(self._fd).st_size
         head = self.pread(0, ELF_HEADER_SIZE)
-        if len(head) < ELF_HEADER_SIZE:
-            raise ElfFormatError("文件长度不足一个 ELF 头")
-        if head[:4] != ELF_MAGIC:
-            raise ElfFormatError("不是 ELF 文件")
-        if head[4] != 2:
-            raise ElfFormatError("不是 64 位 ELF")
-        if head[5] != 1:
-            raise ElfFormatError("不是小端 ELF")
-
-        self.entry = struct.unpack_from("<Q", head, 24)[0]
+        self.entry = parse_elf_entry(head)
         phoff = struct.unpack_from("<Q", head, 32)[0]
         shoff = struct.unpack_from("<Q", head, 40)[0]
         phentsize = struct.unpack_from("<H", head, 54)[0]
@@ -219,7 +223,6 @@ def _parse_symtab_raw(
     path: str,
     symtab_span: tuple[int, int],
     strtab_span: tuple[int, int],
-    *,
     skip_local_noise: bool = False,
 ) -> tuple[dict[str, int], list[tuple[int, int, str]]]:
     """直接从 ELF 文件解析 .symtab + .strtab, 不依赖 LIEF.
@@ -233,7 +236,7 @@ def _parse_symtab_raw(
         strtab_span: .strtab 节的文件偏移与大小 (字节).
         skip_local_noise: True 时跳过 LOCAL 非 FUNC 符号
             (FILE/SECTION/NOTYPE 等).
-            LOCAL 的 STT_FUNC 始终保留 — 它们在大型 ELF (如 Linux vmlinux)
+            LOCAL 的 STT_FUNC 始终保留: 它们在大型 ELF (如 Linux vmlinux)
             中占比约 50%, 缺少会导致栈回溯函数名解析错误.
 
     Returns:
@@ -262,7 +265,7 @@ def _parse_symtab_raw(
             continue
         # 大型 ELF (如 Linux vmlinux): 跳过 LOCAL 的非函数符号
         # (FILE/SECTION/NOTYPE/OBJECT) 以减少噪声, 但 STT_FUNC
-        # 始终保留 — 无论 binding 是 LOCAL 还是 GLOBAL.
+        # 始终保留: 无论 binding 是 LOCAL 还是 GLOBAL.
         if is_local_symbol_skipped(st_info, skip_local_noise):
             continue
         # 从 strtab 提取名称
@@ -336,7 +339,7 @@ def parse_elf(
     if symtab_sec and strtab_sec:
         # 大型 ELF (>500K 符号, 如 Linux vmlinux) 跳过 LOCAL 非函数符号
         # (FILE/SECTION/NOTYPE 等) 以减少噪声; STT_FUNC 始终保留,
-        # 无论是 LOCAL 还是 GLOBAL — 否则栈回溯会因缺少静态函数而解析错误.
+        # 无论是 LOCAL 还是 GLOBAL: 否则栈回溯会因缺少静态函数而解析错误.
         sym_count = symtab_sec.size // ELF64_SYM_SIZE
         symbols, symbol_ranges = _parse_symtab_raw(
             path,

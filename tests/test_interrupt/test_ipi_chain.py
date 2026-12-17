@@ -72,13 +72,13 @@ class TestIpiLifecycle:
         assert peek != 0, f"peek_topei non-zero, got {peek}"
         assert ((peek >> 16) & 0x7FF) == IID_S_IPI
 
-        # Claim via read_topei — clears eip
+        # Claim via read_topei: clears eip
         claim = imsic.read_topei(0, "S")
         assert claim != 0
         assert imsic.peek_topei(0, "S") == 0, "after claim, peek should be 0"
 
     def test_peek_does_not_claim(self):
-        """peek_topei should NOT clear eip — idempotent."""
+        """peek_topei should NOT clear eip: idempotent."""
         imsic = IMSIC(harts_num=1, m_base_addr=_IMSIC_M_BASE)
         s_base = 1 * IMSIC_PAGE_STRIDE
         imsic.write(s_base + IMSIC_EIPNUM_SET_OFF, (1).to_bytes(4, "little"))
@@ -118,7 +118,7 @@ class TestIpiLifecycle:
         s_base = 1 * IMSIC_PAGE_STRIDE
         # External IID=10 with eidelivery=0
         imsic.write(s_base + IMSIC_EIPNUM_SET_OFF, (10).to_bytes(4, "little"))
-        # Should NOT be visible — peek_topei blocks external IIDs
+        # Should NOT be visible: peek_topei blocks external IIDs
         # without eidelivery
         assert imsic.peek_topei(0, "S") == 0, (
             "external IID blocked without eidelivery"
@@ -243,7 +243,7 @@ class TestIpiCsrLevel:
         )
 
     def test_stopi_read_idempotent_no_auto_claim(self, make_aia_emu):
-        """stopi read does NOT auto-claim —
+        """stopi read does NOT auto-claim:
         same IID returned on repeated reads."""
         emu = make_aia_emu(harts_num=1)
         imsic = emu.interrupts.imsic
@@ -441,7 +441,7 @@ class TestImsicAddressing:
 
 
 class TestEmulatorIPI:
-    """多 hart 间 IPI (核间中断) — 参数化 hart 数量, 多目标同时接收."""
+    """多 hart 间 IPI (核间中断): 参数化 hart 数量, 多目标同时接收."""
 
     @staticmethod
     def _ipi_targets(harts_num: int, max_targets: int = 3):
@@ -869,7 +869,7 @@ class TestCrossHartMemWritePhyIpi:
     ],
 )
 class TestMsipClearBothPaths:
-    """验证 MSIP 中断投递后 CLINT MSIP 清零 — Python / Rust 路径一致.
+    """验证 MSIP 中断投递后 CLINT MSIP 清零: Python / Rust 路径一致.
 
     若加速执行批次路径的 ``check_and_deliver_interrupt`` 未在投递 MSIP
     后清除 CLINT 硬件源, mip.MSIP 将保持为 1, mret 后立即重入, 形成风暴.
@@ -883,7 +883,7 @@ class TestMsipClearBothPaths:
         """放置 MSIP handler @ mtvec, 配置 M-mode + MSIE + MIE.
 
         真实 RISC-V 硬件要求 M-mode handler 在 MRET 之前写 0 到 CLINT MSIP
-        以撤销电平触发的中断线。bare mret 不满足此要求 —— CLINT MSIP 保持 1,
+        以撤销电平触发的中断线。bare mret 不满足此要求:— CLINT MSIP 保持 1,
         每次指令边界 sync_msip 重新断言 mip.MSIP, 形成无限重入风暴。
         """
         h = emu.harts[0]
@@ -906,7 +906,7 @@ class TestMsipClearBothPaths:
         self._setup_msip_handler(emu)
         h = emu.harts[0]
 
-        # WFI @ 0x8000000C — 作为 batch 的自然出口, 避免无界自旋
+        # WFI @ 0x8000000C: 作为 batch 的自然出口, 避免无界自旋
         emu.bus.write_ram_direct(0x8000000C, (0x10500073).to_bytes(4, "little"))
 
         # 触发 MSIP
@@ -935,7 +935,7 @@ class TestMsipClearBothPaths:
         self._setup_msip_handler(emu)
         h = emu.harts[0]
 
-        # WFI @ 0x8000000C — batch 的自然出口
+        # WFI @ 0x8000000C: batch 的自然出口
         emu.bus.write_ram_direct(0x8000000C, (0x10500073).to_bytes(4, "little"))
 
         emu.interrupts.clint._msip[0] = 1

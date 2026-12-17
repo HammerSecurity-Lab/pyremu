@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""IMSIC (Incoming MSI Controller) 单元测试 — Phase 1 AIA 实现."""
+"""IMSIC (Incoming MSI Controller) 单元测试: Phase 1 AIA 实现."""
 
 import threading
 
@@ -16,7 +16,7 @@ from pyremu.emulator import Emulator
 from pyremu.interrupt.imsic import IMSIC
 from pyremu.lib import HartState, native_available
 from pyremu.platform import InterruptMode, PlatformConfig
-from pyremu.termio import TerminalIO
+from pyremu.termio import TerminalHooks, TerminalIO
 from tests.conftest import (
     AIA_APLIC_M_BASE,
     AIA_APLIC_S_BASE,
@@ -287,7 +287,7 @@ class TestImsicPriority:
 
     def test_get_pending_mip_respects_eithreshold(self):
         """get_pending_mip returns 0 when the only pending IMSIC
-        interrupt is masked by eithreshold — consistent with peek_topei.
+        interrupt is masked by eithreshold: consistent with peek_topei.
 
         Regression test: sync_imsic (Rust) and get_pending_mip (Python)
         previously used a raw eip&eie scan (imsic_has_any / has_pending)
@@ -417,7 +417,7 @@ class TestMtopi:
         )
 
     def test_mtopi_traps_ill_instr_when_gate_closed(self, make_aia_emu):
-        """门控关闭时 mtopi 不可达 — 与上一用例成对锁定门控的两个方向."""
+        """门控关闭时 mtopi 不可达: 与上一用例成对锁定门控的两个方向."""
 
         emu = make_aia_emu()
         h = emu.harts[0]
@@ -542,7 +542,7 @@ class TestStopi:
         )
 
     def test_stopi_traps_ill_instr_when_gate_closed(self, make_aia_emu):
-        """门控关闭时 stopi 不可达 — 与上一用例成对锁定门控的两个方向."""
+        """门控关闭时 stopi 不可达: 与上一用例成对锁定门控的两个方向."""
 
         emu = make_aia_emu()
         h = emu.harts[0]
@@ -844,7 +844,7 @@ class TestImsicFfiWriteThrough:
     引擎在单轮加速执行内按该数组中的 eip 驱动 SEIP/MEIP (Rust
     ``sync_ext_irq_mip`` -> ``sync_imsic_one``). 若注入只落在 Python 对象上,
     引擎读到的仍是 marshall 时刻的快照, 外部中断须等到轮边界
-    ``_native_sync_plic_mip`` 才可见 — AIA 实测单字符回显延迟中位 398ms,
+    ``_native_sync_plic_mip`` 才可见: AIA 实测单字符回显延迟中位 398ms,
     而 legacy PLIC 经 ext_irq 内联置位为毫秒级.
     """
 
@@ -921,8 +921,10 @@ class TestImsicFfiWriteThrough:
         emu._termio = TerminalIO(
             emu.peripherals.get("uart"),
             ev,
-            ext_irq=emu._native_ext_irq,
-            on_irq=emu.interrupts.sink,
+            hooks=TerminalHooks(
+                ext_irq=emu._native_ext_irq,
+                on_irq=emu.interrupts.sink,
+            ),
         )
         emu._init_for_speedup_lib()
 
@@ -963,7 +965,7 @@ class TestImsicConfig:
         assert cfg.periph.aplic_m_base == AIA_APLIC_M_BASE
 
     def test_default_config_no_imsic(self):
-        """basic_machine 预设为 legacy 模式 — 不创建 IMSIC."""
+        """basic_machine 预设为 legacy 模式: 不创建 IMSIC."""
         cfg = PlatformConfig.basic_machine()
         assert cfg.periph.imsic_m_base == configs_gen.IMSIC_M_BASE
         emu = Emulator(cfg)
@@ -979,7 +981,7 @@ class TestImsicIpi:
     """IMSIC IPI 通过 MEIP/SEIP 外部中断线投递 (AIA 规范).
 
     All IMSIC interrupts (software IPI minor identity 1 and external IID>=6)
-    drive MEIP/SEIP via the file they were written to — M-file -> MEIP,
+    drive MEIP/SEIP via the file they were written to: M-file -> MEIP,
     S-file -> SEIP, with no cross-file routing.  M-mode handler reads MTOPEI
     for the minor identity; S-mode handler reads STOPE/STOPEI.
     """
@@ -1033,7 +1035,7 @@ class TestImsicIpi:
 
         Both a software IPI minor identity (1) and an external interrupt (10)
         written to the M-file stay in the M-file (no cross-file routing) and
-        drive MEIP.  SEIP must remain clear — only an S-file write drives it.
+        drive MEIP.  SEIP must remain clear: only an S-file write drives it.
         """
         imsic = _make_imsic()
         imsic.csr_write(0, "M", 0x70, 1)  # M-file eidelivery=1
@@ -1057,7 +1059,7 @@ class TestImsicIpi:
     def test_clreipnum_ipi_clears_pending(self):
         """clreipnum identity 1 -> M-file pending 清除, MEIP cleared.
 
-        Regression: clreipnum mirrors seteipnum's direct mapping —
+        Regression: clreipnum mirrors seteipnum's direct mapping:
         ``clreipnum = 1`` written to the M-file clears M-file eip[1]
         (not the S-file).
         """

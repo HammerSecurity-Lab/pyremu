@@ -35,7 +35,7 @@ from pyremu.peripheral.consts import (
     UART_TX_RETRY_LIMIT,
 )
 from pyremu.peripheral.uart import UART
-from pyremu.termio.bridge import TerminalIO
+from pyremu.termio.bridge import TerminalHooks, TerminalIO
 from pyremu.termio.rings import RX_CAP, TX_CAP
 from tests.conftest import make_test_emu
 
@@ -61,7 +61,7 @@ class TestTerminalAttributes:
             UART(),
             threading.Event(),
             stdio_fds=(read_fd, -1),
-            on_stop=lambda: stopped.append(1),
+            hooks=TerminalHooks(on_stop=lambda: stopped.append(1)),
         )
         try:
             assert termio._fallback._read_chunk()
@@ -87,7 +87,7 @@ class TestTerminalAttributes:
             UART(),
             threading.Event(),
             stdio_fds=(read_fd, -1),
-            on_stop=stopper.stop,
+            hooks=TerminalHooks(on_stop=stopper.stop),
         )
         try:
             assert termio._fallback._read_chunk() is False
@@ -126,7 +126,7 @@ class TestTerminalAttributes:
 
 
 def _write_bytes(uart: UART, text: str) -> None:
-    """直接写 TXDATA, 不设 set_writer — UART 字节级自动即时输出."""
+    """直接写 TXDATA, 不设 set_writer: UART 字节级自动即时输出."""
     for b in text.encode():
         uart.write(TXDATA, bytes([b]))
 
@@ -245,7 +245,7 @@ class TestTxPendingQueue:
             written.append(bytes(data))
             return len(data)
 
-        monkeypatch.setattr("pyremu.peripheral.uart.os.write", _write)
+        monkeypatch.setattr("pyremu.peripheral.uart.device.os.write", _write)
         for byte in b"abc":
             uart.write(TXDATA, bytes([byte]))
         assert b"".join(written) == b"abc"
@@ -262,7 +262,7 @@ class TestTxPendingQueue:
             state["written"].append(bytes(data))
             return len(data)
 
-        monkeypatch.setattr("pyremu.peripheral.uart.os.write", _write)
+        monkeypatch.setattr("pyremu.peripheral.uart.device.os.write", _write)
         for byte in b"hi":
             uart.write(TXDATA, bytes([byte]))
         assert uart.tx_dropped_bytes == 0
@@ -277,7 +277,7 @@ class TestTxPendingQueue:
         def _write(fd: int, data) -> int:
             raise BlockingIOError
 
-        monkeypatch.setattr("pyremu.peripheral.uart.os.write", _write)
+        monkeypatch.setattr("pyremu.peripheral.uart.device.os.write", _write)
         uart.write(TXDATA, b"X")
         for _ in range(UART_TX_RETRY_LIMIT - 1):
             uart.flush_tx_pending()
@@ -317,7 +317,7 @@ class TestConsoleEchoOwnership:
         assert sink == []
 
     def test_callback_gated_by_console_echo(self):
-        """_tx_callback 受 console_echo 约束 — 关闭时不触发."""
+        """_tx_callback 受 console_echo 约束: 关闭时不触发."""
         sink: list[str] = []
         uart = _make_uart(sink)
         uart.set_console_echo(False)
@@ -391,7 +391,7 @@ class TestNativeUartPairRouting:
         assert termio is not None
         assert termio.tx_log_rd == 0
         emu._native_flush_uart()
-        # 日志读索引追上写索引 — 所有条目已归档
+        # 日志读索引追上写索引, 所有条目已归档
         assert termio.tx_log_rd == termio.tx_wr.value
         # tx_drain 不被 Python 写入, termio 线程未运行时保持 0
         assert termio.tx_drain.value == 0
@@ -449,7 +449,7 @@ class TestNativeUartPairRouting:
         assert termio is not None
         written: list[bytes] = []
         monkeypatch.setattr(
-            "pyremu.peripheral.uart.os.write",
+            "pyremu.peripheral.uart.device.os.write",
             lambda fd, b: written.append(b) or len(b),
         )
         uart.set_console_echo(False)
@@ -889,7 +889,7 @@ class TestRxRoomRefill(_RxRingHarness):
 
 
 # ============================================================
-#  TX watermark 电平中断 — 回归
+#  TX watermark 电平中断: 回归
 # ============================================================
 
 
@@ -913,7 +913,7 @@ class TestTxWatermarkInterrupt:
         return int.from_bytes(uart.read(self.REG_IP, 4), "little")
 
     def test_ip_txwm_set_by_txcnt_without_any_txdata_write(self):
-        """txcnt=1 时 IP.txwm 立即可读为 1 — 无需任何 TXDATA 写经过 Python.
+        """txcnt=1 时 IP.txwm 立即可读为 1: 无需任何 TXDATA 写经过 Python.
 
         旧行为下本测试失败: 未写过 TXDATA 时 IP 读出 0。
         """
@@ -1139,12 +1139,12 @@ class TestUartFlush:
         hart.pc = code_addr
 
         emu.step()  # LUI
-        emu.step()  # SB — 'A'
+        emu.step()  # SB: 'A'
 
         hart.gprs[11] = 0x42  # 'B'
         hart.pc = code_addr
         emu.step()  # LUI
-        emu.step()  # SB — 'B'
+        emu.step()  # SB: 'B'
 
         assert len(captured) >= 2, f"两字节应各自回调, 实际: {captured}"
 
@@ -1159,7 +1159,7 @@ class TestUartFlush:
 
         emu.peripherals.get("uart")._tx_callback = cap
 
-        # 直接通过总线写 UART TXDATA — 无需 set_writer
+        # 直接通过总线写 UART TXDATA: 无需 set_writer
         emu.bus.write(0x10000000, b"X")
         emu.bus.write(0x10000000, b"Y")
 

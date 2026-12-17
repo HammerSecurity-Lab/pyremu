@@ -450,7 +450,7 @@ class TestCsrPrivilege:
         写入只读 CSR 必然触发非法指令陷态. 此处复现用户调试器中的
         mtval=0xc0001073 IllInstr 场景."""
         hart.mode = RiscvMode.M
-        # csrrw x0, cycle, x0 — funct3=001(CSRRW), rd=0, rs1=0, csr=0xC00
+        # csrrw x0, cycle, x0: funct3=001(CSRRW), rd=0, rs1=0, csr=0xC00
         instr = self._csrrw(rd=0, rs1=0, csr=0xC00)  # cycle (u_ro)
         hart.exec_instr(instr)
         assert hart.mcause_val == 2, "CSRRW rs1=x0 仍为写操作, 应触发 IllInstr"

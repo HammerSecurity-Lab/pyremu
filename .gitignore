@@ -1,6 +1,5 @@
 # files should be invisible
 *.bin
-*.egg-info
 *.elf
 *.exe
 *.dll
@@ -12,6 +11,7 @@
 *.[ks]o
 *.inc
 
+assets/seeds/
 **/bin/
 **/build/
 # Generated config
@@ -23,7 +23,9 @@
 **/wheels/
 # serial log output
 **/output/
-
+**/obj/
+**/out/
+**/*.egg-info
 to-read/*
 
 # Virtual environments
@@ -43,10 +45,24 @@ vendor/*
 !vendor/gmp
 !vendor/busybox
 
+analyze-dep/
+refs/
+
 bsp/*
+!bsp/os/
+bsp/os/*
+!bsp/os/.gitkeep
+!bsp/firm/
+bsp/firm/*
+!bsp/firm/README.md
+!bsp/firm/.uboot-config
+!bsp/firm/kei-boot/
+!bsp/firm/u-boot
+!bsp/firm/opensbi
 !bsp/sittim/
+!bsp/configs/
+!bsp/trig_proto/
 !bsp/tee-tools/
-!bsp/kei-boot/
 !bsp/eval-suites/
 !bsp/setup-rootfs/
 bsp/setup-rootfs/debootstrap/*
@@ -55,3 +71,4 @@ bsp/setup-rootfs/debootstrap/*
 !bsp/readme
 !bsp/.linux-config
 !bsp/build-*.sh
+!bsp/toolchain.sh

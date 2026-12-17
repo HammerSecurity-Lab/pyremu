@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.exec — 快照、回滚、写监控."""
+"""测试 pyremu.debug.exec: 快照、回滚、写监控."""
 
 import ctypes
 
@@ -17,6 +17,7 @@ from pyremu.peripheral.power_ctrl import PowerRequest
 from pyremu.platform import PeripheralConfig
 from tests.conftest import (
     DbgTestBase,
+    make_test_config,
     make_test_dbg,
     make_test_emu,
     TEST_PROG_PA,
@@ -85,6 +86,7 @@ def _make_edbg(harts_num=1, ram_size=0x10000):
         prog_cnt=0x8000_0000,
         periph=PeripheralConfig(power_base=0x0010_0000),
     )
+    emu.config.reserved_memory_ranges = []
     emu.load_code(0x8000_0000, b"\x13\x00\x00\x00")  # NOP
     return _TestExecDbg(emu)
 
@@ -161,7 +163,7 @@ class TestSnapshot:
 
 
 class TestRollback:
-    """rollback — 撤销最近一条指令."""
+    """rollback: 撤销最近一条指令."""
 
     def test_rollback_no_snapshot_warns(self):
         edbg = _make_edbg()
@@ -201,7 +203,7 @@ class TestRollback:
 
 
 class TestStepOne:
-    """step_one — 基本执行."""
+    """step_one: 基本执行."""
 
     def test_step_one_advances_pc(self):
         edbg = _make_edbg()
@@ -291,7 +293,7 @@ class TestStepOne:
 
 
 class TestCmdWatch:
-    """cmd_watch — 内存写监控."""
+    """cmd_watch: 内存写监控."""
 
     def test_watch_off_clears_ranges(self):
         edbg = _make_edbg()
@@ -318,7 +320,7 @@ class TestCmdWatch:
 
 
 class TestCmdRestart:
-    """cmd_restart — 设备树按装载时的内容重写, 内部状态与 hart 接线复位."""
+    """cmd_restart: 设备树按装载时的内容重写, 内部状态与 hart 接线复位."""
 
     def test_restart_rewrites_loaded_dtb_blob(self):
         """重启重写装载时的 blob, 不重新生成默认设备树."""
@@ -448,11 +450,13 @@ class TestCmdRestart:
 
     def test_restart_resets_virtio_queue(self):
         """重启重置 virtqueue 索引与设备状态字."""
-        emu = make_test_emu(virtio_net_s_base=0x1000_7000)
+        cfg = make_test_config()
+        cfg.periph.configure_slot("net0", base=0x1000_7000)
+        emu = Emulator(cfg)
         edbg = _TestExecDbg(emu)
         edbg._image = None
         edbg._load_offset = 0
-        net = emu.peripherals.get("virtio_net_s")
+        net = emu.peripherals.get("net0")
         assert net is not None
         queue = net.mmio.queues[0]
         queue.last_avail_idx = 5
@@ -519,20 +523,20 @@ class TestSnapshotRollback:
         assert h.reservation_addr == 0x8000
 
     def test_rollback_reverts_memory(self):
-        dbg = make_test_dbg()
+        dbg = make_test_dbg(prog_cnt=TEST_PROG_PA, is_code_loaded=False)
         h = dbg.hart
 
         # 在 RAM 中预写数据
         dbg._emu.bus.write(0x80000000, b"\xca\xfe\xba\xbe\x00\x00\x00\x00")
 
         # 执行一条 SW 指令: sw x10, 0(x2)
-        h.pc = 0x1000
+        h.pc = TEST_PROG_PA
         h.gprs[2] = 0x80000000  # sp
         h.gprs[10] = 0x12345678  # a0 = value to store
         # SD x10, 0(x2): funct3=011, opcode=0100011
         instr = (0 << 25) | (10 << 20) | (2 << 15) | (3 << 12) | (2 << 7) | 0x23
         # 需要将指令写入 PC 处
-        dbg._emu.load_code(0x1000, instr.to_bytes(4, "little"))
+        dbg._emu.load_code(TEST_PROG_PA, instr.to_bytes(4, "little"))
 
         dbg.step_one()
         # 验证数据确实写入

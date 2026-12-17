@@ -3,9 +3,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""StackWalkOps — FP 链回溯、跨特权级边界帧、栈帧显示.
-
-依赖 DebuggerBase + MemoryOps._try_read_va + SymLookupOps.
+"""
+StackWalkOps: FP 链回溯、跨特权级边界帧、栈帧显示.
 """
 
 import struct
@@ -16,7 +15,7 @@ from pyremu.core.hart import RiscvMode
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.types import StackFrame, TrapEntry
 from pyremu.decoder.mem_instr import decode_c_sdsp, decode_sd_sp
-from pyremu.utils.str_aux import dye_hexdump, hex_addr
+from pyremu.utils.type_aux.string import dye_hexdump, hex_addr
 from pyremu.utils.wrapper import seize_val_err
 
 # 跨特权级 trap 上下文中 RA/FP 保存偏移的常见布局.
@@ -185,7 +184,6 @@ class StackWalkOps(SharedAttrs):
         saved_fp: int,
         saved_ra: int,
         current_fp: int,
-        *,
         fp0: int,
         visited: set[int],
     ) -> bool:
@@ -580,7 +578,7 @@ class StackWalkOps(SharedAttrs):
         if entry.trapped_pc == 0 or entry.tvec == 0:
             return
         for offsets in _FALLBACK_TRAP_OFFSETS:
-            # 临时试构建 — 捕获是否成功找到 saved_fp
+            # 临时试构建: 捕获是否成功找到 saved_fp
             trial: list[StackFrame] = []
             self._add_prev_mode_frame(trial, entry, visited, offsets)
             if not trial or trial[-1].fp == 0:
@@ -613,10 +611,10 @@ class StackWalkOps(SharedAttrs):
 
     @seize_val_err("无效帧号")
     def cmd_frame(self, arg: str | None = None) -> None:
-        """栈帧回溯 — #01 起始编号.
+        """栈帧回溯: #01 起始编号.
 
-        stack / bt   — 显示全部帧 + 当前帧的栈内存
-        frame <N>    — 切换到第 N 帧并刷新回溯 (N 为 0-indexed)
+        stack / bt  : 显示全部帧 + 当前帧的栈内存
+        frame <N>   : 切换到第 N 帧并刷新回溯 (N 为 0-indexed)
         """
         self._stack_frames = self._walk_frame_chain()
 
@@ -665,7 +663,7 @@ class StackWalkOps(SharedAttrs):
         # sp=0 帧 (边界帧/残留 sepc 帧) 无有效栈内存, 不尝试读取
         if cur.sp == 0:
             self._console.print(
-                f"[dim]frame #{self._current_frame_idx + 1:02d} — "
+                f"[dim]frame #{self._current_frame_idx + 1:02d}: "
                 "无有效栈指针 (sp=0), 跳过栈内存显示[/]"
             )
             return
@@ -674,7 +672,7 @@ class StackWalkOps(SharedAttrs):
         if stack_data is None:
             self._console.print(
                 f"[dim]帧 #{self._current_frame_idx + 1:02d} "
-                f"sp={hex_addr(cur.sp)} — "
+                f"sp={hex_addr(cur.sp)}: "
                 "栈内存不可读 (翻译失败或 PA 读失败)[/]"
             )
             return

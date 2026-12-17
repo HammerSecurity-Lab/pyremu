@@ -1,9 +1,9 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
-"""平台配置 — CPU 拓扑、内存布局、外设映射与 ISA 特性."""
+"""平台配置: CPU 拓扑、内存布局、外设映射与 ISA 特性."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 import tomllib
@@ -18,7 +18,18 @@ from pyremu.platform.specs import DEVICE_SPECS
 from pyremu.platform.types import InterruptMode, PeripheralConfig
 
 if TYPE_CHECKING:
-    from pyremu.utils.dev_tree.chip import ChipDt
+    from pyremu.utils.dev_tree.passes.walk_dts import ChipDt
+
+
+def default_reserved_memory_ranges() -> list[tuple[int, int]]:
+    """平台默认保留的固件映像区与飞地内存池."""
+    return [
+        (
+            configs_gen.FW_RESERVED_MEM_BASE,
+            configs_gen.FW_RESERVED_MEM_SIZE,
+        ),
+        (configs_gen.RESERVED_MEM_BASE, configs_gen.RESERVED_MEM_SIZE),
+    ]
 
 
 @dataclass
@@ -31,7 +42,7 @@ class PlatformConfig:
         ram_base: 物理 RAM 起始地址.
         rom_base: 引导只读存储器起始地址; 取 0 表示不注册该设备.
         rom_size: 引导只读存储器大小 (字节).
-        prog_cnt: 程序计数器 — 上电复位入口地址.
+        prog_cnt: 程序计数器: 上电复位入口地址.
         l2_size: L2 缓存大小 (字节).
         isa: RISC-V ISA 字符串，例: 'rv64ima'.
         timebase_freq: mtime 计数器频率 (Hz).
@@ -53,15 +64,9 @@ class PlatformConfig:
     disk_image: str | None = None
 
     # DTB /reserved-memory no-map 区域列表.
-    # 默认值经 mk/memory.mk 生成 pyremu/configs_gen.py 注入.
+    # 默认值经 mk/memory-defs.mk 生成 pyremu/configs_gen.py 注入.
     reserved_memory_ranges: list[tuple[int, int]] = field(
-        default_factory=lambda: [
-            (
-                configs_gen.FW_RESERVED_MEM_BASE,
-                configs_gen.FW_RESERVED_MEM_SIZE,
-            ),
-            (configs_gen.RESERVED_MEM_BASE, configs_gen.RESERVED_MEM_SIZE),
-        ]
+        default_factory=default_reserved_memory_ranges
     )
     periph: PeripheralConfig = field(default_factory=PeripheralConfig)
 
@@ -96,8 +101,22 @@ class PlatformConfig:
         ``Emulator`` 装配前拿到一致的布局. 重新分配过的基址写回本配置.
         """
         self._check_limits()
+        self._check_slot_names()
+        self.periph.validate()
         self._apply_dev_ranges()
         self._check_overlap()
+
+    def _check_slot_names(self) -> None:
+        """每个 MMIO 槽位的名字唯一, 且不与单实例外设的区间名相同.
+
+        区间重新分配按名字把新基址写回槽位; 重名会让写回落到错误的槽位.
+        """
+        names = [slot.name for slot in self.periph.slots]
+        assert len(names) == len(set(names)), f"MMIO 槽位名重复: {names}"
+        clashes = {spec.name for spec in DEVICE_SPECS}.intersection(names)
+        assert not clashes, (
+            f"MMIO 槽位名与单实例外设的区间名相同: {sorted(clashes)}"
+        )
 
     def _check_limits(self) -> None:
         """检查 RAM 大小、PMP 条目数与 hart 数是否在允许范围内."""
@@ -110,8 +129,8 @@ class PlatformConfig:
     def _dev_ranges(self) -> list[DevRange]:
         """按当前配置给出 RAM、引导只读存储器与各设备的地址区间.
 
-        区间名与其基址字段同名去掉 ``_base`` 后缀, 重新分配时据此写回.
-        基址取 0 的设备不参与, 与注册规则一致.
+        单实例外设的区间名与其基址字段同名去掉 ``_base`` 后缀, 多实例设备取
+        槽位名; 重新分配时据此写回. 基址取 0 的设备不参与, 与注册规则一致.
         """
         ranges = [DevRange("ram", self.ram_base, self.ram_size, is_fixed=True)]
         if self.rom_base:
@@ -122,35 +141,57 @@ class PlatformConfig:
             entry = spec.dev_range(self)
             if entry is not None:
                 ranges.append(entry)
+        for slot in self.periph.slots:
+            if slot.base == 0:
+                continue
+            ranges.append(
+                DevRange(
+                    slot.name,
+                    slot.base,
+                    slot.size,
+                    align=slot.align,
+                )
+            )
         return ranges
 
     def _apply_dev_ranges(self) -> None:
         """检查设备区间是否冲突; 冲突者重新分配并把新基址写回配置."""
         ranges = self._dev_ranges()
         resolved = parse_dev_range(ranges)
+        moved_slots: dict[str, int] = {}
         for wanted, got in zip(ranges, resolved, strict=True):
-            if wanted.base == got.base:
+            if wanted.base_addr == got.base_addr:
                 continue
-            setattr(self.periph, f"{wanted.name}_base", got.base)
+            if any(slot.name == wanted.name for slot in self.periph.slots):
+                moved_slots[wanted.name] = got.base_addr
+            else:
+                setattr(self.periph, f"{wanted.name}_base", got.base_addr)
+        if moved_slots:
+            self.periph.slots = tuple(
+                replace(slot, base=moved_slots[slot.name])
+                if slot.name in moved_slots
+                else slot
+                for slot in self.periph.slots
+            )
 
     def _check_overlap(self) -> None:
         """断言 RAM、引导只读存储器与启动地址寄存器的地址范围两两不重叠.
 
         外设由 Bus.add_device 在注册时与全部已注册的地址范围一并校验.
         """
-        windows = [("RAM", self.ram_base, self.ram_size)]
+        addr_ranges = [("RAM", self.ram_base, self.ram_size)]
         if self.rom_base:
-            windows.append(("引导只读存储器", self.rom_base, self.rom_size))
+            addr_ranges.append(("引导只读存储器", self.rom_base, self.rom_size))
         if self.periph.boot_addr_base:
-            windows.append(
+            addr_ranges.append(
                 (
                     "启动地址寄存器",
                     self.periph.boot_addr_base,
                     self.periph.boot_addr_size,
                 )
             )
-        for index, (name_a, base_a, size_a) in enumerate(windows):
-            for name_b, base_b, size_b in windows[index + 1 :]:
+        for index, (name_a, base_a, size_a) in enumerate(addr_ranges):
+            for name_b, base_b, size_b in addr_ranges[index + 1 :]:
                 assert base_a + size_a <= base_b or base_a >= base_b + size_b, (
                     f"{name_a} [0x{base_a:x}, 0x{base_a + size_a:x}) 与 "
                     f"{name_b} [0x{base_b:x}, 0x{base_b + size_b:x}) 重叠"
@@ -180,6 +221,27 @@ class PlatformConfig:
             periph=periph_from_chip(chip, is_aia=is_aia),
         )
 
+    def to_dict(self) -> dict[str, Any]:
+        """把完整配置转换为可序列化的嵌套字典."""
+        return {
+            "harts_num": self.harts_num,
+            "ram_size": self.ram_size,
+            "ram_base": self.ram_base,
+            "rom_base": self.rom_base,
+            "rom_size": self.rom_size,
+            "prog_cnt": self.prog_cnt,
+            "l2_size": self.l2_size,
+            "isa": self.isa,
+            "timebase_freq": self.timebase_freq,
+            "pmp_entries": self.pmp_entries,
+            "interrupt_mode": self.interrupt_mode.value,
+            "disk_image": self.disk_image,
+            "reserved_memory_ranges": [
+                [base, size] for base, size in self.reserved_memory_ranges
+            ],
+            "periph": self.periph.to_dict(),
+        }
+
     @classmethod
     def from_dict(
         cls,
@@ -190,11 +252,7 @@ class PlatformConfig:
         ``periph`` 子字典映射到 PeripheralConfig 字段,
         其余键映射到 PlatformConfig 字段.
         """
-        periph_dict: dict[str, Any] = d.get("periph", {})
-        periph_fields = set(PeripheralConfig.__dataclass_fields__)
-        periph = PeripheralConfig(
-            **{k: v for k, v in periph_dict.items() if k in periph_fields}
-        )
+        periph = PeripheralConfig.from_dict(d.get("periph", {}))
 
         plat_fields = set(cls.__dataclass_fields__) - {"periph"}
         plat_kw: dict[str, Any] = {
@@ -261,7 +319,7 @@ class PlatformConfig:
 
     @classmethod
     def minimal(cls) -> PlatformConfig:
-        """最小化单核平台 — 仅 CLINT + UART.
+        """最小化单核平台: 仅 CLINT + UART.
 
         主存与复位入口取 configs_gen 的默认值, CLINT 位于 0x0200_0000.
         不声明保留内存区间: mk/ 生成的固件区与飞地池属于本项目平台.

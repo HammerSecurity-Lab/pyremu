@@ -15,11 +15,12 @@
 
 from collections.abc import Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 import resource
 import sys
 
+from pyremu.basic_types import AddrRange
 from pyremu.utils.math import align_up
 
 # PMP 条目数的硬件上界.
@@ -32,23 +33,34 @@ DEFAULT_ALIGN = 0x1000
 RANGE_LIMIT = 1 << 40
 
 
-@dataclass(frozen=True)
-class DevRange:
+@dataclass(init=False)
+class DevRange(AddrRange):
     """一段物理地址区间.
 
     字段:
         name: 区间名称, 用于报错与重分配提示.
-        base: 请求的起始地址; 取 0 表示该区间未启用.
+        base_addr: 请求的起始地址; 取 0 表示该区间未启用.
         size: 字节数.
         align: 起始地址的对齐字节数.
         is_fixed: 真表示该区间不参与重新分配.
     """
 
     name: str
-    base: int
-    size: int
     align: int = DEFAULT_ALIGN
     is_fixed: bool = False
+
+    def __init__(
+        self,
+        name: str,
+        base_addr: int,
+        size: int,
+        align: int = DEFAULT_ALIGN,
+        is_fixed: bool = False,
+    ) -> None:
+        super().__init__(base_addr, size)
+        self.name = name
+        self.align = align
+        self.is_fixed = is_fixed
 
 
 def host_memory_limit() -> int | None:
@@ -70,7 +82,6 @@ def host_memory_limit() -> int | None:
 
 
 def check_limits(
-    *,
     ram_size: int,
     pmp_entries: int,
     harts_num: int,
@@ -105,16 +116,22 @@ def check_reserved_ranges(
     保留区间经设备树交给受调试程序; 落在主存之外时, 固件按该区间访问内存会
     触发存储访问故障. 不一致时抛出 ``SystemExit``, 消息指出越界区间与主存范围.
     """
-    ram_end = ram_base + ram_size
-    for base, size in ranges:
-        if size == 0:
-            continue
-        if base < ram_base or base + size > ram_end:
-            raise SystemExit(
-                f"保留内存区间 [0x{base:x}, 0x{base + size:x}) 超出主存 "
-                f"[0x{ram_base:x}, 0x{ram_end:x}); "
-                "请增大 RAM 或调整 RESERVED_MEM_*"
-            )
+    ram = AddrRange(ram_base, ram_size)
+    regions = [
+        AddrRange(base_addr, size) for base_addr, size in ranges if size != 0
+    ]
+    if ram.contains_ranges(regions):
+        return
+    region = next(
+        item
+        for item in regions
+        if not ram.contains_range(item.base_addr, item.size)
+    )
+    raise SystemExit(
+        f"保留内存区间 [0x{region.base_addr:x}, 0x{region.end:x}) "
+        f"超出主存 [0x{ram.base_addr:x}, 0x{ram.end:x}); "
+        "请增大 RAM 或调整 RESERVED_MEM_*"
+    )
 
 
 def _find_free_base(
@@ -126,28 +143,23 @@ def _find_free_base(
     从请求的基址向上按对齐推进, 每次越过一个冲突区间的末尾; 超过
     :data:`RANGE_LIMIT` 时抛出 ``SystemExit``.
     """
-    base = dev_range.base
+    base = dev_range.base_addr
     while True:
         base = align_up(base, dev_range.align)
-        end = base + dev_range.size
-        if base >= RANGE_LIMIT or end > RANGE_LIMIT:
+        candidate = AddrRange(base, dev_range.size)
+        if base >= RANGE_LIMIT or candidate.end > RANGE_LIMIT:
             raise SystemExit(
                 f"{dev_range.name} 没有可用的地址空间: 请求 "
-                f"[0x{dev_range.base:x}, "
-                f"0x{dev_range.base + dev_range.size:x}), "
+                f"[0x{dev_range.base_addr:x}, 0x{dev_range.end:x}), "
                 f"上界 0x{RANGE_LIMIT:x}"
             )
         conflict = next(
-            (
-                other
-                for other in placed
-                if base < other.base + other.size and other.base < end
-            ),
+            (other for other in placed if candidate.overlaps(other)),
             None,
         )
         if conflict is None:
             return base
-        base = conflict.base + conflict.size
+        base = conflict.end
 
 
 def parse_dev_range(ranges: Sequence[DevRange]) -> list[DevRange]:
@@ -161,26 +173,20 @@ def parse_dev_range(ranges: Sequence[DevRange]) -> list[DevRange]:
     placed: list[DevRange] = []
     order = sorted(
         range(len(result)),
-        key=lambda i: (not result[i].is_fixed, result[i].base),
+        key=lambda i: (not result[i].is_fixed, result[i].base_addr),
     )
     for index in order:
         dev_range = result[index]
-        if dev_range.base == 0 or dev_range.size == 0:
+        if dev_range.base_addr == 0 or dev_range.size == 0:
             continue
         base = _find_free_base(dev_range, placed)
-        if base != dev_range.base:
+        if base != dev_range.base_addr:
             print(
-                f"警告: {dev_range.name} 的基址 0x{dev_range.base:x} "
+                f"警告: {dev_range.name} 的基址 0x{dev_range.base_addr:x} "
                 f"与其他区间冲突, 重新分配到 0x{base:x}",
                 file=sys.stderr,
             )
-            dev_range = DevRange(
-                name=dev_range.name,
-                base=base,
-                size=dev_range.size,
-                align=dev_range.align,
-                is_fixed=dev_range.is_fixed,
-            )
+            dev_range = replace(dev_range, base_addr=base)
             result[index] = dev_range
         placed.append(dev_range)
     return result

@@ -23,9 +23,18 @@ from pyremu.memory.cache_base import CacheBase, CacheLineBase, ReplacementPolicy
 # L2 缓存的整体旁路一致, 每次地址翻译都完整遍历 Sv39 页表.
 
 
+@dataclass(frozen=True)
+class TlbAttrs:
+    """TLB 条目的附属属性."""
+
+    level: int = 0
+    mdid: int = 0
+    asid: int = 0
+
+
 @dataclass
 class TLBLine(CacheLineBase):
-    """TLB 缓存行 — 在 CacheLineBase 基础上增加地址翻译专用字段.
+    """TLB 缓存行: 在 CacheLineBase 基础上增加地址翻译专用字段.
 
     tag  = VPN (虚拟页号)
     ppn  = 物理页号
@@ -55,7 +64,7 @@ class TLB(CacheBase):
         hit, ppn, perm = tlb.lookup(vpn)
         if not hit:
             # ... 页表遍历 ...
-            tlb.insert(vpn, ppn, perm, level=0)
+            tlb.insert(vpn, ppn, perm)
     """
 
     def __init__(
@@ -89,7 +98,7 @@ class TLB(CacheBase):
     def lookup(self, vpn: int, asid: int = 0) -> tuple:
         """在 TLB 中查找 vpn.
 
-        ASID 非零时仅匹配相同 ASID 的条目 — 不同的地址空间不共享映射,
+        ASID 非零时仅匹配相同 ASID 的条目: 不同的地址空间不共享映射,
         进程切换 ASID 后无需 SFENCE.VMA, 即带 ASID 标记的 TLB 语义.
 
         设置 PYREMU_NO_TLB 时恒返回未命中, 调用方转而完整遍历页表.
@@ -105,20 +114,21 @@ class TLB(CacheBase):
             return True, e.ppn, e.perm
         return False, 0, 0
 
-    def insert(  # noqa: PLR0913 — 一条映射由页号、权限与三个标记共同确定
+    def insert(
         self,
         vpn: int,
         ppn: int,
         perm: int,
-        *,
-        level: int = 0,
-        mdid: int = 0,
-        asid: int = 0,
+        attrs: TlbAttrs | None = None,
     ) -> None:
         """将一条映射插入 TLB.  若 vpn 已存在则原地更新.
 
         设置 PYREMU_NO_TLB 时不写入任何条目.
         """
+        attrs = attrs or TlbAttrs()
+        level = attrs.level
+        mdid = attrs.mdid
+        asid = attrs.asid
         if cfg_bool("PYREMU_NO_TLB"):
             return
 

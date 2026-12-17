@@ -1,6 +1,6 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
-# 测试固件构建 — 统一入口, 由顶层 makefile 的 `make test` 自动调用.
+# 测试固件构建: 统一入口, 由顶层 makefile 的 `make test` 自动调用.
 
 tests_dir      = build
 elf_dir        = $(tests_dir)/elf

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.mmu_view — PMP/SATP/页表."""
+"""测试 pyremu.debug.mmu_view: PMP/SATP/页表."""
 
 from pyremu.debug.mmu_view import MmuViewOps
 from pyremu.emulator import Emulator
@@ -32,7 +32,7 @@ class _TestMmuDbg(DbgTestBase, MmuViewOps):
 
 
 def _make_mmudbg(**kwargs):
-    emu = Emulator(prog_cnt=0x1000, **kwargs)
+    emu = Emulator(ram_size=0x10000, ram_base=0, prog_cnt=0x1000, **kwargs)
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestMmuDbg(emu)
 
@@ -43,7 +43,7 @@ def _make_mmudbg(**kwargs):
 
 
 class TestDecodePmpCfgByte:
-    """_decode_pmp_cfg_byte — 从 pmpcfgN 提取条目配置."""
+    """_decode_pmp_cfg_byte: 从 pmpcfgN 提取条目配置."""
 
     def test_entry_0(self):
         val = MmuViewOps._decode_pmp_cfg_byte(0x000000000000001F, 0)
@@ -74,7 +74,7 @@ class TestDecodePmpCfgByte:
 
 
 class TestCmdPmp:
-    """cmd_pmp — PMP 条目显示."""
+    """cmd_pmp: PMP 条目显示."""
 
     def test_no_pmp(self):
         """无 PMP 条目时显示提示."""
@@ -132,7 +132,7 @@ class TestCmdPmp:
 
 
 class TestCmdSatp:
-    """cmd_satp — SATP 解码."""
+    """cmd_satp: SATP 解码."""
 
     def test_bare_mode(self):
         dbg = _make_mmudbg()
@@ -177,7 +177,7 @@ def _build_three_level(dbg) -> None:
 
 
 class TestCmdPt:
-    """cmd_pt — 页表遍历."""
+    """cmd_pt: 页表遍历."""
 
     def test_bare_mode_warns(self):
         dbg = _make_mmudbg()

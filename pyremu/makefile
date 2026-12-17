@@ -1,8 +1,10 @@
 CONFIG_GEN = configs_gen.py
+ROOT_DIR := $(abspath ..)
+repo_abspath = $(if $(filter /%,$(1)),$(1),$(ROOT_DIR)/$(1))
 
 $(CONFIG_GEN): $(wildcard ../mk/*.mk) FORCE
 	@rm -f $@.tmp
-	@echo '# generated from mk/*.mk by Makefile — do not edit' >> $@.tmp
+	@echo '# generated from mk/*.mk by Makefile: do not edit' >> $@.tmp
 	@echo '# mem layout' >> $@.tmp
 	@echo 'RESERVED_MEM_BASE = $(RESERVED_MEM_BASE)' >> $@.tmp
 	@echo 'RESERVED_MEM_SIZE = $(RESERVED_MEM_SIZE)' >> $@.tmp
@@ -24,6 +26,7 @@ $(CONFIG_GEN): $(wildcard ../mk/*.mk) FORCE
 	@echo 'L2_SIZE = $(L2_SIZE)' >> $@.tmp
 	@echo 'ISA = "$(ISA)"' >> $@.tmp
 	@echo 'UART_BASE = $(UART_BASE)' >> $@.tmp
+	@echo 'SERIAL_BASE = $(SERIAL_BASE)' >> $@.tmp
 	@echo 'SPI_BASE = $(SPI_BASE)' >> $@.tmp
 	@echo 'I2C_BASE = $(I2C_BASE)' >> $@.tmp
 	@echo 'GPIO_BASE = $(GPIO_BASE)' >> $@.tmp
@@ -33,8 +36,11 @@ $(CONFIG_GEN): $(wildcard ../mk/*.mk) FORCE
 	@echo 'CRNG_BASE = $(CRNG_BASE)' >> $@.tmp
 	@echo 'POWER_BASE = $(POWER_BASE)' >> $@.tmp
 	@echo 'VIRTIO_BLK_BASE = $(VIRTIO_BLK_BASE)' >> $@.tmp
-	@echo 'VIRTIO_NET_S_BASE = $(VIRTIO_NET_S_BASE)' >> $@.tmp
-	@echo 'VIRTIO_NET_M_BASE = $(VIRTIO_NET_M_BASE)' >> $@.tmp
+	@echo 'VIRTIO_NET0_BASE = $(VIRTIO_NET0_BASE)' >> $@.tmp
+	@echo 'VIRTIO_NET0_IRQ = $(VIRTIO_NET0_IRQ)' >> $@.tmp
+	@echo 'VIRTIO_NET1_BASE = $(VIRTIO_NET1_BASE)' >> $@.tmp
+	@echo 'VIRTIO_NET1_IRQ = $(VIRTIO_NET1_IRQ)' >> $@.tmp
+	@echo 'VIRTIO_NET1_EIID = $(VIRTIO_NET1_EIID)' >> $@.tmp
 	@echo '' >> $@.tmp
 	@echo '# arguments for emulator' >> $@.tmp
 	@echo 'TLB_ENTRIES = $(TLB_ENTRIES)' >> $@.tmp
@@ -62,6 +68,16 @@ $(CONFIG_GEN): $(wildcard ../mk/*.mk) FORCE
 	@echo 'FIRM_DIR = "$(firm_dir)"' >> $@.tmp
 	@echo '' >> $@.tmp
 	@echo 'PYREMU_HISTORY_FILE = "$(PYREMU_HISTORY_FILE)"' >> $@.tmp
+	@echo '' >> $@.tmp
+	@echo '# protocol test paths' >> $@.tmp
+	@echo 'PROTO_PAYLOAD_DIR = "$(call repo_abspath,$(PROTO_PAYLOAD_DIR))"' >> $@.tmp
+	@echo 'PROTO_OUTPUT_DIR = "$(call repo_abspath,$(PROTO_OUTPUT))"' >> $@.tmp
+	@echo 'PROTO_SNAPSHOT_DIR = "$(call repo_abspath,$(PROTO_SNAPSHOT_DIR))"' >> $@.tmp
+	@echo 'PROTO_CORPUS_DIR = "$(call repo_abspath,$(PROTO_CORPUS_DIR))"' >> $@.tmp
+	@echo 'PROTO_SEED_DIR = "$(call repo_abspath,$(PROTO_SEED_DIR))"' >> $@.tmp
+	@echo 'PROTO_LOADER_INITRD = "$(call repo_abspath,$(PROTO_LOADER_INITRD))"' >> $@.tmp
+	@echo 'PROTO_FIRMWARE = "$(call repo_abspath,$(fw_jump))"' >> $@.tmp
+	@echo 'PROTO_KERNEL = "$(call repo_abspath,$(LINUX_IMG))"' >> $@.tmp
 	@cmp -s $@.tmp $@ 2>/dev/null && rm -f $@.tmp || mv -f $@.tmp $@
 	@echo 'refresh configs_gen.py'
 

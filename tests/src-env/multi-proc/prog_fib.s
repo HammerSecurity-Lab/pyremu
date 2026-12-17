@@ -11,7 +11,7 @@
 //   3 = uart_puts:   a0 = string ptr
 //   4 = uart_getc:   返回 a0 = char
 //
-// 导出: u_fib_entry — 内核调度器通过 sepc 跳转至此.
+// 导出: u_fib_entry: 内核调度器通过 sepc 跳转至此.
 
 .section .uprog.text, "ax", @progbits
 .globl u_fib_entry

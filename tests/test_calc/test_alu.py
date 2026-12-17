@@ -340,7 +340,7 @@ class TestRegValueCanonicalization:
 
     @staticmethod
     def _slliw(rd, rs1, shamt):
-        """slliw rd, rs1, shamt — RV64 32-bit word shift left."""
+        """slliw rd, rs1, shamt: RV64 32-bit word shift left."""
         return (
             (0b0000000 << 25)  # funct7
             | (shamt << 20)  # 5-bit shamt
@@ -371,7 +371,7 @@ class TestRegValueCanonicalization:
 
     @staticmethod
     def _beq(rs1, rs2, offset_imm):
-        """beq rs1, rs2, offset — B-type."""
+        """beq rs1, rs2, offset: B-type."""
         # B-type immediate encoding
         imm = offset_imm & 0x1FFF  # 13-bit signed
         b_imm = (
@@ -493,7 +493,7 @@ class TestRegValueCanonicalization:
         # 验证值相等
         assert h.gprs[15] == h.gprs[16]
 
-        # BNE x15, x16, +8 — 值相等, 不应分支
+        # BNE x15, x16, +8: 值相等, 不应分支
         h.pc = 0x80000200
         self._exec(h, self._bne(15, 16, 8))
         assert h.pc == 0x80000204, (

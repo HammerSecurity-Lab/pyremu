@@ -191,7 +191,7 @@ s_mode_boot:
 
 
 // ============================================================
-//  save_gprs_to_frame — 保存用户 x1-x31 到帧 GPR 区域 (sp 偏移 GPR_OFF)
+//  save_gprs_to_frame: 保存用户 x1-x31 到帧 GPR 区域 (sp 偏移 GPR_OFF)
 //    破坏: t0 (值取自内核帧, 函数不依赖 t0 初始值)
 // ============================================================
 save_gprs_to_frame:
@@ -230,7 +230,7 @@ save_gprs_to_frame:
 
 
 // ============================================================
-//  restore_gprs_from_frame — 从帧 GPR 区域恢复 x2-x31 (不含 x1/ra)
+//  restore_gprs_from_frame: 从帧 GPR 区域恢复 x2-x31 (不含 x1/ra)
 //    x1 由调用方 s_trap_restore_gprs 的后续步骤单独恢复:
 //    若此处先恢复 x1 再 ret, ret (jalr x0, 0(x1)) 会用内核返回地址
 //    覆盖 x1, 丢失用户 ra. 跳过 x1 后 x1 全程保持内核返回地址, ret 正常.
@@ -270,7 +270,7 @@ restore_gprs_from_frame:
 
 
 // ============================================================
-//  copy_gprs_to_pcb — 帧 GPR 区域 -> PCB[current_pid]
+//  copy_gprs_to_pcb: 帧 GPR 区域 -> PCB[current_pid]
 //    输入: t2 = PCB 基址  (调用前已计算)
 //    使用 fp 寻址帧 (fp 在 trap 入口设定后不变)
 // ============================================================
@@ -285,7 +285,7 @@ copy_gprs_to_pcb:
 
 
 // ============================================================
-//  copy_gprs_from_pcb — PCB[pid] -> 帧 GPR 区域
+//  copy_gprs_from_pcb: PCB[pid] -> 帧 GPR 区域
 //    输入: t3 = PCB 基址
 // ============================================================
 copy_gprs_from_pcb:
@@ -298,7 +298,7 @@ copy_gprs_from_pcb:
     ret
 
 // ============================================================
-//  setup_sv39 — identity 映射 (代码/数据/UART + 多进程 U 栈)
+//  setup_sv39: identity 映射 (代码/数据/UART + 多进程 U 栈)
 //
 //  页表层级均以 page_tables 符号的实际地址为基准计算 PPN,
 //  不再硬编码地址, 适应不同链接布局.
@@ -380,7 +380,7 @@ setup_sv39:
     // L3_main: U 程序专用页 identity 映射, U=1
     //   范围 [__UPROG_START__, __UPROG_END__), 连续排列于 0x80020000 起.
     //   Sv39 U-bit 规则 (RISC-V §4.3.2): U 模式进程只能执行 U=1 页,
-    //   而 S 模式永不从 U=1 页取指 (与 SUM 无关) — 故 U 程序必须独占
+    //   而 S 模式永不从 U=1 页取指 (与 SUM 无关): 故 U 程序必须独占
     //   页面, 与内核页 (U=0) 分离, 页粒度 U 位才能同时服务两种模式.
     la   t0, __UPROG_START__
     la   t1, __UPROG_END__
@@ -466,7 +466,7 @@ setup_sv39:
 
 
 // ============================================================
-//  timer_set_next — 设置下次定时器中断
+//  timer_set_next: 设置下次定时器中断
 // ============================================================
 timer_set_next:
     li   t0, CLINT_BASE
@@ -482,7 +482,7 @@ timer_set_next:
 
 
 // ============================================================
-//  schedule_next — 调度下一个 READY 进程
+//  schedule_next: 调度下一个 READY 进程
 //
 //   若 current_pid >= 0: 保存当前进程 sepc/sp 到 PCB
 //   查找下一个 READY 进程, 恢复其 sepc/sp
@@ -597,7 +597,7 @@ sched_found:
 
 
 // ============================================================
-//  terminate_current — 终止当前进程
+//  terminate_current: 终止当前进程
 //    a0 = exit code
 // ============================================================
 terminate_current:
@@ -803,7 +803,7 @@ s_trap_interrupt:
     j    s_trap_done_switch
 
 // ============================================================
-//  s_trap_restore_gprs — 从当前进程 PCB 恢复寄存器:
+//  s_trap_restore_gprs: 从当前进程 PCB 恢复寄存器:
 //    copy_gprs_from_pcb 把 PCB GPR 区搬入帧 GPR 区, 再 restore_gprs_from_frame
 //    恢复到 x2-x31. x1 (ra) 此处不恢复 (restore_gprs_from_frame 跳过 x1),
 //    交由调用方按路径恢复: syscall 路径 s_trap_done 从帧槽 0 恢复,
@@ -827,7 +827,7 @@ s_trap_restore_gprs:
     ret
 
 // ============================================================
-//  s_trap_done — syscall 返回路径: 恢复寄存器 + 内核帧
+//  s_trap_done: syscall 返回路径: 恢复寄存器 + 内核帧
 // ============================================================
 s_trap_done:
     call s_trap_restore_gprs
@@ -844,7 +844,7 @@ s_trap_done:
     j    s_trap_sret
 
 // ============================================================
-//  s_trap_done_switch — 中断/退出切换路径: 跳过内核帧恢复
+//  s_trap_done_switch: 中断/退出切换路径: 跳过内核帧恢复
 //    已通过 schedule_next 切换到新进程, 内核帧(0-64)仍是旧进程的
 //    ra/fp/a0/... 值, 不能用于覆盖新进程寄存器. x2-x31 已由
 //    s_trap_restore_gprs 从新进程 PCB 恢复, x1 (ra) 因 restore_gprs_from_frame
@@ -1107,7 +1107,7 @@ str_dbg1:  .asciz "[rpt]"
 str_dbg2:  .asciz "[sc="
 str_dbg3:  .asciz " a7="
 
-// 占位符 — ECALL handler 中使用
+// 占位符: ECALL handler 中使用
 a0_save: .dword 0
 a1_reg:  .dword 0
 s2_reg:  .dword 0

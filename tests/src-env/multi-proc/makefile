@@ -1,6 +1,6 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
-# Multi-program kernel build — 用于多进程抢占测试
+# Multi-program kernel build: 用于多进程抢占测试
 
 elf_dir=../../../build/elf
 bin_dir=../../../build/firm-bin

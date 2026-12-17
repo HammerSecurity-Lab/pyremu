@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""BinsInfoOps — bins-info: 已装入模拟器的各映像所占的物理地址范围."""
+"""BinsInfoOps: bins-info: 已装入模拟器的各映像所占的物理地址范围."""
 
 from __future__ import annotations
 
@@ -11,8 +11,7 @@ from rich.table import Table
 from rich.text import Text
 
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.preload import list_images
-from pyremu.utils.str_aux import fmt_display_name, fmt_size
+from pyremu.utils.type_aux.string import fmt_display_name, fmt_size
 
 BINS_USAGE = "用法: bins-info"
 
@@ -29,7 +28,7 @@ class BinsInfoOps(SharedAttrs):
             self._warn(BINS_USAGE)
             return
         self._print_ram_caption()
-        images = list_images(self._emu)
+        images = self._emu.list_images()
         if not images:
             self._console.print(Text("没有已登记的映像", style="dim"))
             return

@@ -50,6 +50,37 @@
   虚拟与物理内存读写、断点设置与清除、单步、连续执行、暂停、TLB 与缓存状态、
   设备区间、映像区间、磁盘映像摘要、符号模块清单。
 
+## 运行期查询能力
+
+协议栈端点测试需要在运行期间判断内核是否进入 panic/oops, 并读取调用栈. 该能力
+复用计划五的传输与目标侧服务, 不另建控制套接字, 也不把调试语义写进
+`pyremu/sock` 或 `bsp/trig_proto`.
+
+分层如下:
+
+- `pyremu/debug/backend.py` 与 `pyremu/debug/local/backend.py`: 在现有
+  `TargetBackend` 上增加只读的 `console_text` 与 `stack_frames`; 本地后端
+  复用 `StackWalkOps`, 不另写调用栈回溯.
+- `pyremu/sock/tcp.py` 与 `pyremu/sock/unix.py`: 监听与连接.
+- `pyremu/sock/rdp/`: 与协议无关的请求、响应与私有协议编解码.
+- `pyremu/debug/remote/service.py`: 把 `Request` 分派到 `TargetBackend` 的
+  操作表, 维护 `RUNNING/STOPPED/EXITING` 状态.
+- `pyremu/debug/remote/server.py` 只依赖 `ProtocolAdapter`, 不直接解码私有协议.
+- `bsp/trig_proto/launch.py` 以 `LocalBackend` 构造 `DebugService`, 启动
+  `DebugServer`; 端口由端点会话分配并写入摘要.
+
+查询操作:
+
+- `status`: 运行状态、hart 数量、PC/模式、停止原因、关机/复位请求.
+- `console`: UART 最近发送字节; panic/oops 与 `Call Trace` 的判定位于
+  `bsp/trig_proto/crash.py`, 不进入调试器.
+- `stack`: 读取各 hart 的 PC、`ra`、`sp`、`s0`, 复用 `StackWalkOps` 的帧指针
+  链; 当前是只读快照, 执行控制与暂停属于后续阶段.
+
+暂停由服务向 emulator 置位停止标志并在指令边界生效; 端点主循环把同一停止原因
+交回服务, 查询完成后恢复执行. 端点正常 shutdown、超时或异常退出时服务进入
+`EXITING`, 回复最后一个状态后关闭监听.
+
 ## 包结构
 
 ```
@@ -64,6 +95,7 @@ pyremu/debug/                  # 命令层与显示层, 与目标位置无关
     client.py                  # 连接、握手与断线处理
     service.py                 # DebugService, 目标侧, 独占 Emulator
     server.py                  # 目标侧监听、连接独占与请求分派
+    types.py                   # 查询结果类型
 pyremu/sock/                   # 套接字、字节流与安全
   errors.py                    # 错误码与 SockError
   frame/                       # 长度前缀帧, 供私有协议使用
@@ -107,6 +139,8 @@ tcpip 模块, 这些层在 pyremu 内没有实现与状态.
   `pyremu.sock.rdp`, 不导入同包的 `service` 与 `server`。
 - `pyremu.debug.remote.service` 导入 `pyremu.emulator` 与
   `pyremu.sock.rdp.msg`; `server` 再导入字节流、安全与协议适配。
+- `pyremu.debug.remote.service` 只导入 `TargetBackend` 与 `rdp` 消息,
+  不导入 `Emulator` 或套接字实现; 控制台与调用栈由后端提供.
 - `pyremu.sock` 不导入 `pyremu.debug` 与 `pyremu.emulator`。
 - `pyremu.crypto` 不导入项目内其它子系统, 只可使用 `pyremu.utils` 的通用工具; `pyremu.sock.sec` 可导入
   `pyremu.crypto`, 其余套接字模块不直接使用密码学原语。
@@ -118,8 +152,9 @@ tcpip 模块, 这些层在 pyremu 内没有实现与状态.
 `pyremu/debug/remote/` 只保留远程模式的后端、服务与连接管理, 套接字通信位于
 `pyremu/sock/`, 调试协议位于 `pyremu/sock/rdp/`。
 
-[pyremu/debugger.py](../../pyremu/debugger.py) 是唯一同时导入两种模式的模块:
-按命令行参数选择本地、远程或监听模式, 分别调用各模式包的启动函数。
+[pyremu/debugger.py](../../pyremu/debugger.py) 是命令行入口, 按参数选择本地、
+远程或监听模式, 分别调用各模式包的启动函数; 嵌入式查询服务经
+`pyremu.debug.remote.api` 启动, 不经过 `debugger.py`。
 
 ## 协议扩展接口
 

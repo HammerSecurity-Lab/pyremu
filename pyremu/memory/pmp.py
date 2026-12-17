@@ -4,12 +4,12 @@
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
 """
-Physical Memory Protection (PMP) — RISC-V Privileged Spec §3.7.
+Physical Memory Protection (PMP): RISC-V Privileged Spec §3.7.
 
 PMP 在物理地址翻译完成后检查每次访存的合法性.
 支持三种地址匹配模式: OFF (禁用), TOR (地址范围), NA4 (4 字节), NAPOT (2 的幂).
 
-入口数由 mk/processor.mk 的 PMP_ENTRIES 给出, 上限 64.
+入口数由 mk/processor-defs.mk 的 PMP_ENTRIES 给出, 上限 64.
 RV64 编码: pmpcfgN 覆盖 8 个条目, 仅偶数编号的 pmpcfg 可用.
 """
 
@@ -21,7 +21,6 @@ import ctypes
 from dataclasses import dataclass
 from typing import Any
 
-from pyremu import nexus
 from pyremu.configs_gen import PMP_ENTRIES
 from pyremu.memory.consts import (
     PMP_A_MASK,
@@ -35,6 +34,7 @@ from pyremu.memory.consts import (
     PMP_W,
     PMP_X,
 )
+from pyremu.nexus.mem import pmp
 from pyremu.utils.mask import mask64
 
 
@@ -270,13 +270,37 @@ class Pmp:
             ctypes.addressof(self._addr_view),
         )
 
+    def snapshot_state(self) -> dict:
+        """导出 PMP 条目状态, 供快照恢复后重建 CSR."""
+        self.ensure_cache()
+        return {
+            "cfg": bytes(self._flat_cfg[: self._num_entries]).hex(),
+            "addr": [int(v) for v in self._flat_addr[: self._num_entries]],
+        }
+
+    def restore_state(self, state: dict) -> None:
+        """从快照恢复 PMP 条目并同步回 CSR."""
+        cfg = bytes.fromhex(str(state["cfg"]))
+        addr = [int(v) for v in state["addr"]]
+        if len(cfg) != self._num_entries or len(addr) != self._num_entries:
+            raise ValueError("PMP 条目数与当前平台不一致")
+        self._flat_cfg[: self._num_entries] = cfg
+        for i in range(self._num_entries):
+            self._flat_addr[i] = mask64(addr[i])
+        for i in range(self._num_entries, len(self._flat_cfg)):
+            self._flat_cfg[i] = 0
+        for i in range(self._num_entries, len(self._flat_addr)):
+            self._flat_addr[i] = 0
+        self._cache_dirty = False
+        self.sync_from_flat()
+
     def check(self, info: PmpAccessInfo) -> bool:
         """检查物理地址访问是否允许. 返回 True 表示通过."""
         pmpsplit, mdid = info.pmpsplit, info.mdid
         if mdid != 0 and pmpsplit > 0 and pmpsplit >= self._num_entries:
             return False
 
-        return nexus.pmp.check(self, info)
+        return pmp.check(self, info)
 
     def check_py(self, info: PmpAccessInfo) -> bool:
         """纯 Python PMP 检查, 加速执行库缺失时使用."""
@@ -295,7 +319,8 @@ class Pmp:
                 mpp_map = {0: 0, 1: 1, 3: 3}
                 eff_mode = mpp_map.get(mpp, 3)
 
-        # 有效特权级为 M 时只有锁定条目参与检查, 未命中条目时放行
+        # 有效特权级为 M 时只检查锁定条目: 未锁定条目匹配时成功,
+        # 锁定条目按 R/W/X 检查, 无条目匹配时成功.
         is_mmode = eff_mode == PMP_MODE_M
         if self._num_entries == 0:
             return is_mmode
@@ -333,13 +358,28 @@ class Pmp:
         base = (cfg_reg // 2) * 8
         return any(self.is_entry_locked(i) for i in range(base, base + 8))
 
+    def is_addr_locked(self, idx: int) -> bool:
+        """第 *idx* 个 pmpaddr 的写入是否被锁定条目拒绝.
+
+        条目 idx 自身锁定, 或条目 idx+1 锁定且匹配方式为 TOR 时, pmpaddr
+        idx 是已锁定范围的下界, 写入被忽略, 与 RISC-V 特权级规范 §3.7.1
+        一致.
+        """
+        if self.is_entry_locked(idx):
+            return True
+        next_idx = idx + 1
+        if next_idx >= self._num_entries:
+            return False
+        next_cfg = self._read_cfg(next_idx)
+        return bool(next_cfg & PMP_L) and (next_cfg & PMP_A_MASK) == PMP_A_TOR
+
     # ---- 内部 ----
 
     def _read_cfg(self, idx: int) -> int:
         """读取第 *idx* 个 PMP 条目的 8-bit 配置."""
         # 每个 pmpcfg 存 4 个条目 (RV32), 或 8 个 (RV64) <-> idx // 4
         # RV64: 仅偶数编号的 pmpcfg 有效 (存储 8 条目)
-        # 简化: 统一用 RV64 模型 — 按 8 条目编组
+        # 简化: 统一用 RV64 模型: 按 8 条目编组
         cfg_reg = (idx // 8) * 2  # pmpcfg0, pmpcfg2, pmpcfg4, ...
         reg_name = f"pmpcfg{cfg_reg}"
         if reg_name not in self._csrs:

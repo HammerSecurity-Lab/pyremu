@@ -4,7 +4,7 @@
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
 """
-RISC-V 寄存器定义 — 合并 abs_reg + gpr_fpr + csr.
+RISC-V 寄存器定义: 合并 abs_reg + gpr_fpr + csr.
 
 包含:
 - Reg / FPR: 通用寄存器基类
@@ -218,7 +218,7 @@ class CSR(Reg):
         return self
 
     def not_implemented(self) -> "CSR":
-        """标记为未实现 — 访问时始终抛出 IllInstr."""
+        """标记为未实现: 访问时始终抛出 IllInstr."""
         self.implemented = False
         return self
 
@@ -651,6 +651,6 @@ def register_csr() -> dict[str, CSRValue]:
     return {csr.name: CSRValue(csr) for csr in csr_bank.values()}
 
 
-# 向 regname 注入名称映射 — 断开 decoder 与 disasm 的循环导入
+# 向 regname 注入名称映射: 断开 decoder 与 disasm 的循环导入
 init_gpr_map([r.name for r in _gpr], [r.alias for r in _gpr])
 init_csr_map({addr: csr.name for addr, csr in csr_bank.items()})

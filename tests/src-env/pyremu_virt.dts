@@ -1,4 +1,4 @@
-/* pyremu 虚拟平台设备树 — 基于 SiFive HiFive Unleashed DTS 结构裁剪
+/* pyremu 虚拟平台设备树: 基于 SiFive HiFive Unleashed DTS 结构裁剪
  *
  * 适配 pyremu 默认外设布局 (单 hart):
  *   RAM     @ 0x80000000 (128 MiB)

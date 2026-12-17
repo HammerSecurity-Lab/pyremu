@@ -55,10 +55,11 @@ pub extern "C" fn bus_read_ram(
 	size: u32,
 	out_buf: *mut u8,
 ) -> u8 {
-	let off = match ram_offset(pa, size, ram_base, ram_size, shadow_base, shadow_size) {
-		Some(o) => o as usize,
-		None => return 0,
-	};
+	let off =
+		match ram_offset(pa, size, ram_base, ram_size, shadow_base, shadow_size) {
+			Some(o) => o as usize,
+			None => return 0,
+		};
 	// 调用方保证 `ram_ptr` 指向长度为 `ram_size` 的 Python bytearray,
 	// `off + size <= ram_size` 由 `ram_offset` 保证;
 	// `out_buf` 为预先分配的 Python bytearray(8);
@@ -85,10 +86,11 @@ pub extern "C" fn bus_write_ram(
 	data_ptr: *const u8,
 	size: u32,
 ) -> u8 {
-	let off = match ram_offset(pa, size, ram_base, ram_size, shadow_base, shadow_size) {
-		Some(o) => o as usize,
-		None => return 0,
-	};
+	let off =
+		match ram_offset(pa, size, ram_base, ram_size, shadow_base, shadow_size) {
+			Some(o) => o as usize,
+			None => return 0,
+		};
 	unsafe {
 		core::ptr::copy_nonoverlapping(data_ptr, ram_ptr.add(off), size as usize);
 	}

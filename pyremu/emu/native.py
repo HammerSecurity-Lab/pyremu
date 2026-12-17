@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""NativeOps — 每轮加速执行前后同步 Python 侧与 Rust 侧的状态,
+"""NativeOps: 每轮加速执行前后同步 Python 侧与 Rust 侧的状态,
 并处理引擎退回的原因.
 
 hart、PMP、CLINT、PLIC、UART 与 virtio-blk 的状态在每轮加速执行前后于两侧之间
@@ -19,8 +19,8 @@ from pyremu.emu.hart import Hart
 from pyremu.emu.run import RunStopReason
 from pyremu.nexus import (
     ClintInfo,
+    DevAddrRange,
     DeviceRunConfig,
-    DevInfo,
     HartRunConfig,
     InstrToBeExec,
     InterruptRunConfig,
@@ -29,18 +29,20 @@ from pyremu.nexus import (
     PmpInfo,
     run_parallel,
     RunConfig,
+    SerialPortInfo,
+    SpiMasterInfo,
     UartInfo,
     VirtIOInfo,
+    VirtQueueInfo,
 )
-from pyremu.nexus.hart_ffi import (
-    EXIT_BREAKPOINT,
-    EXIT_EBREAK,
-    EXIT_ECALL,
-    EXIT_MMIO,
-    EXIT_NOT_MAINRAM,
-    EXIT_TIMEOUT,
-    EXIT_TRAP,
+from pyremu.nexus.hart_ffi import ExitReason
+from pyremu.nexus.mem import RomInfo
+from pyremu.nexus.peripheral import (
+    FFI_DEV_KIND_SERIAL,
+    FFI_DEV_KIND_SPI,
 )
+from pyremu.nexus.peripheral.virtio import VIRTIO_MAX_QUEUES
+from pyremu.peripheral.virtio.net import VirtIONet
 from pyremu.utils.mask import mask64
 
 
@@ -113,7 +115,7 @@ class NativeOps:
         for i, hart in enumerate(self.harts):
             hart.marshall_to(self._native.hart_states[i])
 
-        dev_info = self._native_marshall_dev()
+        windows, rom = self._native_marshall_windows()
         pmp_info = self._native_marshall_pmp(active)
         clint_info = self._native_marshall_clint()
         uart_info = self._native_marshall_uart()
@@ -144,8 +146,10 @@ class NativeOps:
                     pmp=pmp_info,
                 ),
                 device=DeviceRunConfig(
-                    dev=dev_info,
+                    windows=windows,
+                    rom=rom,
                     uart=uart_info,
+                    extra_ops=tuple(self._native.device_ops),
                     virtio=virtio_info,
                     plic=plic_info,
                     watchdog_timeout_ns=self._watchdog_timeout_ns(),
@@ -157,6 +161,7 @@ class NativeOps:
             )
         )
 
+        self._native_service_devices()
         result = self._native.instr_group
         ring_empty = True
         if self._termio is not None:
@@ -165,7 +170,11 @@ class NativeOps:
             ring_empty = rd == wr
         uart = self.peripherals.get("uart")
         fifo_empty = uart is not None and len(uart._rx_fifo) == 0
-        if ring_empty and fifo_empty:
+        devices_empty = all(
+            not ops.has_pending_event()
+            for _kind, ops in self._native.device_ops
+        )
+        if ring_empty and fifo_empty and devices_empty:
             self._native_ext_irq.pending = 0
         if self._termio is not None:
             self._termio.rx_notify.value = 0
@@ -189,7 +198,7 @@ class NativeOps:
         self._native_unmarshall_clint(clint_info)
 
         self._advance_mcycle()
-        self._native_unmarshall_virtio(virtio_ffi)
+        self._native_unmarshall_virtio(virtio_ffi, virtio_info)
 
         all_exec_cnt = self._native_handle_exit(result, result.total_instrs)
         if self.peripherals.get("virtio_blk") is not None:
@@ -238,37 +247,28 @@ class NativeOps:
             claimed=plic.claimed,
         )
 
-    def _native_marshall_dev(self) -> DevInfo:
-        """把设备 MMIO 地址范围写入 DevInfo, 供 Rust 判定 MMIO 直通."""
-        devices = self.bus.devices
-        dev_bases = (ctypes.c_uint64 * 0)()
-        dev_ends = (ctypes.c_uint64 * 0)()
-        if devices:
-            dev_bases = (ctypes.c_uint64 * len(devices))()
-            dev_ends = (ctypes.c_uint64 * len(devices))()
-            for j, (base, dev) in enumerate(sorted(devices.items())):
-                dev_bases[j] = base
-                dev_ends[j] = base + dev.size
-        rom_base = rom_size = 0
-        rom_data = None
+    def _native_marshall_windows(
+        self,
+    ) -> tuple[tuple[DevAddrRange, ...], RomInfo | None]:
+        """给出设备 MMIO 地址范围与引导只读存储器的后备字节."""
+        windows = tuple(
+            DevAddrRange(base=base, end=base + dev.size)
+            for base, dev in sorted(self.bus.devices.items())
+        )
         rom = self.bus.boot_rom
-        if rom is not None and len(rom.data) != 0:
-            keep = self._native.rom_view
-            if keep is None or keep[1] is not rom.data:
-                keep = (
-                    (ctypes.c_ubyte * len(rom.data)).from_buffer(rom.data),
-                    rom.data,
-                )
-                self._native.rom_view = keep
-            rom_base = rom.base_addr
-            rom_size = rom.size
-            rom_data = ctypes.addressof(keep[0])
-        return DevInfo(
-            bases=dev_bases,
-            ends=dev_ends,
-            rom_base=rom_base,
-            rom_size=rom_size,
-            rom_data=rom_data,
+        if rom is None or len(rom.data) == 0:
+            return windows, None
+        keep = self._native.rom_view
+        if keep is None or keep[1] is not rom.data:
+            keep = (
+                (ctypes.c_ubyte * len(rom.data)).from_buffer(rom.data),
+                rom.data,
+            )
+            self._native.rom_view = keep
+        return windows, RomInfo(
+            base=rom.base_addr,
+            size=rom.size,
+            data=ctypes.addressof(keep[0]),
         )
 
     def _native_marshall_pmp(self, active: list[Hart]) -> PmpInfo:
@@ -341,8 +341,8 @@ class NativeOps:
         total = len(self.harts)
         self._native.clint_mtimecmp_arr = (ctypes.c_uint64 * total)()
         self._native.clint_msip_arr = (ctypes.c_uint8 * total)()
-        if getattr(self, "_clint_edge_at_start", None) is None:
-            self._clint_edge_at_start = [0] * total
+        if self._native.clint_edge_at_start is None:
+            self._native.clint_edge_at_start = [0] * total
         if clint is None:
             return ClintInfo(
                 mtime=0,
@@ -368,7 +368,7 @@ class NativeOps:
                 self._native.clint_msip_prev[hid] = level
                 edge = self._native.clint_msip_edge[hid]
                 self._native.clint_msip_arr[hid] = level | (edge << 1)
-                self._clint_edge_at_start[hid] = edge
+                self._native.clint_edge_at_start[hid] = edge
         return ClintInfo(
             mtime=clint.get_mtime(),
             mtimecmp=self._native.clint_mtimecmp_arr,
@@ -399,7 +399,7 @@ class NativeOps:
                 # 本轮边沿未变化且 Python 侧已清电平, 说明清除发生在引擎之外,
                 # 不得用引擎中的陈旧电平覆盖它.
                 if (
-                    raw_edge == self._clint_edge_at_start[hid]
+                    raw_edge == self._native.clint_edge_at_start[hid]
                     and clint._msip[hid] == 0
                 ):
                     level = 0
@@ -411,6 +411,47 @@ class NativeOps:
                 self._native.clint_msip_prev[hid] = level
         clint._mtime = clint_info.mtime
         self._exec.mtime_instr_frac = clint_info.frac
+
+    def _init_device_ops(self) -> None:
+        """把可加速的串口与 SPI 射频设备接入加速执行引擎.
+
+        逐项检查设备集合, 不依赖平台配置启用了哪些设备. 只有当中断源确实由
+        PLIC 承接时才启用: 引擎就地改写 PLIC 的电平与挂起位, 其它中断控制器
+        没有对应的就地入口.
+        """
+        self._native.device_ops = []
+        for name in self.peripherals:
+            port = self.peripherals[name]
+            if hasattr(port, "set_rx_handler"):
+                self._init_serial_ops(port)
+            elif hasattr(port, "native_radio"):
+                self._init_spi_ops(port)
+
+    def _init_serial_ops(self, port) -> None:
+        """登记串行外设串口的发送环形缓冲区与接收入口."""
+        plic, _irq = port.irq_route
+        if plic is None or plic is not self._interrupts.plic:
+            return
+        info = SerialPortInfo(port, self._native_ext_irq, self.wake)
+        info.attach()
+        self._native.device_ops.append((FFI_DEV_KIND_SERIAL, info))
+
+    def _init_spi_ops(self, port) -> None:
+        """登记 SPI 主控制器与 AT86RF230 的收发状态与发送帧环形缓冲区."""
+        plic, _irq = port.irq_route
+        if plic is None or plic is not self._interrupts.plic:
+            return
+        radio = port.native_radio()
+        if radio is None or radio.irq <= 0:
+            return
+        info = SpiMasterInfo(port, radio, self._native_ext_irq, self.wake)
+        info.attach()
+        self._native.device_ops.append((FFI_DEV_KIND_SPI, info))
+
+    def _native_service_devices(self) -> None:
+        """取出引擎写入的发送字节, 并在接收缓冲区有空位时恢复投递."""
+        for _kind, ops in self._native.device_ops:
+            ops.after_run()
 
     def _native_marshall_uart(self) -> UartInfo:
         """构造 UartInfo, 使 Rust 直接处理 TXDATA 与 IE、IP、TXCTRL 寄存器访问.
@@ -454,86 +495,126 @@ class NativeOps:
 
     # ---- virtio-blk 的状态复制与结果同步 ----
 
-    def _native_marshall_virtio(self) -> VirtIOInfo:
-        """构造 VirtIOInfo, 内容为完整的运行时 MMIO 寄存器状态.
+    def _native_marshall_virtio(self) -> tuple[VirtIOInfo, ...]:
+        """构造全部 virtio 设备的运行时 MMIO 寄存器状态.
 
         Rust 在单轮加速执行内处理全部 virtio MMIO 读写, 单轮结束后由
-        _native_unmarshall_virtio 把 Rust 改动过的字段同步回 Python 的 vblk.
-        本函数必须在每轮加速执行前把当前 Python 状态完整复制给 Rust, 否则队列
-        描述符、中断状态等动态寄存器会在跨轮时归零, 受调试程序看到的设备状态
-        回退为未初始化.
+        _native_unmarshall_virtio 把 Rust 改动过的字段同步回对应设备.
+        每轮加速执行前把当前 Python 状态完整复制给 Rust, 否则队列描述符、
+        中断状态等动态寄存器会在跨轮时归零.
         """
-        vblk = self.peripherals.get("virtio_blk")
-        if vblk is None:
-            return VirtIOInfo(base=0)
-        mmio = vblk.mmio
-        queue = mmio.queues[0]
-        return VirtIOInfo(
-            base=vblk.base_addr,
-            capacity=vblk.capacity_sectors,
-            queue_num_max=mmio.max_queue_num,
-            device_features_sel=mmio.device_features_sel,
-            driver_features_sel=mmio.driver_features_sel,
-            driver_features=mmio.driver_features,
-            queue_sel=mmio.queue_sel,
-            queue_num=queue.num,
-            queue_ready=queue.ready,
-            queue_desc=queue.desc,
-            queue_driver=queue.driver,
-            queue_device=queue.device,
-            status=mmio.status,
-            interrupt_status=mmio.interrupt_status,
-        )
+        infos: list[VirtIOInfo] = []
+        for name in self.peripherals:
+            device = self.peripherals[name]
+            if not hasattr(device, "mmio") or device.base_addr == 0:
+                continue
+            mmio = device.mmio
+            queues = tuple(
+                VirtQueueInfo(
+                    num=queue.num,
+                    ready=queue.ready,
+                    desc=queue.desc,
+                    driver=queue.driver,
+                    device=queue.device,
+                    last_avail_idx=queue.last_avail_idx,
+                )
+                for queue in mmio.queues
+            )
+            offload = (
+                device.native_offload if isinstance(device, VirtIONet) else None
+            )
+            infos.append(
+                VirtIOInfo(
+                    base=device.base_addr,
+                    name=name,
+                    device_id=mmio.dev_id,
+                    dev_feats=mmio.dev_feats,
+                    cfg_space=bytes(mmio.cfg_space_data),
+                    queue_num_max=mmio.max_queue_num,
+                    queues=queues,
+                    device_features_sel=mmio.device_features_sel,
+                    driver_features_sel=mmio.driver_features_sel,
+                    driver_features=mmio.driver_features,
+                    queue_sel=mmio.queue_sel,
+                    status=mmio.status,
+                    interrupt_status=mmio.interrupt_status,
+                    offload=offload,
+                    ram_ptr=self._native.ram_ptr if offload is not None else 0,
+                    ram_base=self.bus.ram_base if offload is not None else 0,
+                    ram_size=self.bus.ram_size if offload is not None else 0,
+                    irq=mmio.irq if offload is not None else 0,
+                    ext_irq=(
+                        ctypes.addressof(self._native_ext_irq)
+                        if offload is not None
+                        else 0
+                    ),
+                )
+            )
+        return tuple(infos)
 
-    def _native_unmarshall_virtio(self, virtio_ffi) -> None:
-        """把 Rust 改动过的 virtio 状态同步回 Python 的 VirtIOBlock.
+    def _native_unmarshall_virtio(
+        self,
+        virtio_ffis: tuple,
+        virtio_infos: tuple[VirtIOInfo, ...],
+    ) -> None:
+        """把 Rust 改动过的 virtio 状态同步回各设备并处理待处理通知."""
+        by_base = {ffi.base: ffi for ffi in virtio_ffis or ()}
+        for info in virtio_infos:
+            ffi = by_base.get(info.base)
+            device = self.peripherals.get(info.name)
+            if ffi is None or device is None:
+                continue
+            self._sync_virtio_state(device, ffi, info)
 
-        Rust 在单轮加速执行内处理 MMIO 寄存器读写, 结束后按以下次序同步:
-        - 寄存器状态复制回 VirtIOBlock 的 mmio 与队列 0;
-        - irq_maybe_lower 置位时调用 lower_irq_if_idle;
-        - notify_pending 置位时处理队列, 清空后记录该次通知已处理.
-        """
-        vblk = self.peripherals.get("virtio_blk")
-        if vblk is None or virtio_ffi is None:
-            return
-
-        # 把 Rust 在单轮加速执行内改写的寄存器状态复制回设备对象
-        mmio = vblk.mmio
-        queue = mmio.queues[0]
-        mmio.device_features_sel = virtio_ffi.device_features_sel
-        mmio.driver_features_sel = virtio_ffi.driver_features_sel
-        mmio.driver_features = virtio_ffi.driver_features
-        mmio.queue_sel = virtio_ffi.queue_sel
-        queue.num = virtio_ffi.queue_num
-        queue.ready = bool(virtio_ffi.queue_ready)
-        queue.desc = virtio_ffi.queue_desc
-        queue.driver = virtio_ffi.queue_driver
-        queue.device = virtio_ffi.queue_device
-        mmio.status = virtio_ffi.status
-        mmio.interrupt_status = virtio_ffi.interrupt_status
+    def _sync_virtio_state(self, device, ffi, info) -> None:
+        """复制寄存器与各队列状态, 并在通知挂起时处理块设备队列."""
+        mmio = device.mmio
+        mmio.device_features_sel = ffi.device_features_sel
+        mmio.driver_features_sel = ffi.driver_features_sel
+        mmio.driver_features = ffi.driver_features
+        mmio.queue_sel = ffi.queue_sel
+        for index, queue in enumerate(mmio.queues):
+            if index >= VIRTIO_MAX_QUEUES:
+                break
+            queue.num = ffi.queue_num[index]
+            queue.ready = bool(ffi.queue_ready[index])
+            queue.desc = ffi.queue_desc[index]
+            queue.driver = ffi.queue_driver[index]
+            queue.device = ffi.queue_device[index]
+        mmio.status = ffi.status
+        mmio.interrupt_status = ffi.interrupt_status
+        if info.offload is not None:
+            for index, queue in enumerate(mmio.queues):
+                if index >= VIRTIO_MAX_QUEUES:
+                    break
+                queue.last_avail_idx = int(ffi.last_avail_idx[index])
+            info.offload.sync_from_ffi(ffi)
 
         # InterruptACK 清空所有中断位时拉低 PLIC 中断线.
         # 必须在 notify_pending 之前处理: 若两者在同一轮加速执行内触发,
         # 先降低中断线电平再处理新队列, 避免 lower_irq_if_idle 看到
         # process_queue 刚写入的 interrupt_status 而跳过降电平,
         # 使 _do_complete 时电平仍为高, 中断线反复置高.
-        if virtio_ffi.irq_maybe_lower:
-            virtio_ffi.irq_maybe_lower = 0
-            vblk.lower_irq_if_idle()
+        if ffi.irq_maybe_lower:
+            ffi.irq_maybe_lower = 0
+            device.lower_irq_if_idle()
 
-        # QueueNotify: Rust 置 notify_pending=1, 由 Python 处理 virtqueue.
-        # 分批处理, 每批最多 VIRTIO_PROCESS_BATCH 个描述符, 循环直到全部完成.
-        # 每批之间 Python 可响应 Ctrl+Q; max_batches 防止异常情况下的死循环.
-        if not virtio_ffi.notify_pending:
+        if not ffi.notify_pending:
             return
+        ffi.notify_pending = 0
+        # 块设备在此分批处理队列; 网卡通知由随后重放的存储指令交给设备处理.
+        if hasattr(device, "mark_notify_served"):
+            self._drain_virtio_blk_notify(device, ffi)
 
-        virtio_ffi.notify_pending = 0
+    def _drain_virtio_blk_notify(self, device, ffi) -> None:
+        """分批清空块设备队列, 清空后记录本次通知已处理."""
+        # 每批 Python 可响应 Ctrl+Q; max_batches 防止异常情况下的死循环.
         batch_guard = 0
         max_batches = 256
         desc_limit = cfg_int("VIRTIO_PROCESS_BATCH")
         is_cleared = False
         while True:
-            if not vblk.process_queue(max_descriptors=desc_limit):
+            if not device.process_queue(max_descriptors=desc_limit):
                 is_cleared = True
                 break
             batch_guard += 1
@@ -544,8 +625,8 @@ class NativeOps:
         # 队列已清空时记录本次通知, 使随后重放的该次存储指令不再处理队列.
         # 触及批次上限时不记录, 由重放的这次处理继续清空剩余请求.
         if is_cleared:
-            vblk.mark_notify_served()
-        virtio_ffi.interrupt_status = mmio.interrupt_status
+            device.mark_notify_served()
+        ffi.interrupt_status = device.mmio.interrupt_status
 
     def _native_handle_exit(
         self,
@@ -557,22 +638,22 @@ class NativeOps:
         if result.exit_hart_id >= total_harts:
             return all_exec_cnt
         exit_hart = self.harts[result.exit_hart_id]
-        if result.exit_reason in (EXIT_ECALL, EXIT_MMIO):
+        if result.exit_reason in (ExitReason.ECALL, ExitReason.MMIO):
             all_exec_cnt += self._handle_native_sys_exit(
                 exit_hart, result.exit_instr
             )
-        elif result.exit_reason == EXIT_NOT_MAINRAM:
+        elif result.exit_reason == ExitReason.NOT_MAINRAM:
             all_exec_cnt += self._native_exec_outside_ram_fetch(exit_hart)
-        elif result.exit_reason == EXIT_TRAP:
+        elif result.exit_reason == ExitReason.TRAP:
             all_exec_cnt += 1
-        elif result.exit_reason == EXIT_BREAKPOINT:
+        elif result.exit_reason == ExitReason.BREAKPOINT:
             # 断点命中; PC 已核对 bp_addrs. 记录停止原因供 run() 与调试器区分于
             # 设备暂停事件. 若不就此退出, 重入单轮加速执行会立即再命中而空转.
             self._exec.stop_reason = RunStopReason.BREAKPOINT
-        elif result.exit_reason == EXIT_EBREAK:
+        elif result.exit_reason == ExitReason.EBREAK:
             # 固件停机序列, 全部 hart 停止.
             self._exec.stop_reason = RunStopReason.EBREAK
-        elif result.exit_reason == EXIT_TIMEOUT:
+        elif result.exit_reason == ExitReason.TIMEOUT:
             # 时钟源超时: 看门狗线程在单轮加速执行内推进 mtime 越过截止时间时
             # 置停止标志; 记录原因供 run() 抛出 TimeoutError.
             self._exec.stop_reason = RunStopReason.TIMEOUT

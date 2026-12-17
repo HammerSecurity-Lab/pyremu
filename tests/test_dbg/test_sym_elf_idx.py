@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.sym.elf_idx — ELF 头部校验、符号索引与名称查找."""
+"""测试 pyremu.debug.sym.elf_idx: ELF 头部校验、符号索引与名称查找."""
 
 import os
 import struct

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-LICENSE-IDENTIFIER: MIT
-"""执行状态 — 时间源、执行计数与停止通道.
+"""执行状态: 时间源、执行计数与停止通道.
 
 Emulator 构造时创建一个实例, 由 RunOps、NativeOps、WfiOps 与调试器共同读写.
 """
@@ -64,12 +64,15 @@ class NativeState:
     """主存缓冲区的首地址."""
     uart_ffi: Any = None
     """UART 的 FFI 上下文."""
+    device_ops: list[tuple[int, Any]] = field(default_factory=list)
+    """由设备自身登记到设备表的补充设备: 类别与加速执行操作."""
     clint_msip_edge: list[int] = field(default_factory=list)
     """各 hart 的 MSIP 边沿计数状态."""
     clint_msip_prev: list[int] = field(default_factory=list)
     """各 hart 上一轮执行的 MSIP 边沿计数."""
     clint_mtimecmp_arr: Any = None
     clint_msip_arr: Any = None
+    clint_edge_at_start: list[int] | None = None
     tlb_flush_cnt_per_hart: Any = None
     tlb_flush_cnt_before: int = 0
     pmp_num: int = 0

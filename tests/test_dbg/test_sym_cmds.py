@@ -16,7 +16,7 @@ from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug import base
 from pyremu.debug.sym import cmd_files, cmd_modules, registry
 from pyremu.debug.sym.model import SymAvailItem, SymMod
-from pyremu.utils.str_aux import fmt_display_name
+from pyremu.utils.type_aux.string import fmt_display_name
 from tests.conftest import make_test_dbg_buffered
 
 RAM_BASE = 0x8000_0000
@@ -194,7 +194,7 @@ class TestChdirAndLs:
     ):
         target = tmp_path / "secret.elf"
         target.write_bytes(b"\x00")
-        monkeypatch.setattr(cmd_files, "is_file_readable", lambda path: False)
+        monkeypatch.setattr(cmd_files, "get_file_flags", lambda path: None)
         dbg, _ = _make_sym_dbg()
         dbg._sym_mod_dir = str(tmp_path)
         dbg.cmd_sym("ls")
@@ -203,11 +203,7 @@ class TestChdirAndLs:
     def test_file_size_error_is_reported_as_zero(self, tmp_path, monkeypatch):
         target = tmp_path / "app.elf"
         target.write_bytes(b"\x00")
-
-        def fail(path):
-            raise OSError("stat failed")
-
-        monkeypatch.setattr(cmd_files, "file_size_bytes", fail)
+        monkeypatch.setattr(cmd_files, "get_file_flags", lambda path: None)
         dbg, _ = _make_sym_dbg()
         dbg._sym_mod_dir = str(tmp_path)
         dbg.cmd_sym("ls")

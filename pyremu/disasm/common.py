@@ -15,13 +15,13 @@ class Opc(Enum):
     """
 
     ld = 0b00000_11  # 载入
-    ld_fp = 0b00001_11  # 浮点载入 (FLW/FLD) — LOAD-FP
+    ld_fp = 0b00001_11  # 浮点载入 (FLW/FLD): LOAD-FP
     fence = 0b00011_11  # 内存/执行流屏障
     op_imm = 0b00100_11  # 立即数 ALU (32-bit)
     op_imm32 = 0b00110_11  # RV64 32-bit 立即数 ALU
     auipc = 0b00101_11  # 累加 pc
     st = 0b01000_11  # 写入
-    stfp = 0b01001_11  # 浮点存储 (FSW/FSD) — STORE-FP
+    stfp = 0b01001_11  # 浮点存储 (FSW/FSD): STORE-FP
     amo = 0b01011_11  # 原子
     fmadd = 0b10000_11  # 合并乘加 FMADD
     fmsub = 0b10001_11  # 合并乘减 FMSUB
@@ -187,7 +187,7 @@ def parse_func6(x: int) -> int:
 
 
 def parse_func12(x: int) -> int:
-    """I-type funct12 (bits[31:20]) — CSR / ECALL / EBREAK / etc."""
+    """I-type funct12 (bits[31:20]): CSR / ECALL / EBREAK / etc."""
     return (x >> 20) & 0xFFF
 
 

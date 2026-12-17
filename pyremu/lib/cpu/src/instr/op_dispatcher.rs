@@ -123,7 +123,8 @@ pub fn handle_fp_op(state: &mut HartState, f: &DecodedFields, instr: u32) -> u64
 		read_fpr(state, f.rs1)
 	};
 	let rs2_bits = read_fpr(state, f.rs2);
-	let out = fp_exec_op(f.func7, f.func3, f.rs2, rs1_bits, rs2_bits, cur_frm(state));
+	let out =
+		fp_exec_op(f.func7, f.func3, f.rs2, rs1_bits, rs2_bits, cur_frm(state));
 	if out.trap != 0 {
 		deliver_illegal_instruction(state, instr as u64);
 		return 0;
@@ -253,7 +254,7 @@ mod tests {
 
 	fn new_state() -> HartState {
 		let mut s: HartState = unsafe { std::mem::zeroed() };
-		s.mode = crate::state::riscv_mode::M;
+		s.mode = crate::consts::riscv_mode::M;
 		s.mtvec = 0;
 		s.pc = 0x8000_0000;
 		s
@@ -371,9 +372,13 @@ mod tests {
 		s.gprs[1] = 42;
 		s.gprs[2] = 42;
 		// beq x1, x2, +16
-		let _instr: u32 =
-			(0u32 << 31) | (2u32 << 20) | (1u32 << 15) | (0u32 << 12) | (0b000_1000u32 << 7) | 0x63; // imm_b=16, bits[8:7]=01
-																							// 同时改用预先算好的编码
+		let _instr: u32 = (0u32 << 31)
+			| (2u32 << 20)
+			| (1u32 << 15)
+			| (0u32 << 12)
+			| (0b000_1000u32 << 7)
+			| 0x63; // imm_b=16, bits[8:7]=01
+		   // 同时改用预先算好的编码
 		let _pre: u32 = ((1u32 << 12) << 19) | // bit12=1, 偏移量的 bit 12 置位
 			(1u32 << 8) | // 偏移量的 bit 4
 			(0u32 << 7) | // 偏移量的 bit 11
@@ -442,8 +447,11 @@ mod tests {
 		let mut s = new_state();
 		s.gprs[10] = 100;
 		// addi x5, x10, 42
-		let instr: u32 =
-			((42u32 & 0xfff) << 20) | (10u32 << 15) | (0u32 << 12) | (5u32 << 7) | 0x13;
+		let instr: u32 = ((42u32 & 0xfff) << 20)
+			| (10u32 << 15)
+			| (0u32 << 12)
+			| (5u32 << 7)
+			| 0x13;
 		let f = decode_fields(instr);
 		let adv = handle_op_imm(&mut s, &f, instr);
 		assert_eq!(adv, 4);
@@ -456,8 +464,12 @@ mod tests {
 		s.gprs[10] = 100;
 		s.gprs[11] = 30;
 		// sub x5, x10, x11
-		let instr: u32 =
-			(0x20u32 << 25) | (11u32 << 20) | (10u32 << 15) | (0u32 << 12) | (5u32 << 7) | 0x33;
+		let instr: u32 = (0x20u32 << 25)
+			| (11u32 << 20)
+			| (10u32 << 15)
+			| (0u32 << 12)
+			| (5u32 << 7)
+			| 0x33;
 		let f = decode_fields(instr);
 		let adv = handle_alu(&mut s, &f, instr);
 		assert_eq!(adv, 4);
@@ -469,7 +481,11 @@ mod tests {
 	fn x0_source_is_zero() {
 		let mut s = new_state();
 		// addi x5, x0, 42; x0 恒为 0
-		let instr: u32 = ((42u32 & 0xfff) << 20) | (0u32 << 15) | (0u32 << 12) | (5u32 << 7) | 0x13;
+		let instr: u32 = ((42u32 & 0xfff) << 20)
+			| (0u32 << 15)
+			| (0u32 << 12)
+			| (5u32 << 7)
+			| 0x13;
 		let f = decode_fields(instr);
 		let _adv = handle_op_imm(&mut s, &f, instr);
 		assert_eq!(s.gprs[5], 42);
@@ -481,8 +497,12 @@ mod tests {
 		s.gprs[10] = 1;
 		s.gprs[11] = 2;
 		// func3=001, func7=0b001_0011, 对 SLL 与 MULH 都是非法组合
-		let instr: u32 =
-			(0x13u32 << 25) | (11u32 << 20) | (10u32 << 15) | (1u32 << 12) | (5u32 << 7) | 0x33;
+		let instr: u32 = (0x13u32 << 25)
+			| (11u32 << 20)
+			| (10u32 << 15)
+			| (1u32 << 12)
+			| (5u32 << 7)
+			| 0x33;
 		let f = decode_fields(instr);
 		let adv = handle_alu(&mut s, &f, instr);
 		assert_eq!(adv, 0, "trap -> advance should be 0");
@@ -500,7 +520,8 @@ mod tests {
 		let mut s = new_state();
 		s.gprs[5] = 10;
 		// addi x5, x5, 42, 结果 x5 = 10 + 42 = 52
-		let instr: u32 = (42u32 << 20) | (5u32 << 15) | (0u32 << 12) | (5u32 << 7) | 0x13;
+		let instr: u32 =
+			(42u32 << 20) | (5u32 << 15) | (0u32 << 12) | (5u32 << 7) | 0x13;
 		let f = decode_fields(instr);
 		let adv = handle_op_imm(&mut s, &f, instr);
 		assert_eq!(adv, 4);
@@ -517,8 +538,12 @@ mod tests {
 		let mut s = new_state();
 		s.gprs[10] = 3;
 		// slli x10, x10, 4, 结果 x10 = 3 << 4 = 48
-		let instr: u32 =
-			(0u32 << 25) | (4u32 << 20) | (10u32 << 15) | (1u32 << 12) | (10u32 << 7) | 0x13;
+		let instr: u32 = (0u32 << 25)
+			| (4u32 << 20)
+			| (10u32 << 15)
+			| (1u32 << 12)
+			| (10u32 << 7)
+			| 0x13;
 		let f = decode_fields(instr);
 		let adv = handle_op_imm(&mut s, &f, instr);
 		assert_eq!(adv, 4);
@@ -536,8 +561,12 @@ mod tests {
 		s.gprs[5] = 20;
 		s.gprs[6] = 7;
 		// add x5, x5, x6, 结果 x5 = 20 + 7 = 27
-		let instr: u32 =
-			(0u32 << 25) | (6u32 << 20) | (5u32 << 15) | (0u32 << 12) | (5u32 << 7) | 0x33;
+		let instr: u32 = (0u32 << 25)
+			| (6u32 << 20)
+			| (5u32 << 15)
+			| (0u32 << 12)
+			| (5u32 << 7)
+			| 0x33;
 		let f = decode_fields(instr);
 		let adv = handle_alu(&mut s, &f, instr);
 		assert_eq!(adv, 4);
@@ -551,7 +580,8 @@ mod tests {
 		s.pc = 0x8000_1000;
 		s.gprs[1] = 0x8000_2000; // ra 设为目标地址
 						   // jalr ra, ra, 0, rd=1, rs1=1
-		let instr: u32 = (0u32 << 20) | (1u32 << 15) | (0u32 << 12) | (1u32 << 7) | 0x67;
+		let instr: u32 =
+			(0u32 << 20) | (1u32 << 15) | (0u32 << 12) | (1u32 << 7) | 0x67;
 		let f = decode_fields(instr);
 		let adv = handle_jalr(&mut s, &f);
 		assert_eq!(adv, 0, "JALR returns 0 (PC modified directly)");

@@ -524,7 +524,7 @@ def translate_va(
 
 
 _FLAG_NAMES: list[tuple[int, str, bool]] = [
-    # (mask, name, leaf_only) — leaf_only=True 仅对叶子 PTE 显示
+    # (mask, name, leaf_only): leaf_only=True 仅对叶子 PTE 显示
     (PTE_V, "V", False),
     (PTE_R, "R", True),
     (PTE_W, "W", True),
@@ -536,7 +536,7 @@ _FLAG_NAMES: list[tuple[int, str, bool]] = [
 ]
 
 
-def pte_flags_str(pte_val: int, *, is_leaf: bool = False) -> str:
+def pte_flags_str(pte_val: int, is_leaf: bool = False) -> str:
     """将 Sv39 PTE 值渲染为权限标志字符串 (纯文本, 无 Rich 标记).
 
     Args:

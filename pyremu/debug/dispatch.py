@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""DispatchOps — REPL 命令分发、帮助信息、hart 切换."""
+"""DispatchOps: REPL 命令分发、帮助信息、hart 切换."""
 
 import signal
 from typing import Any, Callable
@@ -14,8 +14,8 @@ from rich.table import Table
 
 from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.utils.str_aux import fmt_size
-from pyremu.utils.tick import fmt_now_ms
+from pyremu.utils.tick import fmt_curr_ms
+from pyremu.utils.type_aux.string import fmt_size
 
 CSR_USAGE = (
     "用法: csr <name>  或  csr <name1>, <name2>, ...\n"
@@ -204,6 +204,9 @@ class DispatchOps(SharedAttrs):
         "bins": lambda self, parts: self.cmd_bins_info(self._command_rest),
         "disk-info": lambda self, parts: self.cmd_disk_info(self._command_rest),
         "disk": lambda self, parts: self.cmd_disk_info(self._command_rest),
+        # 快照
+        "snapshot": lambda self, parts: self.cmd_snapshot(self._command_rest),
+        "snap": lambda self, parts: self.cmd_snapshot(self._command_rest),
         "hart": lambda self, parts: (
             self._require_args(
                 parts, 2, f"用法: hart <id>  当前: {self._hart_id}"
@@ -252,7 +255,7 @@ class DispatchOps(SharedAttrs):
                     f"RAM: [dim]{fmt_size(self._emu.bus.ram_size)}"
                     f" @ 0x{self._emu.bus.ram_base:x}[/]  "
                     "FDT: [dim]"
-                    f"{f'0x{self._fdt_addr:x}' if self._fdt_addr else '—'}"
+                    f"{f'0x{self._fdt_addr:x}' if self._fdt_addr else ':'}"
                     "[/]",
                     "",
                     "Ctrl+Q [dim]once[/]  -> pause emulation",
@@ -270,7 +273,7 @@ class DispatchOps(SharedAttrs):
                     [
                         ("class:prompt", "\n"),
                         # 每次渲染提示符时现取系统时间, 插在 rvdbg 之前.
-                        ("class:clock", f"{fmt_now_ms()} "),
+                        ("class:clock", f"{fmt_curr_ms()} "),
                         ("class:prompt", f"rvdbg[{self._hart_id}] "),
                     ]
                 ).strip()
@@ -328,7 +331,7 @@ class DispatchOps(SharedAttrs):
         return tab
 
     def _print_help(self) -> None:
-        """显示帮助 — 使用 Rich Table 以保证中英文混排对齐."""
+        """显示帮助: 使用 Rich Table 以保证中英文混排对齐."""
         sections: list[Table] = [
             self._section(
                 "执行控制",
@@ -444,6 +447,19 @@ class DispatchOps(SharedAttrs):
                     ("frame/f <N>", "切换到第 N 帧"),
                 ],
             ),
+            self._section(
+                "快照",
+                [
+                    (
+                        "snapshot/snap <路径> [lzma|zlib]",
+                        "保存当前模拟器的完整状态",
+                    ),
+                    (
+                        "snapshot load <路径>",
+                        "从快照文件恢复模拟器状态",
+                    ),
+                ],
+            ),
             self._section("配置", [("hart <id>", "切换 hart")]),
             self._section(
                 "其他",
@@ -456,3 +472,13 @@ class DispatchOps(SharedAttrs):
 
         for tab in sections:
             self._console.print(tab)
+
+
+# 全部 REPL 命令名; 补全词表与分发键由此保持同一来源.
+# 退出命令在分发前单独判定, 故不在这张表里, 需要另行列出.
+COMMAND_NAMES: tuple[str, ...] = (
+    *DispatchOps._DISPATCH_HANDLERS,
+    "q",
+    "quit",
+    "exit",
+)

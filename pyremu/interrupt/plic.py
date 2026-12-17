@@ -98,7 +98,7 @@ class PLIC(Device):
         self.size = plic_mem_range(num_contexts)
 
         # 并发安全: RX daemon 经 set_irq 写 pending/level, 主线程经
-        # get_pending_mip/read/write 读仲裁状态 — 共享状态访问需互斥.
+        # get_pending_mip/read/write 读仲裁状态: 共享状态访问需互斥.
         self._lock = threading.Lock()
 
     def reset(self) -> None:
@@ -114,11 +114,41 @@ class PLIC(Device):
                 for i in range(len(arr)):
                     arr[i] = 0
 
+    def snapshot_state(self) -> dict:
+        """导出 PLIC 的优先级、使能、阈值、挂起与认领数组."""
+        with self._lock:
+            return {
+                "priority": list(self.priority),
+                "enable": list(self.enable),
+                "threshold": list(self.threshold),
+                "claimed": list(self.claimed),
+                "pending": list(self.pending),
+                "level": list(self.level),
+            }
+
+    def restore_state(self, state: dict) -> None:
+        """恢复 PLIC 的六个共享数组."""
+        arrays = (
+            ("priority", self.priority),
+            ("enable", self.enable),
+            ("threshold", self.threshold),
+            ("claimed", self.claimed),
+            ("pending", self.pending),
+            ("level", self.level),
+        )
+        with self._lock:
+            for name, target in arrays:
+                values = [int(v) for v in state[name]]
+                if len(values) != len(target):
+                    raise ValueError(f"PLIC {name} 长度与快照不一致")
+                for index, value in enumerate(values):
+                    target[index] = value
+
     def set_irq(self, source: int, pending: bool) -> None:
         """由设备模型调用: 设置中断源电平与挂起状态.
 
         level-triggered 语义: pending 镜像电平, 非
-        边沿锁存 — deassert 时同时清除挂起, 由驱动保持数据源电平直到消费完成.
+        边沿锁存: deassert 时同时清除挂起, 由驱动保持数据源电平直到消费完成.
         两个数组与引擎共享, 批次内 Rust 内联仲裁实时看到电平变化.
         """
         with self._lock:
@@ -238,7 +268,7 @@ class PLIC(Device):
                 self.priority[src] = val & 0x7
             return
 
-        # Pending bits — read-only (pending 由硬件 set_irq 控制)
+        # Pending bits: read-only (pending 由硬件 set_irq 控制)
         if offset < PLIC_ENABLE_BASE:
             return
 
@@ -267,7 +297,7 @@ class PLIC(Device):
         """Claim: 返回最高优先级待处理源, 清除 pending 位.
 
         RISC-V PLIC 规范: claim 仅清除 pending, 不修改 level.
-        level 由设备侧 set_irq 独占控制 — 设备降电平后 complete
+        level 由设备侧 set_irq 独占控制: 设备降电平后 complete
         不会重挂 pending, 设备保持高电平时 complete 立即重挂.
         """
         src = self._find_highest(context)

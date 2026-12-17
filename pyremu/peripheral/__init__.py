@@ -11,6 +11,7 @@
 
 设备:
 - UART  : SiFive 风格 NS16550A 串口
+- SerialPortUART : 与宿主侧字节流对端相连的串口
 - SPI   : 主模式 SPI 控制器
 - I2C   : 主模式 I2C 控制器
 - GPIO  : 双向通用 I/O 控制器
@@ -23,15 +24,21 @@ from pyremu.peripheral.boot_addr import BootAddrReg
 from pyremu.peripheral.crng import CRNG
 from pyremu.peripheral.gpio import GPIO
 from pyremu.peripheral.i2c import I2C
+from pyremu.peripheral.link import LinkClientBackend
 from pyremu.peripheral.power_ctrl import PowerCtrl, PowerRequest
-from pyremu.peripheral.spi import SPI
-from pyremu.peripheral.uart import UART
-from pyremu.peripheral.virtio_blk import VirtIOBlock
-from pyremu.peripheral.virtio_net import VirtIONet
+from pyremu.peripheral.spi import SPI, SpiMaster, SpiSlave
+from pyremu.peripheral.spi.at86rf230 import At86rf230
+from pyremu.peripheral.uart import SerialPortUART, UART
+from pyremu.peripheral.virtio import VirtIOBlock, VirtIONet
 
 __all__ = [
     "UART",
+    "SerialPortUART",
     "SPI",
+    "SpiMaster",
+    "SpiSlave",
+    "At86rf230",
+    "LinkClientBackend",
     "I2C",
     "GPIO",
     "VirtIOBlock",

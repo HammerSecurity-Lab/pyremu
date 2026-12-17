@@ -16,7 +16,6 @@ use core::arch::asm;
 use core::sync::atomic::fence;
 
 //  Sv39 PTE
-
 #[derive(Clone, Copy, Debug)]
 #[repr(transparent)]
 pub struct Pte(pub u64);
@@ -53,7 +52,6 @@ impl Pte {
 }
 
 //  翻译缓存刷新
-
 /// 刷新 vaddr 对应的翻译缓存项。
 #[inline]
 #[allow(unused_variables)]
@@ -75,6 +73,16 @@ fn sfence_vma_all() {
 	}
 	#[cfg(not(target_arch = "riscv64"))]
 	fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// 同步后续取指与先前对可执行页的数据写入.
+#[inline]
+#[allow(unused_variables)]
+pub fn fence_i() {
+	#[cfg(target_arch = "riscv64")]
+	unsafe {
+		asm!("fence.i")
+	}
 }
 
 /// Sv39 要求 VA 的位 63:39 全部等于位 38, 满足该等式的 VA 取规范形式。
@@ -440,11 +448,7 @@ pub fn identity_map_trampoline(
 	for i in 0..partition_num {
 		let part_pa = base + i * CHUNK_2M_SIZE;
 		// 首个分区在启动期承载代码副本, 使能 MMU 后的过渡指令仍按物理地址取指.
-		let identity_flags = if i == 0 {
-			PTE_R | PTE_X
-		} else {
-			PTE_R | PTE_W
-		};
+		let identity_flags = if i == 0 { PTE_R | PTE_X } else { PTE_R | PTE_W };
 		map_page(part_pa, part_pa, identity_flags, LEVEL_MEGA)?;
 		// 页表访问: VA = PA + LINEAR_MAP_OFFSET (pte_ptr 使用)
 		map_page(

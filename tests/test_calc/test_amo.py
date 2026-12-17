@@ -13,7 +13,7 @@ from pyremu.disasm import AmoFunct5, AmoWidth
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.utils.mask import mask64
-from tests.conftest import make_test_emu, make_test_ram
+from tests.conftest import make_test_config, make_test_ram
 
 
 @dataclass(frozen=True)
@@ -466,9 +466,9 @@ class TestAMOSignExtend:
 class TestReservationInvalidation:
     """预留失效场景."""
 
-    def test_store_by_other_hart_invalidates_reservation(self):
+    def test_store_by_other_hart_invalidates_reservation(self, emu_factory):
         """另一 hart 在 LR 与 SC 之间写入时, 本 hart 的 SC 必须失败."""
-        emu = make_test_emu(harts_num=2)
+        emu = emu_factory(make_test_config(harts_num=2))
         h0, h1 = emu.harts
         addr = 0x8000_1000
         emu.bus.write(addr, (0).to_bytes(8, "little"))
@@ -488,7 +488,6 @@ class TestReservationInvalidation:
         assert int.from_bytes(emu.bus.read(addr, 8), "little") == 0x42, (
             "SC 失败时不得改写内存"
         )
-        emu.close()
 
     def test_trap_clears_reservation(self):
         """trap 发生时应清除预留."""
@@ -510,7 +509,7 @@ class TestReservationInvalidation:
 
 
 class TestEmulatorAMOCompetition:
-    """AMO 跨 hart 竞争 — 参数化 hart 数量, 验证预留清除与共享内存."""
+    """AMO 跨 hart 竞争: 参数化 hart 数量, 验证预留清除与共享内存."""
 
     # fmt: off
     @pytest.mark.parametrize("harts_num", [2, 8, 9, 10, 12, 16])

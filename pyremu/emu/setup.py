@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""SetupOps — 共享总线、中断控制器、外设、hart 与加速执行引擎的装配.
+"""SetupOps: 共享总线、中断控制器、外设、hart 与加速执行引擎的装配.
 
 Emulator 的构造流程先声明共享字段, 再依次调用这里各步骤.
 """
@@ -14,8 +14,6 @@ from typing import Any
 
 from pyremu.core.hart import RatifiedHartAttrs
 from pyremu.emu.hart import Hart
-from pyremu.memory.bus import Bus
-from pyremu.memory.l2cache import L2Cache
 from pyremu.nexus import (
     FfiUartCtx,
     HartState,
@@ -24,27 +22,14 @@ from pyremu.nexus import (
     termio_set_emu_kick,
     termio_set_emu_stop_flag,
 )
+from pyremu.peripheral.assembly import build_peripherals, DeviceBuildContext
 from pyremu.platform import PlatformConfig
-from pyremu.platform.devices import build_peripherals, DeviceBuildContext
-from pyremu.termio import TerminalIO
+from pyremu.termio import TerminalHooks, TerminalIO
 
 
 class SetupOps:
     """初始化步骤: 共享总线、中断控制器、外设、hart 与加速执行引擎的
     初始化状态."""
-
-    @staticmethod
-    def _create_bus(config: PlatformConfig) -> Bus:
-        """创建共享总线, 并按配置注册引导只读存储器."""
-        bus = Bus(
-            ram_size=config.ram_size,
-            ram_base=config.ram_base,
-            l2_cache=L2Cache(size=config.l2_size),
-        )
-        # 基址取 0 时不注册引导只读存储器.
-        if config.rom_base:
-            bus.add_boot_rom(config.rom_base, config.rom_size)
-        return bus
 
     def _setup_peripherals(self, config: PlatformConfig) -> None:
         """按配置创建并注册外设与看门狗设备.
@@ -64,6 +49,7 @@ class SetupOps:
                 mem_write=self.bus.main_mem.write,
             )
         )
+        self._link_poll_countdown = 0
 
     def _create_harts(self, config: PlatformConfig) -> None:
         """按配置创建全部 hart, 注入内存后端与中断控制器,
@@ -150,12 +136,12 @@ class SetupOps:
             uart=console,
             wake_event=self._wake_event,
             stdio_fds=(stdin_fd, stdout_fd),
-            ext_irq=self._native_ext_irq,
-            on_irq=self._irq_sink,
-            on_stop=self.notify_processor,
+            hooks=TerminalHooks(
+                ext_irq=self._native_ext_irq,
+                on_irq=self._irq_sink,
+                on_stop=self.notify_processor,
+            ),
         )
-        # 运行循环每轮把终端输入搬运到 UART; 输入由 TerminalIO 的后端读取.
-        self._stdin_forward_callback = self._termio.drain_rx_feed_uart
         termio_set_emu_stop_flag(ctypes.addressof(self._exec.stop_flag))
         # 只置位停止标志不会唤醒停驻的看门狗、时钟线程与 WFI 中的 hart;
         # 注入引擎的唤醒函数, 使 Ctrl+Q 与设备中断走同一条唤醒路径.
@@ -197,6 +183,7 @@ class SetupOps:
         self._native.pmp_cfg_snapshot: bytes = b""
         self._native.pmp_addr_snapshot: bytes = b""
         self._bind_pmp_buffers()
+        self._init_device_ops()
 
         if self.peripherals.get("uart") is None:
             return

@@ -186,6 +186,8 @@ mod paging {
 	pub static SEAL_CALLS: AtomicU64 = AtomicU64::new(0);
 	/// 置位时 `set_leaf_flags` 报告失败, 用于构造该失败。
 	pub static SEAL_FAIL: AtomicBool = AtomicBool::new(false);
+	/// 指令流同步被请求的次数。
+	pub static FENCE_I_CALLS: AtomicU64 = AtomicU64::new(0);
 
 	/// 记录一次叶子项改写, 按 `SEAL_FAIL` 给出结果。
 	pub fn set_leaf_flags(vaddr: u64, flags: u64) -> bool {
@@ -196,6 +198,11 @@ mod paging {
 		SEAL_FLAGS.store(flags, Ordering::SeqCst);
 		SEAL_CALLS.fetch_add(1, Ordering::SeqCst);
 		!SEAL_FAIL.load(Ordering::SeqCst)
+	}
+
+	/// 指令流同步在主机侧只记录调用.
+	pub fn fence_i() {
+		FENCE_I_CALLS.fetch_add(1, Ordering::SeqCst);
 	}
 }
 
@@ -667,6 +674,7 @@ fn prepare(module_id: u32) -> (u64, Manager) {
 	paging::PAGE_TABLE_ALLOC_FAIL.store(false, Ordering::SeqCst);
 	paging::SEAL_CALLS.store(0, Ordering::SeqCst);
 	paging::SEAL_FAIL.store(false, Ordering::SeqCst);
+	paging::FENCE_I_CALLS.store(0, Ordering::SeqCst);
 	prim::string::FILL_CALLS.store(0, Ordering::SeqCst);
 	prim::string::FILL_BYTES.store(0, Ordering::SeqCst);
 	(va, manager())
@@ -1092,6 +1100,7 @@ fn test_seal_reclassifies_only_the_executable_part() {
 		paging::SEAL_FLAGS.load(Ordering::SeqCst),
 		(PTE_R | PTE_X) as u64
 	);
+	assert_eq!(paging::FENCE_I_CALLS.load(Ordering::SeqCst), 1);
 
 	// 槽位中超出映像的部分以 0 填充, 填入模块初值为零的静态数据。
 	assert_eq!(prim::string::FILL_CALLS.load(Ordering::SeqCst), 1);

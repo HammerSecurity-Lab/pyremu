@@ -16,6 +16,7 @@ from pyremu.debug.cli.context import BootContext
 from pyremu.debug.cli.images import resolve_disk_image
 from pyremu.defaults.boot import DEFAULT_ROOTFS_BOOTARGS
 from pyremu.platform import (
+    default_reserved_memory_ranges,
     periph_from_chip,
     PeripheralConfig,
     PlatformConfig,
@@ -23,7 +24,7 @@ from pyremu.platform import (
 )
 from pyremu.platform.chip_config import add_missing_block_device
 from pyremu.utils import dev_tree
-from pyremu.utils.str_aux import parse_size
+from pyremu.utils.type_aux.string import parse_size
 
 
 def load_chip_dts(
@@ -140,6 +141,7 @@ def resolve_platform(
             f"{configs_gen.PMP_ENTRIES} 项, 无法装配该平台"
         )
         sys.exit(1)
+    requests = ns.need_reserved_memory
     return PlatformParams(
         harts_num=requested_harts,
         ram=AddrRange(
@@ -153,6 +155,7 @@ def resolve_platform(
         timebase_freq=pick(tree_timebase, default=configs_gen.TIMER_FREQ),
         pmp_entries=pmp_entries,
         isa=pick(chip_isa(chip), default=configs_gen.ISA),
+        reserved_memory=(tuple(requests) if requests is not None else None),
     )
 
 
@@ -200,8 +203,19 @@ def prepare_peripherals(ctx: BootContext) -> None:
 
 
 def platform_config(ctx: BootContext) -> PlatformConfig:
-    """把平台参数与外设配置装配为模拟器配置."""
+    """把平台参数与外设配置装配为模拟器配置.
+
+    未显式声明保留区间时取平台默认值, 其中超出主存的区间不写入配置.
+    """
     platform = ctx.platform
+    if platform.reserved_memory is None:
+        ranges = [
+            (base, size)
+            for base, size in default_reserved_memory_ranges()
+            if platform.ram.contains_range(base, size)
+        ]
+    else:
+        ranges = [(item.base, item.size) for item in platform.reserved_memory]
     return PlatformConfig(
         harts_num=platform.harts_num,
         ram_size=platform.ram.size,
@@ -214,6 +228,7 @@ def platform_config(ctx: BootContext) -> PlatformConfig:
         timebase_freq=platform.timebase_freq,
         pmp_entries=platform.pmp_entries,
         isa=platform.isa,
+        reserved_memory_ranges=ranges,
     )
 
 

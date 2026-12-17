@@ -8,13 +8,13 @@
 TrapOps 由 HartWithRegs 组合, 方法以 hart 自身为接收者.
 
 Public methods:
-    deliver_trap              — trap delivery with medeleg/mideleg delegation
-    trap_ecall                — ECALL instruction trap
-    trap_ebreak               — EBREAK instruction trap
-    trap_mret                 — MRET return from M-mode trap
-    trap_sret                 — SRET return from S-mode trap
-    handle_wfi                — WFI wait-for-interrupt with TW check
-    check_pending_interrupts  — instruction-boundary interrupt polling
+    deliver_trap             : trap delivery with medeleg/mideleg delegation
+    trap_ecall               : ECALL instruction trap
+    trap_ebreak              : EBREAK instruction trap
+    trap_mret                : MRET return from M-mode trap
+    trap_sret                : SRET return from S-mode trap
+    handle_wfi               : WFI wait-for-interrupt with TW check
+    check_pending_interrupts : instruction-boundary interrupt polling
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from pyremu.interrupt.controller import InterruptController
 
 
-# sstatus 是 mstatus 的受限视图 (RISC-V 特权规范 §4.1.1).
+# sstatus 是 mstatus 的受限视图.
 # sstatus 的读写必须通过 mstatus 的对应位, 两者不可独立.
 # MPRV 不在 sstatus 中; UXL 与 SD 为只读派生位.
 SSTATUS_MASK = (
@@ -128,14 +128,12 @@ class TrapOps:
     def update_hw_mip(self, hw_mip_bits: int) -> None:
         """用当前硬件状态替换 mip CSR 中的硬件源位.
 
-        与简单的 `current_mip | hw_mip_bits` 不同, 此函数**清除**已不再被
-        硬件源断言的位, 防止中断源撤除后无限重投递 (如 CLINT MSIP 清零后
-        mip.MSIP 仍残留导致 MmodeSoftInterrupt 风暴).
+        与简单的 `current_mip | hw_mip_bits` 不同,
+        此函数清除已不再被硬件源断言的位, 防止中断源撤除后无限重投递.
         """
         current = self._csr_read_raw("mip")
         merged = (current & ~HW_MIP_MASK) | hw_mip_bits
-        # 硬件位未变化时省去一次 CSR 写入
-        # 否则每条指令边界都会调用本函数.
+        # 硬件位未变化时省去一次 CSR 写入, 否则每条指令边界都会调用本函数.
         if merged != current:
             self._csr_write_raw("mip", merged)
 
@@ -162,15 +160,13 @@ class TrapOps:
             return mip_bits | sti_mask, True
         return mip_bits, False
 
-    #  Trap 处理
-
     def deliver_trap(
         self,
         cause: TrapType,
         tval: int = 0,
         is_interrupt: bool = False,
     ) -> None:
-        """统一的 trap 入口 — 支持委派到 S 模式.
+        """统一的 trap 入口: 支持委派到 S 模式.
 
         根据 medeleg (异常委派) / mideleg (中断委派) 和当前特权级
         决定 trap 目标:
@@ -215,8 +211,6 @@ class TrapOps:
 
         fn = self._trap_deliver_smode if delegate else self._trap_deliver_mmode
         fn(code, exc_code, tval, is_interrupt)
-
-    # ---- S 模式 trap 投递 ----
 
     def _trap_deliver_smode(
         self,
@@ -264,8 +258,6 @@ class TrapOps:
         else:
             # vectored: 所有异常跳转 BASE, 中断跳转 BASE + 4 * exc_code
             self.pc = tvec_base + 4 * exc_code
-
-    # ---- M 模式 trap 投递 ----
 
     def _trap_deliver_mmode(
         self,
@@ -512,7 +504,7 @@ class TrapOps:
 
         # 不在此处清除 _wfi_woken (同 trap_mret 的注释说明).
 
-    #  WFI (Wait For Interrupt) — 低功耗等待
+    #  WFI (Wait For Interrupt): 低功耗等待
 
     def handle_wfi(
         self,
@@ -535,9 +527,9 @@ class TrapOps:
             self.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
             return
 
-        # 刚被中断唤醒 (MRET 回到 WFI): 视为 NOP, 推进 PC 以允许
-        # while (state != READY) wfi() 轮询循环在 trap handler 返回后
-        # 重新检查状态条件. 若仍不满足, 下次 WFI 会正常进入等待.
+        # 上次等待被中断唤醒后再次执行 WFI: 视为 NOP, 推进 PC 以允许
+        # while (state != READY) wfi() 轮询循环重新检查状态条件.
+        # 若条件仍不满足, 下次 WFI 会正常进入等待.
         if self._wfi_woken:
             self._wfi_woken = False
             return
@@ -555,9 +547,10 @@ class TrapOps:
         """把全部硬件中断源的挂起状态写入 mip CSR.
 
         中断源包括 CLINT 的 MSIP/MTIP、STIP, 以及 IMSIC 或 PLIC 给出的
-        MEIP/SEIP. STIP 取 sstc 的 stimecmp 比较结果; 未使用 sstc 时取软件
-        写入的 mip.STIP. mip 中由硬件驱动的位被当前状态替换, 已撤除的中断源
-        不会残留. mie 的使能位由受调试程序自行设置, 同步时不改变.
+        MEIP/SEIP. STIP 取 sstc 的 stimecmp 比较结果; 未使用 sstc 或
+        stimecmp 为 0 时取软件写入的 mip.STIP. mip 中由硬件驱动的位被当前
+        状态替换, 已撤除的中断源不会残留. mie 的使能位由受调试程序自行设置,
+        同步时不改变.
         """
         ctrl = self._interrupt_ctrl
         if ctrl is None:
@@ -588,20 +581,20 @@ class TrapOps:
 
         WFI 的 NOP 条件 (RISC-V spec §3.6.1) 只要求任一中断挂起且该中断源在 mie
         CSR 中使能, 不要求全局中断使能 mstatus.MIE. 没有任何中断源挂起, 或挂起
-        的中断源均未使能时, hart 继续等待.
+        的中断源均未使能时, hart 继续等待. M 模式下已委派到 S 的中断不参与唤醒,
+        因为该模式不投递它们.
 
         唤醒时置位 _wfi_woken, 供紧随其后执行的第一条 WFI 按 NOP 处理, 使
         while (cond) wfi(); 形式的循环得以重新检查条件.
         """
-        if (
-            not self._waiting
-            or self._halted
-            or self._interrupt_ctrl is None
-            or self.mip_val & HW_MIP_MASK == 0
-            or (self.mip_val & self.mie_val) == 0
-        ):
-            # 2. 没有任何硬件中断源挂起时不唤醒
-            # 3. 唤醒条件取 mip & mie
+        if not self._waiting or self._halted or self._interrupt_ctrl is None:
+            return False
+        wake_bits = self.mip_val & self.mie_val
+        # M 模式下委派到 S 的中断不会被投递, 为其唤醒只会让 WFI 与跳过
+        # 反复发生; 与加速执行引擎的唤醒判定保持一致.
+        if self.mode == RiscvMode.M:
+            wake_bits &= ~self.csrs["mideleg"].val
+        if wake_bits == 0:
             return False
 
         self._waiting = False
@@ -628,13 +621,12 @@ class TrapOps:
         ctrl = self._interrupt_ctrl
 
         # 1. CLINT: 定时器 + 软件中断
-        has_pending, mip_bits, _ = ctrl.check_interrupt(self.id)
+        _, mip_bits, _ = ctrl.check_interrupt(self.id)
 
         # 2. STIP: sstc 的 stimecmp, 或未使用 sstc 时软件写入的 mip.STIP
-        mip_bits, has_sti = self._resolve_stip(mip_bits, ctrl)
-        has_pending = has_pending or has_sti
+        mip_bits, _ = self._resolve_stip(mip_bits, ctrl)
 
-        # 3. 外部中断: IMSIC (AIA) 或 PLIC (legacy) — MEIP/SEIP
+        # 3. 外部中断: IMSIC (AIA) 或 PLIC (legacy): MEIP/SEIP
         #    IMSIC 通过 eidelivery 控制当前谁在驱动外部中断线:
         #    eidelivery=1 -> MSI 模式, IMSIC eip/eie 驱动 MEIP/SEIP.
         #    eidelivery=0 -> legacy 模式, ext_irq drain 驱动 MEIP/SEIP.
@@ -648,21 +640,20 @@ class TrapOps:
         mip_bits = mip_bits | ext_mip
 
         # 更新 mip CSR: 用当前硬件状态替换硬件源位, 保留软件写入位.
-        # 必须在 early return 之前执行 — 即使无 pending 中断, 也要清除已撤除的
+        # 必须在 early return 之前执行: 即使无 pending 中断, 也要清除已撤除的
         # 硬件源位, 如 MSIP 清零后 mip.MSIP 需同步为 0, 否则旧位残留
         # 导致下次 mip & mie 仍命中, 随后出现 MSIP 风暴.
         self.update_hw_mip(mip_bits)
 
-        if not has_pending and ext_mip == 0:
+        # 软件写入的 mip 位 (SSIP 与未使用 sstc 时的 STIP) 不在硬件源之列,
+        # 是否可投递只由 mip & mie 决定; 不能以硬件源是否挂起作为提前返回条件.
+        mie = self.mie_val
+        masked = self.mip_val & mie
+        if masked == 0:
             return False
 
         # M 模式且 MIE=0 则关闭全局中断
         if self.mode == RiscvMode.M and not self.mie:
-            return False
-
-        mie = self.mie_val
-        masked = self.mip_val & mie
-        if masked == 0:
             return False
 
         # S 模式全局中断使能 (用于已委派的中断).
@@ -733,13 +724,12 @@ class TrapOps:
         ctrl = self._interrupt_ctrl
 
         # 1. CLINT: 定时器 + 软件中断
-        has_pending, mip_bits, _ = ctrl.check_interrupt(self.id)
+        _, mip_bits, _ = ctrl.check_interrupt(self.id)
 
         # 2. STIP: sstc 的 stimecmp, 或未使用 sstc 时软件写入的 mip.STIP
-        mip_bits, has_sti = self._resolve_stip(mip_bits, ctrl)
-        has_pending = has_pending or has_sti
+        mip_bits, _ = self._resolve_stip(mip_bits, ctrl)
 
-        # 3. 外部中断: IMSIC (AIA) 或 PLIC (legacy) — MEIP/SEIP
+        # 3. 外部中断: IMSIC (AIA) 或 PLIC (legacy): MEIP/SEIP
         #    IMSIC 通过 eidelivery 控制当前谁在驱动外部中断线:
         #    eidelivery=1 -> MSI 模式, IMSIC eip/eie 驱动 MEIP/SEIP.
         #    eidelivery=0 -> legacy 模式, ext_irq drain 驱动 MEIP/SEIP.
@@ -755,16 +745,14 @@ class TrapOps:
         # 更新 mip CSR: 用当前硬件状态替换硬件源位, 保留软件写入位.
         self.update_hw_mip(mip_bits)
 
-        if (
-            not has_pending
-            and ext_mip == 0
-            or self.mode == RiscvMode.M
-            and not self.mie
-        ):
-            return False
-
+        # 与指令边界的中断检查一致: 软件写入的 mip 位也参与判定, 不能以
+        # 硬件源是否挂起作为提前返回条件.
         masked = self.mip_val & self.mie_val
         if masked == 0:
+            return False
+
+        # M 模式且 MIE=0 则关闭全局中断
+        if self.mode == RiscvMode.M and not self.mie:
             return False
 
         mideleg = self.csrs["mideleg"].val
@@ -857,8 +845,8 @@ class TrapOps:
             masked = self._xepc_warl(val)
             self._csr_write_raw(csr_name, masked)
         elif csr_name in ("mtvec", "stvec"):
-            # MODE 只有 0 (direct) 与 1 (vectored) 两种编码, 保留编码的写入被
-            # 忽略
+            # MODE 只有 0 (direct) 与 1 (vectored) 两种编码,
+            # 保留编码的写入被忽略
             if (val & 0b11) < 2:
                 self._csr_write_raw(csr_name, val)
         else:
@@ -1160,7 +1148,7 @@ class TrapOps:
         Machine Top Interrupt (0xFB0).  Priority: MEI(11) > MSI(3) > MTI(7).
 
         Per AIA spec, mtopi returns the MAJOR identity.  ALL IMSIC M-file
-        interrupts — external (IID >= 6) and the IPI (minor identity 1) — are
+        interrupts: external (IID >= 6) and the IPI (minor identity 1): are
         delivered via MEIP and reported as IID=11 (MEI); the actual minor
         identity is read from MTOPEI.
         """
@@ -1168,14 +1156,14 @@ class TrapOps:
             topei = self._imsic.peek_topei(self.id, "M")
             if topei != 0:
                 # All IMSIC M-file interrupts (IPI + external) -> MEI=11.
-                # The IPI minor identity (1) is NOT a major identity — the
+                # The IPI minor identity (1) is NOT a major identity: the
                 # IMSIC delivers it via MEIP, and the minor identity is
                 # revealed only via MTOPEI.
                 prio = topei & 0xFF
                 return (11 << 16) | prio
         if (self.mip_val & self.mie_val) & (1 << 3):
             val = (3 << 16) | 1
-            # Clear MSIP — mirrors Rust compute_mtopi.
+            # Clear MSIP: mirrors Rust compute_mtopi.
             # Prevents re-delivery after the M-mode handler has claimed the IPI
             # via MTOPEI.  The handler must call sbi_ipi_raw_clear(0) to
             # clear the CLINT level bit for the next IPI.
@@ -1194,7 +1182,7 @@ class TrapOps:
         STI(5).
 
         Per AIA spec, stopi returns the MAJOR identity.  ALL IMSIC S-file
-        interrupts — external (IID >= 6) and the IPI (minor identity 1) — are
+        interrupts: external (IID >= 6) and the IPI (minor identity 1): are
         delivered via SEIP and reported as IID=9 (SEI); the actual minor
         identity is read from STOPEI.
         """
@@ -1202,14 +1190,14 @@ class TrapOps:
             topei = self._imsic.peek_topei(self.id, "S")
             if topei != 0:
                 # All IMSIC S-file interrupts (IPI + external) -> SEI=9.
-                # The IPI minor identity (1) is NOT a major identity — the
+                # The IPI minor identity (1) is NOT a major identity: the
                 # IMSIC delivers it via SEIP, and the minor identity is
                 # revealed only via STOPEI.
                 prio = topei & 0xFF
                 return (9 << 16) | prio
         if (self.mip_val & self.mie_val) & (1 << 1):
             val = (1 << 16) | 1
-            # Clear SSIP — mirrors Rust compute_stopi.
+            # Clear SSIP: mirrors Rust compute_stopi.
             # In AIA mode SSIP normally comes through IMSIC S-file (eip[1] ->
             # STOPEI claim), but when falling through to this legacy path the
             # bit must be cleared to prevent re-delivery.

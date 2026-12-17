@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""调试器数据类型 — 快照、内存变更、栈帧、断点、trap 入口."""
+"""调试器数据类型: 快照、内存变更、栈帧、断点、trap 入口."""
 
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -32,7 +32,7 @@ class MemoryChange:
 
 
 class MemWriteTracker:
-    """内存写入追踪器 — 代理 hart 的 mem_write_phy, 记录旧值供指令回滚.
+    """内存写入追踪器: 代理 hart 的 mem_write_phy, 记录旧值供指令回滚.
 
     在每条指令执行前实例化, 注入 hart 的写后端; 指令执行后取出 changes
     列表供 rollback 使用, 同时恢复原始写后端.
@@ -66,7 +66,7 @@ class StackFrame:
     ra: int
     pc: int  # call site = ra - 4 (若 ra >= 4)
     note: str = ""  # 非空表示特殊帧 (如 "U->S trap", "S->M ecall")
-    mode: str = ""  # "M" / "S" / "U" — 用于颜色渲染
+    mode: str = ""  # "M" / "S" / "U": 用于颜色渲染
 
 
 class TrapEntry(NamedTuple):
@@ -79,7 +79,7 @@ class TrapEntry(NamedTuple):
 
 @dataclass
 class Breakpoint:
-    """断点 — 地址 / 指令类型 / opcode, 可选条件."""
+    """断点: 地址 / 指令类型 / opcode, 可选条件."""
 
     kind: str  # "addr" | "instr" | "opcode" | "cond"
     value: int  # address, funct12, opcode, or 0 for cond

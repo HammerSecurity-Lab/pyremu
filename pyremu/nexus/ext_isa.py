@@ -184,6 +184,4 @@ def check_ext_isa(
         True 表示可以解码执行; 所属扩展关闭时返回 False. 基础指令恒为 True.
     """
     name = _check_instr_isa(f)
-    if name is None:
-        return True
-    return bool(isa_exts.get(name, False))
+    return name is None or bool(isa_exts.get(name, False))

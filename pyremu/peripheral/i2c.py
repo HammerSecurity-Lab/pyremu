@@ -6,7 +6,7 @@
 """
 I2C 主模式控制器.
 
-寄存器布局 (每寄存器 4 字节宽):
+寄存器布局:
   偏移   名称      读写  描述
   ─────────────────────────────────
   0x00   CTRL      R/W  控制: bit0=EN, bit1=START, bit2=STOP, bit3=ACK
@@ -33,7 +33,16 @@ from pyremu.peripheral.consts import (
     I2C_STATUS_RX_AVAIL,
     I2C_STATUS_TX_DONE,
 )
-from pyremu.utils.mask import mask08, mask16
+from pyremu.peripheral.model.primitives import (
+    Register,
+    RegisterField,
+    RegisterFieldState,
+    Switch,
+)
+from pyremu.peripheral.model.runtime import RegisterBank
+from pyremu.peripheral.model.semantic import PeripheralModel
+from pyremu.utils.file_ops import ACCESS_READ_ONLY
+from pyremu.utils.mask import mask08
 
 
 class I2C(Device):
@@ -46,11 +55,12 @@ class I2C(Device):
     ) -> None:
         self.base_addr = base
         self.size = size
-
-        self._ctrl: int = 0
-        self._data: int = 0
-        self._addr: int = 0
-        self._prescale: int = 0
+        self._bank = RegisterBank(I2CModel())
+        self._bank.set_read_hook("status", self._read_status)
+        self._bank.set_read_hook("data", self._read_data)
+        self._bank.set_write_hook("ctrl", self._write_ctrl)
+        self._bank.set_write_hook("data", self._write_data)
+        self._bank.set_write_hook("addr", self._write_addr)
         self._busy: bool = False
         self._nack: bool = False
 
@@ -70,29 +80,36 @@ class I2C(Device):
         offset: int,
         size: int,
     ) -> bytes:
-        val = self._read_reg(offset)
-        mask = (1 << (size * 8)) - 1
-        return (val & mask).to_bytes(size, "little", signed=False)
+        return self._bank.read(offset, size)
 
     def write(
         self,
         offset: int,
         data: bytes,
     ) -> None:
-        val = int.from_bytes(data, "little", signed=False)
-        self._write_reg(offset, val)
+        self._bank.write(offset, data)
 
-    def _read_reg(self, offset: int) -> int:
-        if offset == I2C_REG_STATUS:
-            return self._read_status()
-        if offset == I2C_REG_DATA:
-            return self._read_data()
-        simple = {
-            I2C_REG_CTRL: self._ctrl,
-            I2C_REG_ADDR: self._addr,
-            I2C_REG_PRESCALE: self._prescale,
+    def snapshot_state(self) -> dict:
+        """导出寄存器、传输状态与从设备数据."""
+        return {
+            "registers": self._bank.snapshot_state()["registers"],
+            "busy": bool(self._busy),
+            "nack": bool(self._nack),
+            "slave_data": [
+                [int(reg), int(val)]
+                for reg, val in sorted(self._slave_data.items())
+            ],
         }
-        return simple.get(offset, 0)
+
+    def restore_state(self, state: dict) -> None:
+        """恢复寄存器、传输状态与从设备数据."""
+        self._bank.restore_state({"registers": state.get("registers")})
+        self._busy = bool(state.get("busy", False))
+        self._nack = bool(state.get("nack", False))
+        self._slave_data = {
+            int(reg): mask08(int(val))
+            for reg, val in state.get("slave_data", ())
+        }
 
     def _read_status(self) -> int:
         """按当前忙标志与应答标志给出 STATUS."""
@@ -109,31 +126,119 @@ class I2C(Device):
         """清除忙标志后返回从设备寄存器值;
         地址未带读标志时返回本级数据寄存器."""
         self._busy = False
-        if self._addr & 0x100:  # rw=1: read
-            return self._slave_data.get(mask08(self._addr), 0)
-        return self._data
+        addr = self._bank.stored_value("addr")
+        if addr & 0x100:  # rw=1: read
+            return self._slave_data.get(mask08(addr), 0)
+        return self._bank.stored_value("data")
 
-    def _write_reg(self, offset: int, val: int) -> None:
-        if offset == I2C_REG_CTRL:
-            prev = self._ctrl
-            self._ctrl = val
-            # START 置位
-            if (val & I2C_CTRL_START) and not (prev & I2C_CTRL_START):
-                self._busy = True
-                self._nack = False
-            # STOP 置位
-            if val & I2C_CTRL_STOP:
-                self._busy = False
-            return
-        if offset == I2C_REG_DATA:
-            self._data = mask08(val)
-            self._busy = False  # 瞬时完成
-            return
-        if offset == I2C_REG_ADDR:
-            self._addr = val
-            # 检查地址是否有对应的从设备数据
-            self._nack = mask08(val) not in self._slave_data
-            return
-        if offset == I2C_REG_PRESCALE:
-            self._prescale = mask16(val)
-            return
+    def _write_ctrl(self, value: int, previous: int) -> int:
+        if (value & I2C_CTRL_START) and not (previous & I2C_CTRL_START):
+            self._busy = True
+            self._nack = False
+        if value & I2C_CTRL_STOP:
+            self._busy = False
+        return value
+
+    def _write_data(self, value: int, previous: int) -> int:
+        del previous
+        self._busy = False  # 瞬时完成
+        return value
+
+    def _write_addr(self, value: int, previous: int) -> int:
+        del previous
+        self._nack = mask08(value) not in self._slave_data
+        return value
+
+
+class I2CModel(PeripheralModel):
+    """I2C 主模式控制器的模型."""
+
+    name = "i2c"
+    description = "I2C 主模式控制器"
+
+    def registers(self) -> tuple[Register, ...]:
+        return (
+            Register("ctrl", I2C_REG_CTRL, description="控制寄存器"),
+            Register(
+                "status",
+                I2C_REG_STATUS,
+                access=ACCESS_READ_ONLY,
+                description="状态寄存器",
+            ),
+            Register(
+                "data",
+                I2C_REG_DATA,
+                write_mask=0xFF,
+                description="数据寄存器",
+            ),
+            Register("addr", I2C_REG_ADDR, description="从设备地址"),
+            Register(
+                "prescale",
+                I2C_REG_PRESCALE,
+                write_mask=0xFFFF,
+                description="时钟预分频器",
+            ),
+        )
+
+    def fields(self) -> tuple[RegisterField, ...]:
+        return (
+            RegisterField("ctrl_en", "ctrl", 0, 1, description="控制器使能"),
+            RegisterField("ctrl_start", "ctrl", 1, 1, description="起始条件"),
+            RegisterField("ctrl_stop", "ctrl", 2, 1, description="停止条件"),
+            RegisterField("ctrl_ack", "ctrl", 3, 1, description="应答"),
+            RegisterField(
+                "status_busy",
+                "status",
+                0,
+                1,
+                ACCESS_READ_ONLY,
+                "忙标志",
+            ),
+            RegisterField(
+                "status_rx_avail",
+                "status",
+                1,
+                1,
+                ACCESS_READ_ONLY,
+                "接收数据可用标志",
+            ),
+            RegisterField(
+                "status_tx_done",
+                "status",
+                2,
+                1,
+                ACCESS_READ_ONLY,
+                "发送完成标志",
+            ),
+            RegisterField(
+                "status_nack",
+                "status",
+                3,
+                1,
+                ACCESS_READ_ONLY,
+                "应答失败标志",
+            ),
+            RegisterField("data_value", "data", 0, 8, description="数据字节"),
+            RegisterField(
+                "addr_addr", "addr", 0, 8, description="从设备地址位"
+            ),
+            RegisterField("addr_rw", "addr", 8, 1, description="读写方向位"),
+            RegisterField(
+                "prescale_value",
+                "prescale",
+                0,
+                16,
+                description="预分频系数",
+            ),
+        )
+
+    def switches(self) -> tuple[Switch, ...]:
+        return (
+            Switch(
+                name="i2c_controller",
+                enable=RegisterFieldState("ctrl_en", 1),
+                disable=RegisterFieldState("ctrl_en", 0),
+                status=RegisterFieldState("ctrl_en", 1),
+                description="I2C 控制器使能开关",
+            ),
+        )

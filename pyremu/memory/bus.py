@@ -6,7 +6,7 @@
 # Last modified at 2026/06/10 星期三
 
 """
-共享总线 (Bus) — 统一的物理内存访问层。
+共享总线 (Bus): 统一的物理内存访问层。
 
 Bus 管理:
 - 物理 RAM, 以 bytearray 存储, 默认基址 0x8000_0000, 采用 RISC-V 标准内存映射
@@ -15,32 +15,33 @@ Bus 管理:
 
 RAM 与其访问路径由两个独立的类承担, Bus 只保留设备表与地址路由:
 
-- DirectRam  — bytearray 与地址内存范围, 提供绕过 L2 缓存的读写。
+- DirectRam : bytearray 与地址内存范围, 提供绕过 L2 缓存的读写。
                L2 缓存把它作为 RAM后端, Bus 把它作为与设备无关的直接访问入口。
-- MainMem    — RAM 与 L2 缓存组成的访问路径, 不含设备。设备持有本对象的读写方法
+- MainMem   : RAM 与 L2 缓存组成的访问路径, 不含设备。设备持有本对象的读写方法
                而不持有 Bus 的, 以免 Bus 与设备之间形成环形引用。
 
 PMA (Physical Memory Attributes):
   地址空间按硬件属性分为三类区域:
-  - Main Memory  : [ram_base, ram_base + ram_size) — 可缓存、支持原子操作、
+  - Main Memory  : [ram_base, ram_base + ram_size): 可缓存、支持原子操作、
     全位宽访问
-  - I/O (Device) : 通过 add_device() 注册 — 不可缓存、读写可能有副作用
-  - Empty / Hole : 其余地址 — 触发 AccessFault
+  - I/O (Device) : 通过 add_device() 注册: 不可缓存、读写可能有副作用
+  - Empty / Hole : 其余地址: 触发 AccessFault
     (该行为在 Hart.mem_read/mem_write 中实现)
 
 关键设计: 设备 MMIO 地址具有读写副作用 (读可能改变硬件状态),
-必须排除于所有缓存机制之外 — 不走 TLB 缓存, 不走 L2 缓存, 直通设备。
+必须排除于所有缓存机制之外: 不走 TLB 缓存, 不走 L2 缓存, 直通设备。
 """
 
 from abc import ABC, abstractmethod
+import base64
 from functools import partialmethod
 import sys
 
 from pyremu.basic_types import AddrRange
 from pyremu.basic_types.exceptions import AccessFaultError
 from pyremu.configs_gen import PYREMU_NO_L2
-from pyremu.nexus.engine import TlbFlushCounter
-from pyremu.nexus.mem import RamView
+from pyremu.nexus.mem import RamView, TlbFlushCounter
+from pyremu.utils.type_aux.byte_seq import read_le
 
 NO_L2 = PYREMU_NO_L2 == 1
 
@@ -74,7 +75,7 @@ class Device(AddrRange, ABC):
 
 
 class BootRom(Device):
-    """引导只读存储器 — 存放零阶段引导程序与交付给下一级的设备树.
+    """引导只读存储器: 存放零阶段引导程序与交付给下一级的设备树.
 
     hart 经总线读取本对象的内容; 对它的写入按访问故障投递陷态. 固件与设备树
     的装载调用 load 写入, 不经过总线写路径.
@@ -109,6 +110,17 @@ class BootRom(Device):
                 f"偏移 0x{ofs:x}, 长度 {len(data)} 字节"
             )
         self._data[ofs : ofs + len(data)] = data
+
+    def snapshot_state(self) -> dict:
+        """导出只读存储器内容."""
+        return {"data": base64.b64encode(bytes(self._data)).decode("ascii")}
+
+    def restore_state(self, state: dict) -> None:
+        """恢复只读存储器内容; 长度必须与当前容量一致."""
+        data = base64.b64decode(str(state["data"]), validate=True)
+        if len(data) != self.size:
+            raise ValueError("引导只读存储器容量与快照不一致")
+        self._data[:] = data
 
     def read(self, ofs: int, size: int) -> bytes:
         """读取自 ofs 起的 size 个字节; 超出本设备范围的部分以零字节填充."""
@@ -150,7 +162,7 @@ class DirectRam:
             ram_base,
         )
 
-        # PIE 装载偏移 — 固件按链接地址给出的取值落在 [pie_ofs_base,
+        # PIE 装载偏移: 固件按链接地址给出的取值落在 [pie_ofs_base,
         # pie_ofs_base + pie_ofs_size) 内的部分, 经 _pie_ofs_to_ram 换算为
         # RAM 偏移. 由 apply_pie_ofs 在装载固件时写入一次; 此后每一次 RAM 访问
         # 与加速执行引擎的每一轮都要读取它, 故不能留作装载函数内的局部量.
@@ -216,8 +228,8 @@ class DirectRam:
 
     @staticmethod
     def _addr_in_range(addr: int, size: int, base: int, extent: int) -> bool:
-        """判定区间 [*addr*, *addr* + *size*) 是否落在
-        [*base*, *base* + *extent*) 之内.
+        """判定区间 [addr, addr + size) 是否落在
+        [base, base + extent) 之内.
         """
         return base <= addr and addr + size <= base + extent
 
@@ -256,7 +268,7 @@ class DirectRam:
 
 
 class MainMem:
-    """主存访问路径 — RAM 与共享 L2 缓存, 不含内存映射设备.
+    """主存访问路径: RAM 与共享 L2 缓存, 不含内存映射设备.
 
     设备的描述符链与数据环位于客户 RAM 内, 设备经本对象的方法读写它们. 路由与
     Bus.read / Bus.write 的非设备分支一致; 设备 MMIO 由 Bus 按其设备表分派,
@@ -328,7 +340,7 @@ class Bus:
 
     def read_ulen(self, addr: int, len: int) -> int | None:
         ret = self.try_read(addr, len)
-        return int.from_bytes(ret, "little", signed=False) if ret else None
+        return read_le(ret) if ret else None
 
     read_u64 = partialmethod(read_ulen, len=8)
     read_u32 = partialmethod(read_ulen, len=4)
@@ -342,7 +354,7 @@ class Bus:
         l2_cache=None,  # L2Cache 实例或 None
     ) -> None:
         self._ram_direct = DirectRam(ram_size=ram_size, ram_base=ram_base)
-        # RAM 缓冲区别名 — 调试器、批量加载与加速执行引擎按同一 bytearray
+        # RAM 缓冲区别名: 调试器、批量加载与加速执行引擎按同一 bytearray
         # 直接读写
         self._ram = self._ram_direct.ram_buffer
         self._l2 = l2_cache
@@ -355,20 +367,20 @@ class Bus:
         # 引擎内发生的刷新经每轮结束时的写回使 Python 侧的两个 TLB 作废.
         self.tlb_flush_cnt = TlbFlushCounter()
 
-        # 设备查找缓存 — 按基址排序的 (base, end, device) 列表, 用于二分查找.
+        # 设备查找缓存: 按基址排序的 (base, end, device) 列表, 用于二分查找.
         # add_device 后置 None, 首次 _find_device 时重建.
         self._device_cache: list[tuple[int, int, Device]] | None = None
 
-        # 引导只读存储器 — 未注册时保持 None. 它同时位于设备表中, 由
+        # 引导只读存储器: 未注册时保持 None. 它同时位于设备表中, 由
         # add_boot_rom 登记.
         self._boot_rom: BootRom | None = None
 
-        # 存放映像的存储区间 — 每项为 (名称, 起址, 字节数). 主存在构造时登记,
-        # 引导只读存储器由 add_boot_rom 登记; 其余存储器，例如静态随机存取存储器
-        # 与闪存，注册时按同一形式登记. 调试器按这些区间判定符号文件能否部署到
-        # 给定的物理地址.
-        self._storage_intervals: list[tuple[str, int, int]] = [
-            ("主存", ram_base, ram_size),
+        # 存放映像的存储区间: 每项为名称与该区间的 AddrRange. 主存在构造时
+        # 登记, 引导只读存储器由 add_boot_rom 登记; 其余存储器，例如静态随机
+        # 存取存储器与闪存，注册时按同一形式登记. 区间范围判定与调试器的
+        # 区间列举均取自本表.
+        self._storage_ranges: list[tuple[str, AddrRange]] = [
+            ("主存", AddrRange(ram_base, ram_size)),
         ]
 
         # 若 L2 缓存存在, 注入 RAM 后端回调. L2 缓存只缓存 RAM, 不缓存设备.
@@ -431,7 +443,9 @@ class Bus:
         rom = BootRom(size)
         self.add_device(base_addr, rom)
         self._boot_rom = rom
-        self._storage_intervals.append(("引导只读存储器", base_addr, size))
+        self._storage_ranges.append(
+            ("引导只读存储器", AddrRange(base_addr, size))
+        )
         return rom
 
     def _find_device(self, addr: int) -> tuple[Device | None, int]:
@@ -443,7 +457,7 @@ class Bus:
             )
         cache = self._device_cache
 
-        # bisect_right — 找到第一个 base > addr 的位置
+        # bisect_right: 找到第一个 base > addr 的位置
         lo, hi = 0, len(cache)
         while lo < hi:
             mid = (lo + hi) // 2
@@ -520,7 +534,10 @@ class Bus:
     @property
     def storage_intervals(self) -> tuple[tuple[str, int, int], ...]:
         """返回存放映像的存储区间, 每项为 (名称, 起址, 字节数)."""
-        return tuple(self._storage_intervals)
+        return tuple(
+            (name, region.base_addr, region.size)
+            for name, region in self._storage_ranges
+        )
 
     def device_entries(self) -> tuple[tuple[int, Device], ...]:
         """按基址升序返回已注册设备的 (基址, 设备).
@@ -529,12 +546,20 @@ class Bus:
         """
         return tuple(sorted(self._devices.items()))
 
+    def is_accessible(self, addr: int, size: int) -> bool:
+        """判断区间 [addr, addr + size) 是否完整落在存储区间内.
+
+        存储区间包括主存与引导只读存储器; 区间跨出存储区间的边界或落在其余
+        地址空间内时返回 False.
+        """
+        return size >= 0 and any(
+            region.contains_range(addr, size)
+            for _name, region in self._storage_ranges
+        )
+
     def is_storage_range(self, addr: int, size: int) -> bool:
         """判断区间 [addr, addr + size) 是否完整落在某个存储区间内."""
-        return any(
-            base <= addr and addr + size <= base + extent
-            for _name, base, extent in self._storage_intervals
-        )
+        return self.is_accessible(addr, size)
 
     @property
     def ram_buffer(self) -> bytearray:
@@ -602,6 +627,26 @@ class Bus:
             self._l2.apply_device_write(addr, data)
         self._ram_direct.write(addr, data)
 
+    def load(self, addr: int, data: bytes) -> None:
+        """把数据装载到存储区间, 按目标区间分派写入路径.
+
+        区间必须完整落在某个存储区间内, 否则抛出 ValueError. 目标位于引导
+        只读存储器内时经 BootRom.load 写入, 其余写入主存.
+
+        Raises:
+            ValueError: 装载区间不在 RAM 或引导只读存储器的范围内.
+        """
+        if not self.is_accessible(addr, len(data)):
+            raise ValueError(
+                f"装载区间 [0x{addr:x}, 0x{addr + len(data):x})"
+                " 不在 RAM 或引导只读存储器的范围内"
+            )
+        rom = self._boot_rom
+        if rom is not None and rom.contains(addr):
+            rom.load(addr - rom.base_addr, data)
+            return
+        self.write_ram_direct(addr, data)
+
     def flush_l2(self) -> int:
         """将 L2 缓存中全部脏行回写到 RAM (bytearray).
 
@@ -642,7 +687,7 @@ class Bus:
         self._mem.write(addr, data)
 
     def try_read(self, addr: int, size: int) -> bytes:
-        """安全读取物理内存 — 读取不产生异常.
+        """安全读取物理内存: 读取不产生异常.
 
         本函数与 read() 是同一入口, 自身不捕获异常.
         未落入任何设备与 RAM 的地址由 read_ram_direct
@@ -660,7 +705,7 @@ class Bus:
         return self.read(addr, size)
 
     def try_write(self, addr: int, data: bytes) -> bool:
-        """安全写入物理内存 — 返回 bool 表示成功与否.
+        """安全写入物理内存: 返回 bool 表示成功与否.
 
         与 write() 的区别: 将设备/L2 缓存的异常转换为 False 返回值,
         调用方无需 try/except. 适用于回滚、内存补丁等尽力而为的场景.

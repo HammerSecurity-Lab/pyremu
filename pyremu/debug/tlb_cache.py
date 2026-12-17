@@ -3,9 +3,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""TlbCacheOps — TLB 与 L2 缓存的状态显示和刷新.
-
-依赖 DebuggerBase.
+"""
+TlbCacheOps: TLB 与 L2 缓存的状态显示和刷新.
 """
 
 from collections import Counter
@@ -25,18 +24,10 @@ class TlbCacheOps(SharedAttrs):
     _DEFAULT_TLB_LINES = 32
     _DEFAULT_CACHE_LINES = 64
 
-    # ----------------------------------------------------------
-    #  TLB 辅助
-    # ----------------------------------------------------------
-
     @staticmethod
     def _tlb_page_size(level: int) -> str:
         """把 TLB 层级转换为页大小标签."""
         return {0: "4K", 1: "2M", 2: "1G"}.get(level, f"Lv{level}")
-
-    # ----------------------------------------------------------
-    #  TLB 显示
-    # ----------------------------------------------------------
 
     @staticmethod
     def _fmt_tlb_counters(hits: int, misses: int) -> str:
@@ -139,10 +130,6 @@ class TlbCacheOps(SharedAttrs):
         if hint:
             self._console.print(hint)
 
-    # ----------------------------------------------------------
-    #  TLB 搜索
-    # ----------------------------------------------------------
-
     def _tlb_search(self, vpn: int) -> None:
         """在 ITLB / DTLB 中查找指定 VPN 并输出结果."""
         h = self.hart
@@ -163,18 +150,14 @@ class TlbCacheOps(SharedAttrs):
             if not found:
                 self._console.print(f"  [[cyan]{name}[/]] [dim]未命中[/]")
 
-    # ----------------------------------------------------------
-    #  TLB 命令
-    # ----------------------------------------------------------
-
     @seize_val_err("无效参数")
     def cmd_tlb(self, arg: str | None = None) -> None:
         """显示或查找 TLB 条目.
 
-        tlb             — 预览: 头 32 条 ITLB + DTLB
-        tlb -a          — 显示全部条目
-        tlb <vpn>       — 查找指定 VPN (hex: 0x...)
-        tlb <start>-<end> — 显示条目索引范围
+        tlb            : 预览: 头 32 条 ITLB + DTLB
+        tlb -a         : 显示全部条目
+        tlb <vpn>      : 查找指定 VPN (hex: 0x...)
+        tlb <start>-<end>: 显示条目索引范围
         """
         h = self.hart
         if arg is None:
@@ -223,10 +206,6 @@ class TlbCacheOps(SharedAttrs):
         h.note_tlb_flush()
         self._console.print(f"[dim]已刷新 ITLB + DTLB 中 VPN=0x{vpn:09x}[/]")
 
-    # ----------------------------------------------------------
-    #  缓存行格式化
-    # ----------------------------------------------------------
-
     @staticmethod
     def _hexdump_bytes(data: bytes, indent: str = "") -> str:
         """把字节数据转换为 hexdump 多行字符串."""
@@ -252,10 +231,6 @@ class TlbCacheOps(SharedAttrs):
             )
         preview = bytes(e.data[:16]).hex(" ")
         return meta + f"  data[:16]={preview}"
-
-    # ----------------------------------------------------------
-    #  缓存命令
-    # ----------------------------------------------------------
 
     def _parse_cache_args(
         self,
@@ -294,10 +269,10 @@ class TlbCacheOps(SharedAttrs):
     def cmd_cache(self, arg: str | None = None) -> None:
         """显示 L2 缓存状态.
 
-        cache               — 概览 + 前 64 条 valid 行 (预览)
-        cache <set>         — 指定 set 全部 valid 行 + 完整 hexdump
-        cache <set> <way>   — 指定 set/way, 含完整 64 B hexdump
-        cache <start>-<end> — set 范围, 预览模式
+        cache              : 概览 + 前 64 条 valid 行 (预览)
+        cache <set>        : 指定 set 全部 valid 行 + 完整 hexdump
+        cache <set> <way>  : 指定 set/way, 含完整 64 B hexdump
+        cache <start>-<end>: set 范围, 预览模式
         """
         l2 = self._emu.bus.l2
         if not isinstance(l2, L2Cache):

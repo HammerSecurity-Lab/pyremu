@@ -1,6 +1,53 @@
 //! TLB 的组相联布局、查找、插入与刷新.
 
 use super::*;
+use core::fmt;
+
+/// 单个 TLB 条目, 占 40 字节, 8 字节对齐.
+/// 布局由 FFI 锁定, 必须与 Python 侧 ``TlbEntry`` 的 ctypes 定义一致.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TlbEntry {
+	pub vpn: u64,
+	pub ppn: u64,
+	pub perm: u8,
+	pub level: u8,
+	pub valid: u8,
+	pub mdid: u64,
+	pub tlb_epoch: u32,
+	pub dirty: u8,
+	pub accessed: u8,
+	/// 插入条目时取自 satp 的 ASID. 查找时 asid 与条目 asid 均非零且不相等即未命中;
+	/// 条目 asid 为 0 时匹配任何地址空间.
+	pub asid: u16,
+}
+
+impl TlbEntry {
+	pub const fn empty() -> Self {
+		TlbEntry {
+			vpn: 0,
+			ppn: 0,
+			perm: 0,
+			level: 0,
+			valid: 0,
+			mdid: 0,
+			tlb_epoch: 0,
+			dirty: 0,
+			accessed: 0,
+			asid: 0,
+		}
+	}
+}
+
+impl fmt::Debug for TlbEntry {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(
+			f,
+			"TlbEntry(vpn={:#x} ppn={:#x} perm={} level={} v={})",
+			self.vpn, self.ppn, self.perm, self.level, self.valid
+		)
+	}
+}
 
 const fn tlb_sz() -> usize {
 	TLB_ENTRIES
@@ -9,10 +56,10 @@ const fn tlb_sz() -> usize {
 //  组相联结构
 
 /// 组相联的路数. 条目数组按组划分: 第 s 组的第 w 路位于 s + w * TLB_SETS.
-pub(super) const TLB_WAYS: usize = 4;
+pub(crate) const TLB_WAYS: usize = 4;
 
 /// 组数. 组号由页号的乘法散列高位给出, 故必须为 2 的整数次幂.
-pub(super) const TLB_SETS: usize = TLB_ENTRIES / TLB_WAYS;
+pub(crate) const TLB_SETS: usize = TLB_ENTRIES / TLB_WAYS;
 
 // 改动 mk/processor.mk 的 TLB_ENTRIES 时须同时满足: 为 2 的整数次幂, 且不小于
 // 路数. 在此于编译期检查, 不满足则编译失败.
@@ -31,14 +78,14 @@ const fn tlb_set_bits() -> u32 {
 /// 能被 512 整除, 直接取低位会使内核线性映射的连续超级页具有相同的组号,
 /// 组相联退化为直接映射.
 #[inline]
-pub(super) fn tlb_set(vpn: u64) -> usize {
+pub(crate) fn tlb_set(vpn: u64) -> usize {
 	const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
 	(vpn.wrapping_mul(GOLDEN) >> (64 - tlb_set_bits())) as usize
 }
 
 /// 第 s 组第 w 路的条目下标.
 #[inline]
-pub(super) const fn tlb_slot(set: usize, way: usize) -> usize {
+pub(crate) const fn tlb_slot(set: usize, way: usize) -> usize {
 	set + way * TLB_SETS
 }
 
@@ -85,7 +132,7 @@ pub enum TlbResult {
 /// - `Miss`: 没有匹配的条目.
 ///
 /// 只查看页号所映射的那一组内的 TLB_WAYS 个条目, 比较次数不随条目总数增长.
-#[inline]
+#[inline(always)]
 pub fn tlb_lookup(tlb: &mut [TlbEntry], vpn: u64, asid: u16) -> TlbResult {
 	let set = tlb_set(vpn);
 	for w in 0..TLB_WAYS {
@@ -187,4 +234,14 @@ pub fn tlb_flush_vpn(tlb: &mut [TlbEntry], vpn: u64) {
 	}
 }
 
-//  translate_va 的辅助函数: 有效特权级与权限检查
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::mem::{align_of, size_of};
+
+	#[test]
+	fn tlb_entry_size() {
+		assert_eq!(size_of::<TlbEntry>(), 40);
+		assert_eq!(align_of::<TlbEntry>(), 8);
+	}
+}

@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""压缩指令差分测试 — 每条 C 指令与其等效的非压缩指令在行为上必须一致.
+"""压缩指令差分测试: 每条 C 指令与其等效的非压缩指令在行为上必须一致.
 
 对每条 RV64C 指令, 按 RISC-V 规范构造正确的 16-bit 压缩编码,
 与等价的 32-bit 非压缩编码从相同初始状态执行, 比对全部 GPR (x0–x31)
@@ -363,7 +363,7 @@ class TestCompressedDifferential:
             (5, 0x8000_0000_0000_0000, 1),  # MSB shift, shamt[5]=0
             (2, 0xFFFF_FFFF_FFFF_FFFF, 31),  # max shamt[5]=0
             (0, 0, 31),  # zero shifted, shamt[5]=0
-            #  shamt >= 32 (bit12=1) — 之前错误地 reject 了这些编码
+            #  shamt >= 32 (bit12=1): 之前错误地 reject 了这些编码
             (1, 0x8000_0000_0000_0000, 32),  # shamt[5]=1
             (3, 0xF000_0000_0000_0000, 40),  # mid-range large shift
             (5, 0xFFFF_FFFF_FFFF_FFFF, 63),  # max shamt, shamt[5]=1
@@ -403,7 +403,7 @@ class TestCompressedDifferential:
     @pytest.mark.parametrize(
         "rd_creg,init_val,shamt",
         [
-            #  shamt < 32 (bit12=0) — 之前错误地 reject 了这些编码
+            #  shamt < 32 (bit12=0): 之前错误地 reject 了这些编码
             (1, 0x8000_0000_0000_0000, 4),  # small arithmetic shift
             (3, 0xFFFF_FFFF_FFFF_FFFF, 1),  # shift -1 by 1
             (5, 0x0F00_0000_0000_0000, 31),  # max shamt[5]=0
@@ -923,7 +923,7 @@ class TestCompressedDifferential:
     #  C.JALR (rs1≠0)  ←->  JALR ra, rs1, 0
     #  C2: funct3=100, bit12=1, rs2=0
     #  Note: C.JALR saves pc+2 to ra. JALR saves pc+4 to ra.
-    #  These WILL differ — skip x1 in GPR comparison.
+    #  These WILL differ: skip x1 in GPR comparison.
     # ===========================================================
     @pytest.mark.parametrize(
         "rs1,target",

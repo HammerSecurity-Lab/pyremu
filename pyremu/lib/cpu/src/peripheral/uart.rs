@@ -48,7 +48,7 @@ fn handle_uart_read(offset: u64, uart: &FfiUartCtx) -> Option<u64> {
 
 /// 向 eventfd 写 1 个计数; fd 无效时忽略.
 #[inline]
-fn notify_fd(fd: i32) {
+pub(crate) fn notify_fd(fd: i32) {
 	if fd < 0 {
 		return;
 	}

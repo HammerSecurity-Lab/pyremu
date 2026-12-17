@@ -3,6 +3,9 @@
 已完成的计划不再占用编号, 只按完成时间记一条结果; 细节见当年变更记录与提交。
 条目数量继续增长时, 可按 changelogs 与 known_issues 的方式按时间归档为多个文件。
 
+- 网络协议测试端点的启动快照 — 已完成 2026-12-17: `pyremu/snapshot/` 提供快照归档、平台指纹、设备状态与稀疏页恢复, 端点首次运行在装载器 `/init` 入口保存快照, 后续复用跳过固件与内核启动; 使用通用装载器时载荷 ELF 与运行期参数由结果盘决定, 不进入快照缓存键; 限时模糊测试的常驻 worker 每轮恢复快照并重建链路. 用例见
+  [tests/test_snapshot.py](../../tests/test_snapshot.py) 与
+  [tests/test_proto_diff/test_boot_snapshot.py](../../tests/test_proto_diff/test_boot_snapshot.py).
 - Svadu 与 A/D 位缺页语义 — 已完成 2026-12-03: 平台未声明 `svadu` 时 A=0 或
   写且 D=0 按对应缺页处理且不写页表, 声明 `svadu` 时保留硬件更新; TLB 条目
   按保存的 A/D 复核; 跨页写先翻译第二页, 只读第二页不产生部分写入; 默认

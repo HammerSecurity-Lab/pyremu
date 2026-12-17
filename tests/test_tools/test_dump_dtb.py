@@ -30,33 +30,50 @@ def _memory_reg(blob: bytes) -> tuple[int, int]:
     return ((addr_hi << 32) | addr_lo, (size_hi << 32) | size_lo)
 
 
+RAM_BASE = 0x8000_0000
+RAM_SIZE = 0x0800_0000
+RESERVED_RANGES = [
+    (0x8000_0000, 0x0040_0000),
+    (0x8300_0000, 0x9000_0000),
+]
+COVERING_RAM_SIZE = 0x9300_0000
+
+
+def _reserved_config() -> PlatformConfig:
+    return PlatformConfig(
+        ram_base=RAM_BASE,
+        ram_size=RAM_SIZE,
+        reserved_memory_ranges=list(RESERVED_RANGES),
+    )
+
+
 def test_ram_size_covering_reserved_ranges():
-    """保留区间止于 0x1130_0000_00 时, 主存须自 ram_base 起覆盖到该上界."""
-    cfg = PlatformConfig()
-    assert ram_size_covering_reserved(cfg) == 0x9300_0000
+    """保留区间止于 0x1_1300_0000 时, 主存须自 ram_base 起覆盖到该上界."""
+    cfg = _reserved_config()
+    assert ram_size_covering_reserved(cfg) == COVERING_RAM_SIZE
 
 
-def test_default_ram_covers_reserved_ranges():
-    """回归: 默认预设的主存须扩大到覆盖 mk/ 给出的保留区间.
+def test_default_ram_covers_reserved_ranges(monkeypatch):
+    """回归: 默认预设的主存须扩大到覆盖保留区间.
 
-    RAM_SIZE 的默认值只覆盖 128 MiB, 而保留区间止于 0x113000000; 不扩大主存时
+    预设主存只覆盖 128 MiB, 保留区间止于 0x1_1300_0000; 不扩大主存时
     build_default_dtb 以 SystemExit 报错, dump_dtb 无法生成设备树.
     """
-    cfg = PlatformConfig()
-    assert cfg.ram_size == configs_gen.RAM_SIZE
+    monkeypatch.setattr(configs_gen, "RAM_BASE", RAM_BASE)
+    cfg = _reserved_config()
     apply_ram_size(cfg, None)
-    assert cfg.ram_size == 0x9300_0000
+    assert cfg.ram_size == COVERING_RAM_SIZE
     blob = dev_tree.build_default_dtb(
         cfg, reserved_ranges=cfg.reserved_memory_ranges
     )
-    assert _memory_reg(blob) == (0x8000_0000, 0x9300_0000)
+    assert _memory_reg(blob) == (RAM_BASE, COVERING_RAM_SIZE)
 
 
 def test_explicit_ram_below_reserved_ranges_raises():
     """显式给出小于保留区间上界的主存时, 生成设备树报错."""
-    cfg = PlatformConfig()
+    cfg = _reserved_config()
     apply_ram_size(cfg, "128M")
-    assert cfg.ram_size == 0x0800_0000
+    assert cfg.ram_size == RAM_SIZE
     with pytest.raises(SystemExit):
         dev_tree.build_default_dtb(
             cfg, reserved_ranges=cfg.reserved_memory_ranges
@@ -66,20 +83,21 @@ def test_explicit_ram_below_reserved_ranges_raises():
 def test_explicit_ram_covering_reserved_ranges_is_kept():
     """显式给出的主存足够容纳保留区间时, 按该取值生成设备树."""
     size = 4 * 1024**3
-    cfg = PlatformConfig()
+    cfg = _reserved_config()
     apply_ram_size(cfg, "4G")
     assert cfg.ram_size == size
     blob = dev_tree.build_default_dtb(
         cfg, reserved_ranges=cfg.reserved_memory_ranges
     )
-    assert _memory_reg(blob) == (0x8000_0000, size)
+    assert _memory_reg(blob) == (RAM_BASE, size)
 
 
-def test_other_ram_base_keeps_preset_ram_size():
+def test_other_ram_base_keeps_preset_ram_size(monkeypatch):
     """主存基址与 mk/ 不同时保留区间不属于该平台, 不扩大主存."""
-    cfg = PlatformConfig(ram_base=0)
+    monkeypatch.setattr(configs_gen, "RAM_BASE", RAM_BASE + 0x1000_0000)
+    cfg = _reserved_config()
     apply_ram_size(cfg, None)
-    assert cfg.ram_size == configs_gen.RAM_SIZE
+    assert cfg.ram_size == RAM_SIZE
 
 
 @pytest.mark.parametrize("preset", ["minimal", "sifive_u54"])

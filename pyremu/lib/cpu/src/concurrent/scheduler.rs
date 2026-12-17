@@ -2,10 +2,10 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::clock::deliver_due_timers;
+use crate::consts::exit_reason;
+use crate::interrupt::clock::deliver_due_timers;
 use crate::peripheral::bus::BusCtx;
 use crate::shared::{monotonic_ns, IrqCtx, ModuleState, StopInfo};
-use crate::state::exit_reason;
 
 /// 唤醒所有已注册的 hart 线程.
 ///
@@ -18,7 +18,8 @@ pub(super) fn unpark_all_harts(clint: &IrqCtx) {
 	}
 	// 安全前提: ``hart_threads`` 由 ``run_harts`` 在线程全部创建后写入,
 	// 并在 ``join`` 之前保持有效; 本函数只在 ``run_harts`` 的生命周期内调用.
-	let slice = unsafe { std::slice::from_raw_parts(ptr, clint.harts.harts_num as usize) };
+	let slice =
+		unsafe { std::slice::from_raw_parts(ptr, clint.harts.harts_num as usize) };
 	for (hid, t) in slice.iter().enumerate() {
 		crate::shared::write_wake_fd(hid);
 		t.unpark();
@@ -53,7 +54,7 @@ pub(super) fn clock_loop(
 			// 空闲区间在 hart 恢复运行或本线程再次被唤醒时一次计入.
 			let ticks = now_wall.duration_since(base).as_nanos() as u64
 				* clint.timer.timebase_hz
-				/ crate::clock::NS_PER_SEC;
+				/ crate::interrupt::clock::NS_PER_SEC;
 			if ticks != 0 {
 				unsafe { &*clint.timer.mtime }.fetch_add(ticks, Ordering::Relaxed);
 			}

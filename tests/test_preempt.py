@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""短时间片抢占测试 — 验证抢占下进程交替执行与正确性."""
+"""短时间片抢占测试: 验证抢占下进程交替执行与正确性."""
 
 from unittest import mock
 
@@ -61,7 +61,7 @@ class TestPreemptPurePython:
     后者调用公开的 ``native_available()`` 判断加速执行是否可用, 该函数在装配
     阶段读取全局标志. patch ``native_available()`` 返回 False, 使
     ``NativeState.hart_states`` 保持 None, 故 ``run()`` 走纯 Python ``step()``
-    路径 — 无需触及私有库加载状态.
+    路径: 无需触及私有库加载状态.
     """
 
     def test_interleaved_pure_python(self):
@@ -81,7 +81,7 @@ class TestPreemptPurePython:
 
 
 class TestPreemptCorrectness:
-    """单独运行 fib/nqueen — 验证抢占下计算正确."""
+    """单独运行 fib/nqueen: 验证抢占下计算正确."""
 
     @pytest.mark.parametrize("n,expected", [(2, 1), (5, 5), (7, 13)])
     def test_fib_alone(self, n, expected):
@@ -98,7 +98,7 @@ class TestPreemptCorrectness:
             assert f"nq({n})={v}" in out, f"nq({n})={v} 未找到"
 
     def test_fib_nqueen_together(self):
-        """fib + nqueen 同时运行 — 基本正确性."""
+        """fib + nqueen 同时运行: 基本正确性."""
         _, loader = _make_kernel_emu("u_nqueen_entry", "u_fib_entry")
         out = loader.run(uart_input=b"7\n")
         assert "fib(7)=13" in out and "exit: code=0" in out

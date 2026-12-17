@@ -3,9 +3,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""MemoryOps — 虚拟/物理内存读写、地址解析、反汇编.
-
-依赖 DebuggerBase + SymLookupOps.
+"""
+MemoryOps: 虚拟/物理内存读写、地址解析、反汇编.
 """
 
 from rich.markup import escape
@@ -21,12 +20,12 @@ from pyremu.debug.disasm_view import (
 )
 from pyremu.debug.utils import read_pa_bytes, read_va_bytes
 from pyremu.disasm import disasm
-from pyremu.memory.consts import PTE_R, PTE_U, PTE_W, PTE_X
+from pyremu.memory.consts import PAGE_SIZE, PTE_R, PTE_U, PTE_W, PTE_X
 from pyremu.memory.mmu import sv39_walk
 from pyremu.nexus import decode_fields
 from pyremu.utils.mask import mask64
-from pyremu.utils.math import check_rv64_addr
-from pyremu.utils.str_aux import dye_hexdump, hex_addr
+from pyremu.utils.math import check_range, check_rv64_addr
+from pyremu.utils.type_aux.string import dye_hexdump, hex_addr
 from pyremu.utils.wrapper import seize_val_err
 
 # 计算反汇编首条指令与参照 PC 之间的距离时, 最多遍历的指令条数.
@@ -184,13 +183,27 @@ _TERMINATOR_KINDS = frozenset(
 class MemoryOps(SharedAttrs):
     """内存访问和反汇编."""
 
+    def _require_addr(self, addr: int, what: str = "地址") -> bool:
+        """地址在 RV64 范围内时返回真; 否则输出错误并返回假."""
+        if check_rv64_addr(addr):
+            return True
+        self._err(f"{what} {addr:#x} 超出 RV64 范围")
+        return False
+
+    def _require_size(self, size: int) -> bool:
+        """单次读取的字节数在 [1, PAGE_SIZE] 内时返回真, 否则报错."""
+        if check_range(size, 1, PAGE_SIZE):
+            return True
+        self._err(f"size 需在 1-{PAGE_SIZE} 之间")
+        return False
+
     def _try_read_va(self, va: int, size: int) -> bytes | None:
         """从虚拟地址读取内存, 自动完成 VA 到 PA 的翻译."""
         return read_va_bytes(self._emu.bus, self.hart, va, size)
 
     def _try_read_pa(self, pa: int, size: int) -> bytes | None:
         """从物理地址读取内存."""
-        if size <= 0 or size > 4096:
+        if not check_range(size, 1, PAGE_SIZE):
             return None
         return read_pa_bytes(self._emu.bus, pa, size)
 
@@ -200,7 +213,7 @@ class MemoryOps(SharedAttrs):
         size: int,
     ) -> tuple[int, bytes] | None:
         """尝试 VA 读取并返回翻译后的 PA."""
-        if size <= 0 or size > 4096:
+        if not check_range(size, 1, PAGE_SIZE):
             return None
         hart = self.hart
         if hart.mmu_mode == 0 or hart.mode == RiscvMode.M:
@@ -240,8 +253,7 @@ class MemoryOps(SharedAttrs):
             if v is None:
                 self._err(f"无法解析地址: {addr}")
                 return
-            if not check_rv64_addr(v):
-                self._err(f"PC {v:#x} 超出 RV64 范围")
+            if not self._require_addr(v, "PC"):
                 return
             self._warn_pc_if_suspect(h, v)
             old, h.pc = h.pc, v
@@ -369,8 +381,7 @@ class MemoryOps(SharedAttrs):
         if inst_count <= 0 or inst_count > 512:
             self._err("指令数需在 1-512 之间")
             return
-        if not check_rv64_addr(addr):
-            self._err(f"地址 {addr:#x} 超出 RV64 范围")
+        if not self._require_addr(addr):
             return
         if addr & 1:
             orig = addr
@@ -556,8 +567,7 @@ class MemoryOps(SharedAttrs):
         if va is None:
             self._err(f"无法解析地址: {addr_str}")
             return None
-        if not check_rv64_addr(va):
-            self._err(f"地址 {va:#x} 超出 RV64 范围")
+        if not self._require_addr(va):
             return None
         if self.hart.mmu_mode == 0:
             self._err(
@@ -607,7 +617,7 @@ class MemoryOps(SharedAttrs):
             )
             return None
         # sv39_walk 返回 PPN (非 PA); 用页大小计算完整物理地址.
-        # 注: 不走 _try_read_va_forced — 后者在 M-mode 下会将 VA 当作
+        # 注: 不走 _try_read_va_forced: 后者在 M-mode 下会将 VA 当作
         # PA (Bare 翻译) 返回, 对 S-mode 内核 VA 会读到错误物理地址.
         page_mask = page_size - 1
         first_pa = mask64(((ppn << 12) | (va & page_mask)))
@@ -724,11 +734,7 @@ class MemoryOps(SharedAttrs):
             self._err(f"无法解析地址: {addr_str}")
             return
         size = int(size_str, 0)
-        if size <= 0 or size > 4096:
-            self._err("size 需在 1-4096 之间")
-            return
-        if not check_rv64_addr(addr):
-            self._err(f"地址 {addr:#x} 超出 RV64 范围")
+        if not self._require_size(size) or not self._require_addr(addr):
             return
         data = self._try_read_pa(addr, size)
         if data is None:
@@ -743,11 +749,7 @@ class MemoryOps(SharedAttrs):
             self._err(f"无法解析地址: {addr_str}")
             return
         size = int(size_str, 0)
-        if size <= 0 or size > 4096:
-            self._err("size 需在 1-4096 之间")
-            return
-        if not check_rv64_addr(va):
-            self._err(f"地址 {va:#x} 超出 RV64 范围")
+        if not self._require_size(size) or not self._require_addr(va):
             return
         if self.hart.mmu_mode == 0:
             self._err("satp 未使能 (Bare 模式), vmem 无可用翻译; 请用 mem")

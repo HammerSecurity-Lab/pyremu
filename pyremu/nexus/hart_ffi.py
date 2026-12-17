@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import ctypes
+from enum import IntEnum
 import struct
 
 from pyremu.core.priv_defs import RiscvMode
@@ -33,18 +34,21 @@ _IMSIC_PACK_BYTES = 64 * 4
 # 第 0 个字中对应 S 模式与 M 模式软件中断的位, 不属于外部中断.
 _IMSIC_IPI_WORD0_MASK = (1 << 1) | (1 << 3)
 
-# 加速执行的退出原因, 取值必须与 Rust 侧一致
-EXIT_NORMAL = 0
-EXIT_TRAP = 1
-EXIT_MMIO = 2
-EXIT_ECALL = 3
-EXIT_EBREAK = 4
-EXIT_WFI_WAIT = 5
-# 取指的目标物理地址不属于主存: 引擎只从主存读取指令字节, 本轮退出后由 Python
-# 取指; 目标属于设备内存范围时读取设备的存储, 属于空洞时投递访问故障
-EXIT_NOT_MAINRAM = 6
-EXIT_BREAKPOINT = 7
-EXIT_TIMEOUT = 8
+
+class ExitReason(IntEnum):
+    """加速执行的退出原因, 取值必须与 Rust 侧一致."""
+
+    NORMAL = 0
+    TRAP = 1
+    MMIO = 2
+    ECALL = 3
+    EBREAK = 4
+    WFI_WAIT = 5
+    # 取指的目标物理地址不属于主存: 引擎只从主存读取指令字节, 本轮退出后由
+    # Python 取指; 目标属于设备内存范围时读取设备的存储, 属于空洞时投递访问故障
+    NOT_MAINRAM = 6
+    BREAKPOINT = 7
+    TIMEOUT = 8
 
 
 def _has_ext_interrupt(eip: list[int]) -> int:
@@ -70,11 +74,6 @@ def _merge_eip(
     return [
         e | (c & ~p) for e, c, p in zip(engine_words, current, before_words)
     ]
-
-
-def mode_from_u8(raw: int) -> RiscvMode:
-    """把线格式中的 u8 特权级取值转换为 RiscvMode, 未知取值按 M 模式处理."""
-    return _MODE_FROM_U8.get(raw, RiscvMode.M)
 
 
 class HartFfiOps:
@@ -164,7 +163,7 @@ class HartFfiOps:
         self.csrs["mideleg"].val = state.mideleg
 
         self.pc = state.pc
-        self.mode = mode_from_u8(state.mode)
+        self.mode = _MODE_FROM_U8.get(state.mode, RiscvMode.M)
         self._mmu_mode = state.mmu_mode
 
         self._reservation_valid = state.reservation_valid != 0

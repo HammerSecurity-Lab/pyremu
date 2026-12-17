@@ -58,7 +58,6 @@ def is_loopback_host(host: str) -> bool:
 
 def resolve_bind_host(
     host: str | None,
-    *,
     is_explicit: bool = False,
 ) -> str:
     """给出监听地址; 非回环地址必须由调用方显式请求.

@@ -16,25 +16,25 @@ long tee_ioctl_create(unsigned long arg);
 long tee_ioctl_enter(unsigned long arg);
 
 /* TEE_IOC_GET_ID */
-long tee_ioctl_get_id(unsigned long arg);
+long tee_ioctl_get_enclave_id(unsigned long arg);
 
 /* TEE_IOC_GET_MEM */
-long tee_ioctl_get_mem(unsigned long arg);
+long tee_ioctl_get_available_mem(unsigned long arg);
 
 /* TEE_IOC_GET_CAPACITY */
-long tee_ioctl_get_cap(unsigned long arg);
+long tee_ioctl_get_capacity(unsigned long arg);
 
 /* TEE_IOC_TA_BATCH_BEGIN */
-long tee_ioctl_ta_batch(unsigned long arg);
+long tee_ioctl_as_one_begin(unsigned long arg);
 
 /* TEE_IOC_TA_ADD */
-long tee_ioctl_ta_add(unsigned long arg);
+long tee_ioctl_as_one_add(unsigned long arg);
 
 /* TEE_IOC_TA_QUERY */
-long tee_ioctl_ta_query(unsigned long arg);
+long tee_ioctl_as_one_query(unsigned long arg);
 
 /* TEE_IOC_ENTER_BATCH */
-long tee_ioctl_enter_batch(unsigned long arg);
+long tee_ioctl_as_one_enter(unsigned long arg);
 
 /* TEE_IOC_GET_SHARED_CODE */
 long tee_ioctl_get_shared_code(unsigned long arg);

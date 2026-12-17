@@ -89,8 +89,8 @@ bsp/sittim/modules/biometric/
 ## 数据通路与中断
 
 - 采用中断时, 按 `net` 的路径由 M 模式接管器件中断并转交飞地, 见
-  [net_irq.c](../../bsp/custom-opensbi/lib/enclave_ext/sec_io/net_irq.c) 与
-  [net_pmp.c](../../bsp/custom-opensbi/lib/enclave_ext/sec_io/net_pmp.c). 若多数器件
+  [net_irq.c](../../bsp/firm/custom-opensbi/lib/enclave_ext/sec_io/net_irq.c) 与
+  [net_pmp.c](../../bsp/firm/custom-opensbi/lib/enclave_ext/sec_io/net_pmp.c). 若多数器件
   只有轮询模式, 则在模块内按调度节拍轮询寄存器, 不新增中断路径.
 - 每个器件占一段 PMP 窗口, 基址与长度按器件给出; 设备树节点由平台配置声明.
 - 驱动在飞地内完成寄存器初始化与复位, 宿主不参与采集过程.

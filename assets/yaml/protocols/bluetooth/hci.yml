@@ -1,0 +1,22 @@
+# HCI over H4 的 ACL/事件公共头部.
+name: hci
+endian: le
+container: [hci]
+min_size: 1
+fields:
+  - {name: packet_type, size: 1}
+  - name: handle_flags
+    size: 2
+    internal: true
+    when: "packet_type == 2"
+    bitfields:
+      - {name: handle, bits: 12, key: handle}
+      - {name: pb, bits: 2, key: pb}
+      - {name: bc, bits: 2, key: bc}
+  - {name: data_length, size: 2, when: "packet_type == 2"}
+next:
+  field: packet_type
+  map:
+    2: l2cap
+derived:
+  - {field: data_length, value: "max(frame_length - start - 5, 0)"}

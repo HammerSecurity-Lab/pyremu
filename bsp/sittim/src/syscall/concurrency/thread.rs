@@ -37,7 +37,7 @@ use crate::mem;
 use crate::syscall::concurrency::{futex, proc, timer};
 use crate::syscall::types::Timespec;
 use crate::syscall::{EAGAIN, EFAULT, EINVAL, ENOMEM};
-use crate::trap::frame::{A0, TP, TrapGprs};
+use crate::trap::frame::{A0, SP, TP, TrapGprs};
 
 /// 汇编 SAVE_CONTEXT 的陷态栈帧大小, 264 字节。
 pub const TRAP_FRAME_SIZE: u64 = 264;
@@ -439,6 +439,7 @@ pub fn clone_handler(
 		if (flags & CLONE_SETTLS) != 0 {
 			cf.regs[TP] = tls;
 		}
+		cf.regs[SP] = stack;
 		cf.sp_before_trap = stack;
 	}
 
@@ -619,6 +620,7 @@ pub fn spawn_process_thread(
 		ptr::copy_nonoverlapping(gprs as *const TrapGprs, dst, 1);
 		let cf = &mut *dst;
 		cf.regs[A0] = 0;
+		cf.regs[SP] = usp;
 		cf.sp_before_trap = usp;
 	}
 
@@ -664,6 +666,7 @@ pub fn spawn_exec_thread(
 	let dst = frame_base(child) as *mut TrapGprs;
 	unsafe {
 		ptr::write_bytes(dst as *mut u8, 0, TRAP_FRAME_SIZE as usize);
+		(*dst).regs[SP] = usp;
 		(*dst).sp_before_trap = usp;
 	}
 

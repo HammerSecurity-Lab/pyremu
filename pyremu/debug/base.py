@@ -3,7 +3,7 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
-"""DebuggerBase — 调试器核心: 共享状态初始化、hart 访问、输出、信号处理."""
+"""DebuggerBase: 调试器核心: 共享状态初始化、hart 访问、输出、信号处理."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from pyremu.core.registers import (
 )
 from pyremu.core.trap_def import trap_cause_name
 from pyremu.debug.attrs import SharedAttrs
+from pyremu.debug.dispatch import COMMAND_NAMES
 from pyremu.debug.types import (
     Breakpoint,
     HartSnapshot,
@@ -40,7 +41,7 @@ from pyremu.debug.types import (
 )
 from pyremu.emulator import Emulator
 from pyremu.utils.parse_bin import FirmwareImage
-from pyremu.utils.str_aux import hex_addr
+from pyremu.utils.type_aux.string import hex_addr
 
 # 未配置路径时使用的文件名, 位于用户主目录下.
 HISTORY_FILE_NAME = ".pyremu_history"
@@ -86,7 +87,7 @@ def trim_history(max_entries: int = 10000) -> None:
 
 
 class DebuggerBase(SharedAttrs):
-    """调试器核心基类 — 初始化所有共享状态, 提供输出和信号处理.
+    """调试器核心基类: 初始化所有共享状态, 提供输出和信号处理.
 
     各功能域作为独立的操作类通过多重继承组合; 本类必须在 MRO 最后 (最右侧)
     以确保 ``__init__`` 优先初始化所有属性.
@@ -103,10 +104,9 @@ class DebuggerBase(SharedAttrs):
     def __init__(
         self,
         emulator: Emulator,
+        backend: TargetBackend,
         hart_id: int = 0,
         image: FirmwareImage | None = None,
-        *,
-        backend: TargetBackend,
     ) -> None:
         self._emu: Emulator = emulator
         self._backend: TargetBackend = backend
@@ -116,10 +116,6 @@ class DebuggerBase(SharedAttrs):
 
         # 外部调试符号
         self._init_symbol_state()
-
-        self._running: bool = False
-        self._sigint_count: int = 0
-        self._terminated: bool = False
 
         self._snapshot: HartSnapshot | None = None
         self._mem_changes: list[MemoryChange] = []
@@ -138,8 +134,6 @@ class DebuggerBase(SharedAttrs):
 
         # 写监控
         self._watch_ranges: list[tuple[int, int]] = []
-        self._watch_hit: tuple[int, int, int, bytes] | None = None
-        self._watch_installed: bool = False
 
         # 栈帧
         self._stack_frames: list[StackFrame] = []
@@ -148,10 +142,10 @@ class DebuggerBase(SharedAttrs):
         # prompt_toolkit REPL
         self._history: FileHistory = FileHistory(str(history_file_path()))
         trim_history(max_entries=10000)
-        self._completer: WordCompleter = self._build_completer()
+        completer: WordCompleter = self._build_completer()
         self._session: PromptSession[str] = PromptSession(
             history=self._history,
-            completer=self._completer,
+            completer=completer,
             style=Style.from_dict(
                 {
                     "prompt": "#00aa00 bold",
@@ -205,7 +199,7 @@ class DebuggerBase(SharedAttrs):
         raise KeyboardInterrupt
 
     def _sigint_run(self, _signum: int, _frame) -> None:
-        self._console.print("\n暂停请求 — 当前指令完成后回到 REPL")
+        self._console.print("\n暂停请求: 当前指令完成后回到 REPL")
         with suppress(Exception):
             self._emu.notify_processor()
 
@@ -229,61 +223,7 @@ class DebuggerBase(SharedAttrs):
             self._emu._termio.start()
 
     def _build_completer(self) -> WordCompleter:
-        words: list[str] = [
-            "s",
-            "step",
-            "c",
-            "continue",
-            "r",
-            "run",
-            "undo",
-            "rollback",
-            "restart",
-            "b",
-            "bp",
-            "regs",
-            "gpr",
-            "reg",
-            "set",
-            "w",
-            "csr",
-            "csrw",
-            "pc",
-            "mode",
-            "mstatus",
-            "tlb",
-            "tlbflush",
-            "cache",
-            "satp",
-            "pt",
-            "mem",
-            "vmem",
-            "status",
-            "info",
-            "symbols",
-            "sym",
-            "bins-info",
-            "disk-info",
-            "chdir",
-            "ls",
-            "load",
-            "detail",
-            "rm",
-            "disasm",
-            "vdisasm",
-            "stack",
-            "show",
-            "bt",
-            "frame",
-            "f",
-            "hart",
-            "h",
-            "help",
-            "?",
-            "q",
-            "quit",
-            "exit",
-        ]
+        words: list[str] = list(COMMAND_NAMES)
         for r in register_gpr():
             words.append(r.name)
             if r.alias:
@@ -312,7 +252,7 @@ class DebuggerBase(SharedAttrs):
         """主交互循环."""
         self._enter_repl_mode()
         banner = (
-            f"[bold]pyremu rvdbg[/] — "
+            f"[bold]pyremu rvdbg[/]: "
             f"{self._emu.harts_num} hart(s), "
             f"RAM {hex_addr(self._emu.bus._ram_base)}-"
             f"{hex_addr(self._emu.bus._ram_end)}, "
@@ -323,7 +263,6 @@ class DebuggerBase(SharedAttrs):
         self._console.print(f"\n{banner}")
         self._console.print("输入 'help' 查看可用命令, '(enter)' 重复上一条.\n")
 
-        self._running = False
         while True:
             try:
                 prompt = (

@@ -370,7 +370,7 @@ class TestStimecmpClintSync:
         """写 stimecmp CSR 不影响 CLINT mtimecmp (独立比较器)."""
         # Set mtimecmp directly (simulating OpenSBI)
         self.clint.set_mtimecmp(0, 0xFFFF_FFFF_FFFF_FFFF)
-        # Write stimecmp — must NOT overwrite mtimecmp
+        # Write stimecmp: must NOT overwrite mtimecmp
         hart.write_csr(0x14D, 0x12345_6789_ABCD)
         assert self.clint._mtimecmp[0] == 0xFFFF_FFFF_FFFF_FFFF, (
             "stimecmp 写入后 CLINT mtimecmp 应保持不变 (独立比较器)"
@@ -398,7 +398,7 @@ class TestStimecmpClintSync:
     def test_clint_check_interrupt_uses_mtimecmp_not_stimecmp(self, hart):
         """CLINT.check_interrupt 的 MTIP 仅取决于 mtimecmp,
         不取决于 stimecmp."""
-        # Set stimecmp far in the "past" — MTIP should NOT fire
+        # Set stimecmp far in the "past": MTIP should NOT fire
         hart.write_csr(0x14D, 100)
         self.clint.set_mtimecmp(0, 0xFFFFFFFF_FFFFFFFF)  # far future
         self.clint.tick(200)

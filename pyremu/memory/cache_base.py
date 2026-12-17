@@ -37,7 +37,7 @@ class ReplacementPolicy(Enum):
 
 @dataclass
 class CacheLineBase:
-    """缓存行基类 — TLB 条目和各级缓存行共用.
+    """缓存行基类: TLB 条目和各级缓存行共用.
 
     子类可添加自己的字段, 如 TLB 的 level/perm, L2 缓存的 mesi/line_data.
     """
@@ -75,7 +75,7 @@ class CacheBase(ABC):
         self._entries: list[CacheLineBase] = [
             self._make_line() for _ in range(num_entries)
         ]
-        self._clock: int = 0  # 全局访问计数 — LRU 用
+        self._clock: int = 0  # 全局访问计数: LRU 用
         self._fifo_ptr: int = 0  # FIFO 写入指针
         self._hits: int = 0
         self._misses: int = 0
@@ -146,7 +146,6 @@ class CacheBase(ABC):
             for i, entry in enumerate(self._entries):
                 if not self._is_valid(entry):
                     return i
-            # 全部有效 — 找最久未使用的
             oldest_idx = 0
             oldest_time = self._entries[0].last_access
             for i, entry in enumerate(self._entries):
@@ -216,7 +215,7 @@ class CacheBase(ABC):
         self._tag_to_idx.clear()
 
     def flush_by_mdid(self, mdid: int) -> int:
-        """按内存域 ID 刷新缓存条目 — 抗侧信道.
+        """按内存域 ID 刷新缓存条目: 抗侧信道.
 
         遍历全部条目, 将 mdid 匹配的有效条目回写并失效.
         同步维护 _tag_to_idx 快速查找索引.
@@ -243,12 +242,12 @@ class CacheBase(ABC):
 
     @property
     def hits(self) -> int:
-        """命中次数 — 查找得到有效条目 (含权限检查未通过的条目)."""
+        """命中次数: 查找得到有效条目 (含权限检查未通过的条目)."""
         return self._hits
 
     @property
     def misses(self) -> int:
-        """未命中次数 — 查找未得到有效条目."""
+        """未命中次数: 查找未得到有效条目."""
         return self._misses
 
     @property

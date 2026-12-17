@@ -2,11 +2,11 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""共享属性声明 — 供 Pylance 理解各操作类之间的跨类引用.
+"""共享属性声明: 供 Pylance 理解各操作类之间的跨类引用.
 
 各操作类继承此类以获得:
-1. 属性类型标注 — 跨操作类共享的所有实例属性
-2. ``__getattr__`` — 告诉静态分析器任何未在本类中定义的属性访问都是合法的
+1. 属性类型标注: 跨操作类共享的所有实例属性
+2. ``__getattr__``: 告诉静态分析器任何未在本类中定义的属性访问都是合法的
    (由其他操作类在最终 ``Debugger`` 类中提供)
 
 ``__getattr__`` 定义了所有跨操作类方法调用的"无限制访问"语义,
@@ -21,7 +21,6 @@ from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
-    from prompt_toolkit.completion import WordCompleter
     from prompt_toolkit.history import FileHistory
     from rich.console import Console
 
@@ -57,10 +56,6 @@ class SharedAttrs:
     _sym_mods: list[SymMod]
     _sym_next_order: int
 
-    _running: bool
-    _sigint_count: int
-    _terminated: bool
-
     _snapshot: HartSnapshot | None
     _mem_changes: list[MemoryChange]
     _instr_count: int
@@ -84,14 +79,11 @@ class SharedAttrs:
     _prev_instr_csr_addr: int
 
     _watch_ranges: list[tuple[int, int]]
-    _watch_hit: tuple[int, int, int, bytes] | None
-    _watch_installed: bool
 
     _stack_frames: list[StackFrame]
     _current_frame_idx: int
 
     _history: FileHistory
-    _completer: WordCompleter
     _session: PromptSession
 
     _MODE_COLORS: dict[str, str]

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-LICENSE-IDENTIFIER: MIT
 
-"""测试 pyremu.debug.breakpoint — 断点设置/命中检查."""
+"""测试 pyremu.debug.breakpoint: 断点设置/命中检查."""
 
 import sys
 
@@ -80,7 +80,7 @@ class _TestBpDbg(DbgTestBase, BreakpointOps):
 
 
 def _make_bpdbg():
-    emu = Emulator(prog_cnt=0x1000)
+    emu = Emulator(ram_size=0x10000, ram_base=0, prog_cnt=0x1000)
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestBpDbg(emu)
 
@@ -399,7 +399,7 @@ class TestDispatchBp:
 
 
 class TestBpConditionParse:
-    """条件断点解析回归 — 数值曾误入比较符槽位或粘连在寄存器名上."""
+    """条件断点解析回归: 数值曾误入比较符槽位或粘连在寄存器名上."""
 
     @staticmethod
     def _conds(dbg) -> tuple:
@@ -431,7 +431,7 @@ class TestBpConditionParse:
         assert self._conds(dbg) == ("csr", "sepc", "<", 0x1000)
 
     def test_addr_bp_with_condition(self):
-        """地址断点附带条件 — 用于钉住 M 模式 trap 入口的特定 mepc."""
+        """地址断点附带条件: 用于钉住 M 模式 trap 入口的特定 mepc."""
         dbg = _make_bpdbg()
         dbg.cmd_bp_set("0x80000428 if csr mepc == 0xffffffe000001000")
         assert len(dbg._breakpoints) == 1
@@ -714,7 +714,7 @@ class TestCmdBreakpoint:
         # mtvec 初始值为 0, 条件 mtvec==0 -> CSR 写指令触发检查
         dbg._dispatch(["bp", "if", "csr", "mtvec", "==", "0"])
         dbg.hart.pc = 0x1000
-        # csrrw x0, mtvec, x1 — 写 x1=0 到 mtvec (保持 0)
+        # csrrw x0, mtvec, x1: 写 x1=0 到 mtvec (保持 0)
         csr_instr = (0x305 << 20) | (1 << 15) | (1 << 12) | (0 << 7) | 0x73
         dbg._emu.bus.write(0x1000, csr_instr.to_bytes(4, "little"))
         hit = dbg._check_breakpoints(dbg.hart, 0x1000, csr_instr)
@@ -725,7 +725,7 @@ class TestCmdBreakpoint:
         dbg = make_test_dbg()
         dbg._dispatch(["bp", "if", "csr", "mtvec", "==", "0x4a8"])
         dbg.hart.pc = 0x1000
-        # csrrw x0, mtvec, x1 — 写 x1=0 到 mtvec, 但 0 != 0x4a8
+        # csrrw x0, mtvec, x1: 写 x1=0 到 mtvec, 但 0 != 0x4a8
         csr_instr = (0x305 << 20) | (1 << 15) | (1 << 12) | (0 << 7) | 0x73
         dbg._emu.bus.write(0x1000, csr_instr.to_bytes(4, "little"))
         hit = dbg._check_breakpoints(dbg.hart, 0x1000, csr_instr)
@@ -760,12 +760,12 @@ class TestCmdBreakpoint:
         ],
     )
     def test_cond_bp_operators(self, op, val, expect_hit):
-        """条件断点运算符: == != < > — 用 a0 (x10) 验证."""
+        """条件断点运算符: == != < >: 用 a0 (x10) 验证."""
         dbg = make_test_dbg()
         # a0 初始值为 0
         dbg._dispatch(["bp", "if", "reg", "a0", op, str(val)])
         dbg.hart.pc = 0x1000
-        # ADDI a0, x0, 0 — 写 a0=0, rd=a0 (x10), 预过滤器放行
+        # ADDI a0, x0, 0: 写 a0=0, rd=a0 (x10), 预过滤器放行
         addi_instr = (0 << 20) | (0 << 15) | (0 << 12) | (10 << 7) | 0x13
         dbg._emu.bus.write(0x1000, addi_instr.to_bytes(4, "little"))
         hit = dbg._check_breakpoints(dbg.hart, 0x1000, addi_instr)
@@ -778,7 +778,7 @@ class TestCmdBreakpoint:
         dbg.hart.write_gpr(5, 0x42)
         dbg._dispatch(["bp", "if", "reg", "t0", "==", "0x42"])
         dbg.hart.pc = 0x1000
-        # ADDI t0, x0, 0 — 写 t0=0 (与 0x42 不匹配, 但指令 rd=t0 会触发检查)
+        # ADDI t0, x0, 0: 写 t0=0 (与 0x42 不匹配, 但指令 rd=t0 会触发检查)
         addi_instr = (0 << 20) | (0 << 15) | (0 << 12) | (5 << 7) | 0x13
         dbg._emu.bus.write(0x1000, addi_instr.to_bytes(4, "little"))
         hit = dbg._check_breakpoints(dbg.hart, 0x1000, addi_instr)
@@ -790,7 +790,7 @@ class TestCmdBreakpoint:
         dbg._bp_mode = "async"
         dbg._dispatch(["bp", "if", "csr", "mtvec", "==", "0"])
         dbg.hart.pc = 0x1000
-        # csrrw x0, mtvec, x1 — 写 mtvec, CSR 指令触发条件检查
+        # csrrw x0, mtvec, x1: 写 mtvec, CSR 指令触发条件检查
         csr_instr = (0x305 << 20) | (1 << 15) | (1 << 12) | (0 << 7) | 0x73
         dbg._emu.bus.write(0x1000, csr_instr.to_bytes(4, "little"))
         hit = dbg._check_breakpoints(dbg.hart, 0x1000, csr_instr)

@@ -1,8 +1,11 @@
 //! 设备地址区间与统一设备入口.
 
 pub mod bus;
+pub mod serial;
+pub mod spi;
 pub mod uart;
 pub mod virtio;
+pub mod virtio_net;
 
 use crate::ffi::DevAddrInfo;
 
@@ -19,13 +22,22 @@ pub struct DevCtx {
 
 impl DevCtx {
 	/// 查找 pa 所属的设备区间.
+	///
+	/// 区间表由 Python 侧按基址升序排列且互不重叠, 故用二分查找.
 	pub fn find(&self, pa: u64) -> Option<&DevAddrInfo> {
 		if self.addrs.is_null() {
 			return None;
 		}
-		for i in 0..self.num as usize {
-			let d = unsafe { &*self.addrs.add(i) };
-			if pa >= d.base && pa < d.end {
+		let mut lo = 0usize;
+		let mut hi = self.num as usize;
+		while lo < hi {
+			let mid = lo + (hi - lo) / 2;
+			let d = unsafe { &*self.addrs.add(mid) };
+			if pa < d.base {
+				hi = mid;
+			} else if pa >= d.end {
+				lo = mid + 1;
+			} else {
 				return Some(d);
 			}
 		}

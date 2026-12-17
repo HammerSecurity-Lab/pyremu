@@ -19,7 +19,7 @@ BraceWrapping:
   AfterClass: false
   AfterFunction: false
   IndentBraces: false
-# BreakBeforeBinaryOperators: None
+BreakBeforeBinaryOperators: None
 BreakAfterReturnType: Automatic
 BreakStringLiterals: false
 BreakAfterAttributes: Always

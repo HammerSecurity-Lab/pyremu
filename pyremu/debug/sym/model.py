@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from pyremu.utils.file_ops import FileFlags
 from pyremu.utils.mask import mask64
 
 if TYPE_CHECKING:
@@ -20,18 +21,14 @@ SPACE_PA = "pa"
 SPACE_VA = "va"
 
 
-@dataclass
-class SymAvailItem:
+@dataclass(frozen=True, kw_only=True)
+class SymAvailItem(FileFlags):
     """候选目录中的一行, 即 sym ls 的一项."""
 
     number: int
     name: str
     path: str
-    size: int
-    is_readable: bool
     is_loaded: bool
-    is_writable: bool = False
-    is_executable: bool = False
 
 
 @dataclass

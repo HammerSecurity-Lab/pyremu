@@ -15,21 +15,12 @@ from pyremu.emulator import Emulator
 from pyremu.utils.parse_bin import FirmwareImage, parse_firmware
 from tests.conftest import make_test_emu
 
-# ------------------------------------------------------------
-#  ANSI escape code stripping
-# ------------------------------------------------------------
-
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _strip_ansi(text: str) -> str:
     """Strip ANSI escape codes from *text* (used by hart-coloured output)."""
     return _ANSI_RE.sub("", text)
-
-
-# ------------------------------------------------------------
-#  模块级固件缓存 — 避免每个测试重复解析 ELF
-# ------------------------------------------------------------
 
 
 @functools.cache
@@ -42,11 +33,6 @@ _LOTTERY_ELF = path_join(examed_elf_dir(), "lottery_boot.elf")
 _LOTTERY_CYCLES = 1000
 
 
-# ------------------------------------------------------------
-#  输出捕获
-# ------------------------------------------------------------
-
-
 class _Capture:
     """捕获 UART 输出行的简单回调."""
 
@@ -55,11 +41,6 @@ class _Capture:
 
     def __call__(self, text: str) -> None:
         self.lines.append(text)
-
-
-# ------------------------------------------------------------
-#  辅助
-# ------------------------------------------------------------
 
 
 def _run_lottery(emu: Emulator, cycles: int = _LOTTERY_CYCLES) -> list[str]:
@@ -75,14 +56,9 @@ def _run_lottery(emu: Emulator, cycles: int = _LOTTERY_CYCLES) -> list[str]:
     return cap.lines
 
 
-# ------------------------------------------------------------
-#  Fixtures
-# ------------------------------------------------------------
-
-
 @pytest.fixture(scope="class")
 def emu_4h() -> Emulator:
-    """4 hart 模拟器 — 类级别复用."""
+    """4 hart 模拟器: 类级别复用."""
     return make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
 
 
@@ -93,7 +69,7 @@ def lottery_lines_4h(emu_4h: Emulator) -> list[str]:
 
 
 class TestUartLineBuffering:
-    """多 hart UART 行缓冲 — 输出不交错, 日志文件按 hart 隔离.
+    """多 hart UART 行缓冲: 输出不交错, 日志文件按 hart 隔离.
 
     控制台输出不再添加 ``[hart N]`` 前缀 (与 QEMU -nographic 一致);
     多 hart 调试信息通过 ``set_hart_log_dir()`` 提供的日志文件获取。
@@ -120,7 +96,7 @@ class TestUartLineBuffering:
         )
 
     def test_all_harts_produce_output(self, tmp_path):
-        """所有 4 个 hart 都应有输出 — 通过日志文件验证 (控制台必然交错)."""
+        """所有 4 个 hart 都应有输出: 通过日志文件验证 (控制台必然交错)."""
         emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
         assert emu.peripherals.get("uart") is not None
         emu.peripherals.get("uart").set_hart_log_dir(str(tmp_path))
@@ -144,7 +120,7 @@ class TestUartLineBuffering:
         assert warm_count == 3, f"应 3 个 warm boot, 得到 {warm_count}"
 
     def test_per_hart_log_files(self, tmp_path):
-        """日志文件按 hart 隔离 — 每个 hart 的日志文件含其完整输出."""
+        """日志文件按 hart 隔离: 每个 hart 的日志文件含其完整输出."""
         emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
         assert emu.peripherals.get("uart") is not None
         cap = _Capture()
@@ -174,16 +150,11 @@ class TestUartLineBuffering:
         assert len(warm_harts) == 3, f"应 3 个 warm boot, 得到 {warm_harts}"
 
 
-# ------------------------------------------------------------
-#  TestLotteryBoot
-# ------------------------------------------------------------
-
-
 class TestLotteryBoot:
-    """OpenSBI 风格彩票启动 — 一个冷启动, 其余热启动.
+    """OpenSBI 风格彩票启动: 一个冷启动, 其余热启动.
 
     多 hart 无锁并发写 UART 时控制台字节交错, 正确性验证通过每 hart
-    日志文件实现, 该目录由 set_hart_log_dir 指定 — 与 QEMU -nographic 行为一致.
+    日志文件实现, 该目录由 set_hart_log_dir 指定: 与 QEMU -nographic 行为一致.
     """
 
     def _hart_logs(self, tmp_path) -> dict[int, str]:
@@ -220,7 +191,7 @@ class TestLotteryBoot:
         assert running_count == 4, f"应有 4 个 running, 得到 {running_count}"
 
     def test_cold_before_warm(self, tmp_path):
-        """任意 hart 可赢得彩票成为冷启动 — 其余均为热启动."""
+        """任意 hart 可赢得彩票成为冷启动: 其余均为热启动."""
         logs = self._hart_logs(tmp_path)
         cold_harts = [h for h, t in logs.items() if "cold boot" in t]
         warm_harts = [h for h, t in logs.items() if "warm boot" in t]

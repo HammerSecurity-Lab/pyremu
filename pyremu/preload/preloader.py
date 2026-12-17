@@ -4,7 +4,7 @@
 # (C) All rights reserved. Author: <kisfg@hotmail.com> in 2026
 
 """
-预加载注入器 — 将外部提供的载荷写入调用方指定的物理地址.
+预加载注入器: 将外部提供的载荷写入调用方指定的物理地址.
 
 载荷来源:
 - RISC-V 指令流, 类似 objcopy -O binary 产物
@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pyremu.basic_types import AddrRange
-from pyremu.preload.binaries import ImageKind, list_images, register_image
+from pyremu.preload.binaries import ImageKind
+from pyremu.preload.placement import Placement
 
 if TYPE_CHECKING:
     from pyremu.emulator import Emulator
@@ -82,45 +82,9 @@ class Preloader:
                 f"载荷的占用尺寸 {occupied} 小于字节数 {len(code)}"
             )
 
-        bus = emu.bus
-        start, end = addr, addr + occupied
-        if not (
-            bus.is_ram_range(start, occupied)
-            or bus.is_rom_range(start, occupied)
-        ):
-            raise ValueError(
-                f"载荷的区间范围 [0x{start:x}, 0x{end:x}) 不在 RAM 的范围"
-                f"[0x{bus.ram_base:x}, 0x{bus.ram_base + bus.ram_size:x}) 或"
-                f"引导只读存储器内"
-            )
-        code_range = AddrRange(start, occupied)
-        for image in list_images(emu):
-            if code_range.overlaps(AddrRange(image.start, image.size)):
-                raise ValueError(
-                    f"载荷的区间范围 [0x{start:x}, 0x{end:x}) 与已装入的"
-                    f" {image.kind.label} 的区间范围"
-                    f" [0x{image.start:x}, 0x{image.end:x}) 重叠"
-                )
-        if emu.boot_state.dtb_addr is not None and code_range.overlaps(
-            AddrRange(emu.boot_state.dtb_addr, emu.boot_state.dtb_size)
-        ):
-            raise ValueError(
-                f"载荷的区间范围 [0x{start:x}, 0x{end:x}) 与设备树的区间范围"
-                f" [0x{emu.boot_state.dtb_addr:x}, "
-                f"0x{emu.boot_state.dtb_addr + emu.boot_state.dtb_size:x}) 重叠"
-            )
-        if emu.boot_state.initrd is not None and code_range.overlaps(
-            AddrRange(emu.boot_state.initrd.start, emu.boot_state.initrd.size)
-        ):
-            raise ValueError(
-                f"载荷的区间范围 [0x{start:x}, 0x{end:x}) 与"
-                f" initramfs 的区间范围"
-                f" [0x{emu.boot_state.initrd.start:x}, "
-                f"0x{emu.boot_state.initrd.end:x}) 重叠"
-            )
-
+        Placement(addr, occupied, "载荷").check(emu)
         emu.load_code(addr, code)
-        register_image(emu, ImageKind.PRELOAD, source, addr, occupied)
+        emu.register_image(ImageKind.PRELOAD, source, addr, occupied)
         return addr
 
     def inject_file(

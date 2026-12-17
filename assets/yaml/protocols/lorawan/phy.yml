@@ -1,0 +1,59 @@
+# LoRaWAN PHYPayload 报文头 (不校验 MIC 内容).
+name: lorawan
+endian: be
+container: [lorawan]
+min_size: 5
+defaults:
+  dev_addr: ""
+  fcnt: 0
+  fport: null
+  payload_length: 0
+  mic: ""
+fields:
+  - name: mhdr
+    size: 1
+    internal: true
+    bitfields:
+      - {name: mtype, bits: 3}
+      - {name: rfu, bits: 3, internal: true}
+      - {name: major, bits: 2}
+  - name: dev_addr
+    size: 4
+    format: hex_bytes
+    when: "mtype >= 2 and mtype <= 5 and frame_length >= 12"
+  - name: fctrl
+    size: 1
+    internal: true
+    when: "mtype >= 2 and mtype <= 5 and frame_length >= 12"
+  - name: fcnt
+    size: 2
+    endian: le
+    when: "mtype >= 2 and mtype <= 5 and frame_length >= 12"
+  - name: fopts
+    size: "fctrl & 15"
+    internal: true
+    when: "mtype >= 2 and mtype <= 5 and frame_length >= 12 and 8 + (fctrl & 15) <= frame_length - 4"
+  - name: fport
+    size: 1
+    when: "mtype >= 2 and mtype <= 5 and frame_length >= 12 and 8 + (fctrl & 15) <= frame_length - 4 and cursor < frame_length - 4"
+  - name: mic
+    size: 4
+    format: hex_bytes
+    tail: true
+computed:
+  - name: payload_length
+    value: "max(frame_length - 4 - cursor, 0)"
+    when: "mtype >= 2 and mtype <= 5 and frame_length >= 12 and 8 + (fctrl & 15) <= frame_length - 4"
+rules:
+  - when: "mtype == 0 and frame_length < 23"
+    status: truncated
+    stop: true
+  - when: "mtype == 1 and frame_length < 17"
+    status: truncated
+    stop: true
+  - when: "mtype >= 2 and mtype <= 5 and frame_length < 12"
+    status: truncated
+    stop: true
+  - when: "mtype >= 2 and mtype <= 5 and frame_length >= 12 and 8 + (fctrl & 15) > frame_length - 4"
+    status: truncated
+    stop: true
