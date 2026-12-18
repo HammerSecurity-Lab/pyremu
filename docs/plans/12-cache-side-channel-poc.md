@@ -9,7 +9,7 @@
 `rdcycle` 按本 hart 已执行指令数乘以固定常数换算, 不区分命中与未命中;
 平台未实现 Zicbom.
 
-[bsp/eval-suites/cache-sidechannel](../bsp/eval-suites/cache-sidechannel)
+[bsp/eval-suites/cache-sidechannel](../../bsp/eval-suites/cache-sidechannel)
 已有 `attacker_cache_payload.c` 的 prime+probe 与 `cross_enclave_cache.c`
 的跨飞地探测, 但前者把 256 KiB 与 4 路写死, 后者只做一次判定; 两者都没有
 flush+reload, 也没有宿主与飞地共用同一份载荷源码.

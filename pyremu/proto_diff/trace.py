@@ -1,7 +1,8 @@
+# SPDX-LICENSE-IDENTIFIER: MIT
 """协议轨迹的基础抽象.
 
 本模块只定义事件表示与归一化器基类, 不认识具体协议. 每种协议在
-``pyremu.proto_diff.protocols`` 下实现一个子类, 由调用方组合.
+pyremu.proto_diff.protocols 下实现一个子类, 由调用方组合.
 """
 
 from __future__ import annotations
@@ -12,12 +13,12 @@ from dataclasses import dataclass
 from pyremu.proto_diff.event_log import EventLog, FrameRecord
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TraceEvent:
     """归一化后的一个协议事件.
 
-    ``fields`` 为按名称排序的字段对; ``offset`` 与 ``length`` 描述数据区间,
-    没有数据区间时均为 ``None``. ``record_seq`` 用于合并多个归一化器的事件.
+    fields 为按名称排序的字段对; offset 与 length 描述数据区间,
+    没有数据区间时均为 None. record_seq 用于合并多个归一化器的事件.
     """
 
     direction: str
@@ -34,13 +35,33 @@ class TraceEvent:
                 return value
         return None
 
+    def to_json(self) -> dict:
+        return {
+            "direction": self.direction,
+            "protocol": self.protocol,
+            "kind": self.kind,
+            "fields": {key: value for key, value in self.fields},
+            "offset": self.offset,
+            "length": self.length,
+            "record_seq": self.record_seq,
+        }
 
-@dataclass(frozen=True)
+
+@dataclass(frozen=True, slots=True)
 class ProtocolTrace:
     """一个变体的完整轨迹."""
 
     variant: str
     directions: dict[str, tuple[TraceEvent, ...]]
+
+    def to_json(self) -> dict:
+        return {
+            "variant": self.variant,
+            "directions": {
+                direction: [event.to_json() for event in events]
+                for direction, events in self.directions.items()
+            },
+        }
 
 
 class TraceNormalizer(ABC):
@@ -53,7 +74,7 @@ class TraceNormalizer(ABC):
         self,
         records: tuple[FrameRecord, ...],
     ) -> list[TraceEvent]:
-        """返回该协议的全部事件; ``record_seq`` 用于恢复事件顺序."""
+        """返回该协议的全部事件; record_seq 用于恢复事件顺序."""
 
 
 def normalize(

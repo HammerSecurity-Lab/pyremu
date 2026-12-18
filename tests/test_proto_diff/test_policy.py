@@ -710,3 +710,27 @@ def test_guided_policy_keeps_arm_on_new_feedback() -> None:
     policy.on_round_outcome(False)
     assert policy.current_arm == 1
     assert policy.current_direction == 2
+
+
+def test_guided_policy_treats_new_block_coverage_as_progress() -> None:
+    policy = GuidedPolicy(
+        LinkPolicy(
+            seed=1,
+            corrupt=1.0,
+            mutations=(
+                MutationRequest("ipv4.ttl", MutationStrategy.INVERT),
+                MutationRequest("tcp.flags", MutationStrategy.INVERT),
+            ),
+        )
+    )
+    policy.start_round()
+    assert policy.current_arm == 0
+    policy.on_block_coverage(frozenset({"block:0x0000000000001000"}))
+    policy.on_round_outcome(is_changed=False)
+    assert policy.current_arm == 0
+    assert policy.current_direction == 1
+    policy.start_round()
+    policy.on_block_coverage(frozenset({"block:0x0000000000001000"}))
+    policy.on_round_outcome(is_changed=False)
+    assert policy.current_arm == 1
+    assert policy.current_direction == 2

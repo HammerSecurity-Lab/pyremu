@@ -10,8 +10,13 @@ from pyremu.proto_diff.frame_link.semantics import (
     FeedbackKind,
     SemanticFeedback,
 )
-from pyremu.proto_diff.fuzz.corpus import CoverageCorpus, CoverageTracker
+from pyremu.proto_diff.fuzz.corpus import (
+    block_coverage_tokens,
+    CoverageCorpus,
+    CoverageTracker,
+)
 from pyremu.proto_diff.fuzz.seed_sequence import SeedFrame, SeedSequence
+from pyremu.trace import BlockTraceData, BlockTraceRecord, CoverageReport
 
 
 def _record(
@@ -210,3 +215,19 @@ def test_coverage_corpus_shares_frames_and_dedupes_sequences(
     assert restored.entries[0].sequence == sequence
     assert restored.entries[1].sequence == (SeedFrame("rx", b"other"),)
     assert restored.covered == corpus.covered
+
+
+def test_coverage_tracker_registers_block_trace_tokens() -> None:
+    data = BlockTraceData(
+        records=(
+            BlockTraceRecord(0x8000_0000, 4, 0),
+            BlockTraceRecord(0x8000_0010, 8, 0),
+        )
+    )
+    report = CoverageReport.from_trace(data)
+    tracker = CoverageTracker()
+    assert tracker.add_block_trace(data)
+    assert "block:0x0000000080000000" in tracker.tokens
+    assert "block:0x0000000080000010" in tracker.tokens
+    assert not tracker.add_block_coverage(report)
+    assert block_coverage_tokens((report, None)) == report.block_tokens

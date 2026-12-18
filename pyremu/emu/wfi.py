@@ -11,6 +11,8 @@ WFI 指令本身的语义由 core/trap_handler.py 的 TrapOps 处理. 本操作�
 
 import time
 
+from pyremu.utils.mask import mask64
+
 
 class WfiOps:
     """全部 hart 处于 WFI 等待时的宿主侧等待策略."""
@@ -40,6 +42,17 @@ class WfiOps:
                 rem = max(0, sstc - now)
                 if best is None or rem < best:
                     best = rem
+            vstc = (
+                h._csr_read_raw("vstimecmp")
+                if h.ratified_hart_attrs.has_ext("sstc")
+                else 0
+            )
+            if vstc > 0:
+                target = mask64(vstc - h._csr_read_raw("htimedelta"))
+                if target >= now:
+                    rem = max(0, target - now)
+                    if best is None or rem < best:
+                        best = rem
         return best
 
     def _wfi_wait_bound_sec(self, active: list) -> float | None:

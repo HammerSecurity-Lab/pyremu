@@ -52,18 +52,8 @@ def aia_csr_gate():
             csr_bank[addr].implemented = implemented
 
 
-# ============================================================
-#  辅助工厂
-# ============================================================
-
-
 def _make_imsic(harts_num: int = 2) -> IMSIC:
     return IMSIC(harts_num=harts_num, m_base_addr=0x2400_0000)
-
-
-# ============================================================
-#  MMIO 基本: seteipnum / clreipnum
-# ============================================================
 
 
 class TestImsicSummary:
@@ -193,11 +183,6 @@ class TestImsicMMIO:
         assert not (mip & (1 << 11)), "MEIP should not be set"
 
 
-# ============================================================
-#  CSR 间接访问: miselect/mireg, siselect/sireg
-# ============================================================
-
-
 class TestImsicCSR:
     """AIA CSR 间接访问 (miselect->mireg)."""
 
@@ -262,11 +247,6 @@ class TestImsicCSR:
         imsic = _make_imsic()
         assert imsic.csr_read(0, "M", 0x00) == 0
         assert imsic.csr_read(0, "M", 0xFF) == 0
-
-
-# ============================================================
-#  优先级与阈值
-# ============================================================
 
 
 class TestImsicPriority:
@@ -351,11 +331,6 @@ class TestImsicPriority:
         )
 
 
-# ============================================================
-#  topei CSR: mtopei / stopei
-# ============================================================
-
-
 class TestImsicTopei:
     """mtopei (0x35C) / stopei (0x15C) CSR 读取."""
 
@@ -393,12 +368,6 @@ class TestImsicTopei:
         val = h.read_csr(0x15C)  # stopei
         iid = (val >> 16) & 0x7FF
         assert iid == 7, f"stopei should report IID 7, got {iid}"
-
-
-# ============================================================
-# ============================================================
-#  mtopi (0xFB0): Machine Top Interrupt
-# ============================================================
 
 
 class TestMtopi:
@@ -519,11 +488,6 @@ class TestMtopi:
             f"mtopei>>16 should be minor identity 1, got minor={minor} "
             f"(mtopei={mtopei:#x})"
         )
-
-
-# ============================================================
-#  stopi (0xDB0): Supervisor Top Interrupt
-# ============================================================
 
 
 class TestStopi:
@@ -732,11 +696,6 @@ class TestStopi:
         )
 
 
-# ============================================================
-#  CLINT + PLIC 共存
-# ============================================================
-
-
 class TestImsicCoexistence:
     """IMSIC 与 CLINT/PLIC 共存."""
 
@@ -793,11 +752,6 @@ class TestImsicCoexistence:
         assert h.mip_val & (1 << 11), "mip.MEIP should be set"
 
 
-# ============================================================
-#  Hart CSR 集成
-# ============================================================
-
-
 class TestImsicHartIntegration:
     """Hart.write_csr / read_csr 通过 IMSIC 分发."""
 
@@ -831,11 +785,6 @@ class TestImsicHartIntegration:
         assert h._imsic is None
         val = h.read_csr(0x351)  # mireg without IMSIC
         assert val == 0  # default CSR val
-
-
-# ============================================================
-#  eip 写穿到加速引擎共享数组
-# ============================================================
 
 
 class TestImsicFfiWriteThrough:
@@ -947,11 +896,6 @@ class TestImsicFfiWriteThrough:
         assert emu._native.hart_states[0].imsic_s.eip[0] == 1 << 10
 
 
-# ============================================================
-#  Config 层
-# ============================================================
-
-
 class TestImsicConfig:
     """PlatformConfig 与 IMSIC 创建."""
 
@@ -970,11 +914,6 @@ class TestImsicConfig:
         assert cfg.periph.imsic_m_base == configs_gen.IMSIC_M_BASE
         emu = Emulator(cfg)
         assert emu.interrupts.imsic is None
-
-
-# ============================================================
-#  IPI 投递: M-file 得到 MEIP, S-file 得到 SEIP, 无跨文件路由
-# ============================================================
 
 
 class TestImsicIpi:

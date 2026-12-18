@@ -80,8 +80,6 @@ class PowerCtrl(Device):
             return
         self._request = PowerRequest(int(value))
 
-    # ---- Device 接口 ----
-
     def read(
         self,
         offset: int,

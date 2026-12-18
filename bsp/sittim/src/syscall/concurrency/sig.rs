@@ -72,8 +72,8 @@ const FRAME_SIGINFO_OFF: u64 = 304;
 const FRAME_UCONTEXT_OFF: u64 = 432;
 const FRAME_SIZE: u64 = 704;
 
-/// 信号返回桩地址, 见 [`crate::constants::TRAMPOLINE_VA`]。
-pub use crate::constants::TRAMPOLINE_VA;
+/// 信号返回桩地址, 见 [`crate::consts::TRAMPOLINE_VA`]。
+pub use crate::consts::TRAMPOLINE_VA;
 
 /// siginfo 区长度与 ucontext 区长度。
 const SIGINFO_SIZE: u64 = 128;

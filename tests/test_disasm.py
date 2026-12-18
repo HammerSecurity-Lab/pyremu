@@ -30,11 +30,6 @@ FENCE = 0b0001111
 AMO = 0b0101111
 
 
-# ============================================================
-#  R-type
-# ============================================================
-
-
 class TestRType:
     def test_add(self):
         instr = r_type(OP, 10, 0b0000000_000, 0b01011_01100)
@@ -59,11 +54,6 @@ class TestRType:
     def test_unknown_rtype(self):
         instr = r_type(OP, 0, 0b1111111_111, 0b00000_00000)
         assert disasm(instr, 0) == "<unk-op>"
-
-
-# ============================================================
-#  I-type ALU
-# ============================================================
 
 
 class TestITypeALU:
@@ -102,11 +92,6 @@ class TestITypeALU:
         assert disasm(instr, 0) == "andi         x6, x5, 255"
 
 
-# ============================================================
-#  RV64 32-bit ops
-# ============================================================
-
-
 class TestRV64In32Bit:
     def test_addw(self):
         instr = r_type(OP32, 10, 0b0000000_000, 0b01011_01100)
@@ -143,11 +128,6 @@ class TestRV64In32Bit:
         assert disasm(instr, 0) == "<unk-op>"
 
 
-# ============================================================
-#  Load / Store
-# ============================================================
-
-
 class TestLoadStore:
     def test_lw(self):
         instr = i_type(imm12=16, rs1=10, funct3=2, rd=5, opcode=LD)
@@ -175,11 +155,6 @@ class TestLoadStore:
         assert disasm(instr, 0) == "sd           x5, 0(x10)"
 
 
-# ============================================================
-#  Branch
-# ============================================================
-
-
 @pytest.mark.parametrize(
     "inp, addr, check_fn",
     [
@@ -202,11 +177,6 @@ def test_br_instr(inp: list[int], addr: int, check_fn: Callable[[str], bool]):
     instr = b_type(*inp)
     res = disasm(instr, addr)
     assert check_fn(res)
-
-
-# ============================================================
-#  JAL / JALR / LUI / AUIPC
-# ============================================================
 
 
 class TestJumps:
@@ -256,11 +226,6 @@ class TestSystem:
         assert "0xfff" in result.lower()
 
 
-# ============================================================
-#  FENCE
-# ============================================================
-
-
 class TestFence:
     def test_fence(self):
         instr = (0 << 12) | FENCE  # funct3=0
@@ -269,11 +234,6 @@ class TestFence:
     def test_fence_i(self):
         instr = (1 << 12) | FENCE  # funct3=1
         assert disasm(instr, 0) == "fence.i"
-
-
-# ============================================================
-#  AMO
-# ============================================================
 
 
 class TestAMO:
@@ -307,16 +267,6 @@ class TestAMO:
         instr = (1 << 27) | (1 << 26) | (12 << 20) | (11 << 15)
         instr |= (2 << 12) | (10 << 7) | AMO
         assert disasm(instr, 0) == "amoswap.w.aq x10, x12, (x11)"
-
-
-# ============================================================
-#  Compressed / Unknown
-# ============================================================
-
-
-# ============================================================
-#  Compressed (C extension): 验证与 llvm-objdump 一致
-# ============================================================
 
 
 class TestCompressed:
@@ -502,8 +452,6 @@ class TestEdgeCases:
 class TestCompressedLargeOffset:
     """压缩指令大偏移量反汇编: 验证立即数布局正确解码."""
 
-    # -- C0 quadrant: C.SD / C.LD (uimm[7:6] ≠ 0 时才与 C.SW/C.LW 有差异) --
-
     def test_c_sd_large_offset_144(self):
         """C.SD x14, 144(x12): uimm[7:6]=2, uimm[5:3]=2 -> offset=144."""
         instr = (0b111 << 13) | (2 << 10) | (4 << 7) | (2 << 5) | (6 << 2)
@@ -545,8 +493,6 @@ class TestCompressedLargeOffset:
             f"C.SW 与 C.SD 同 bit pattern 应得不同偏移: 期望 76, "
             f"得到: {result_sw}"
         )
-
-    # -- C2 quadrant: SP-relative --
 
     def test_c_lwsp_offset_40(self):
         """llvm-mc: c.lwsp a0, 40(sp) -> 0x5522."""
@@ -596,8 +542,6 @@ class TestCompressedLargeOffset:
         assert "60" not in result_sdsp_diff, (
             f"C.SDSP 不应得偏移 60 (布局不同), 得到: {result_sdsp_diff}"
         )
-
-    # -- C0 quadrant: C.ADDI4SPN --
 
     def test_c_addi4spn_basic(self):
         """C.ADDI4SPN a0, sp, 16 -> 基本编码."""
@@ -666,11 +610,6 @@ class TestCompressedLargeOffset:
         result = disasm(instr, 0x80000000)
         assert "c.addi4spn" in result, f"期望 C.ADDI4SPN, 得到: {result}"
         assert "716" in result, f"期望偏移 716, 得到: {result}"
-
-
-# ============================================================
-#  栈帧记录解码
-# ============================================================
 
 
 class TestDecodeSdSp:

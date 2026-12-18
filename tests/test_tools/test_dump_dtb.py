@@ -17,7 +17,7 @@ import pytest
 from pyremu import configs_gen
 from pyremu.platform import PlatformConfig
 from pyremu.utils import dev_tree
-from tools.dump_dtb import apply_ram_size, ram_size_covering_reserved
+from tools.gen.dump_dtb import apply_ram_size, ram_size_covering_reserved
 
 
 def _memory_reg(blob: bytes) -> tuple[int, int]:

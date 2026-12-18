@@ -3,8 +3,6 @@
 
 from pyremu.peripheral.consts.irq import IrqSource
 
-# ---- virtio-mmio ----
-
 VIRTIO_MMIO_MAGIC_VALUE = 0x000
 VIRTIO_MMIO_VERSION = 0x004
 VIRTIO_MMIO_DEVICE_ID = 0x008
@@ -51,8 +49,6 @@ VRING_DESC_SIZE = 16
 
 VIRTIO_MMIO_INT_VRING = 1
 
-# ---- virtio-blk ----
-
 VIRTIO_BLK_CFG_CAPACITY = 0x000
 
 VIRTIO_BLK_T_IN = 0
@@ -75,8 +71,6 @@ VIRTIO_BLK_QUEUE_NUM_MAX = 256
 # 不声明 EVENT_IDX 与 INDIRECT_DESC: 设备不更新 avail_event 字段, 描述符链
 # 遍历也不实现间接表, 声明后驱动会进入设备不支持的路径而停止投递请求.
 VIRTIO_BLK_DEVICE_FEATURES = VIRTIO_F_VERSION_1
-
-# ---- virtio-net ----
 
 VIRTIO_NET_DEVICE_ID = 0x1
 VIRTIO_NET_F_MAC = 1 << 5

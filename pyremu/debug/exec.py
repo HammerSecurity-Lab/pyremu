@@ -31,7 +31,6 @@ from pyremu.debug.types import HartSnapshot, MemWriteTracker
 from pyremu.debug.utils import read_va_bytes
 from pyremu.emulator import Emulator, RunStopReason, TimeoutError
 from pyremu.nexus import decode_fields
-from pyremu.peripheral.assembly import stop_request
 from pyremu.peripheral.power_ctrl import PowerRequest
 from pyremu.preload import ImageKind, Preloader
 from pyremu.utils.mask import mask64
@@ -127,7 +126,6 @@ class ExecutionOps(SharedAttrs):
                 h.deliver_trap(
                     TrapType.InstrPageFault,
                     tval=h.pc,
-                    is_interrupt=False,
                 )
                 return
             instr = int.from_bytes(raw, "little", signed=False)
@@ -141,7 +139,6 @@ class ExecutionOps(SharedAttrs):
                 h.deliver_trap(
                     TrapType.IllInstr,
                     tval=instr,
-                    is_interrupt=False,
                 )
                 advance = 0
             if advance != 0 and h.pc == pc_before:
@@ -190,6 +187,10 @@ class ExecutionOps(SharedAttrs):
         # 单步计入的指令数随回滚一并撤销, 使 mcycle 与 minstret 的镜像与
         # 快照恢复的取值一致.
         self.hart._total_instrs = max(0, self.hart._total_instrs - 1)
+        self.hart._instret_last_total = max(
+            0, self.hart._instret_last_total - 1
+        )
+        self.hart._instret_suppress = False
         self._console.print("[dim]已撤销上一条指令[/]")
 
     def _run_loop(
@@ -295,7 +296,7 @@ class ExecutionOps(SharedAttrs):
 
     def _power_request(self) -> PowerRequest | None:
         """返回关机与复位请求设备置位的请求; 未注册设备或未置位时返回 None."""
-        return stop_request(self._emu.peripherals)
+        return self._emu.peripherals.stop_request
 
     def _stop_request(self) -> bool:
         """关机与复位请求设备置位时报告原因并返回 True; 否则返回 False."""

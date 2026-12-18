@@ -38,6 +38,8 @@ class SerialPortInfo:
     生产者与消费者各自推进一个索引, 共享缓冲区不加锁.
     """
 
+    kind = FFI_DEV_KIND_SERIAL
+
     def __init__(
         self,
         port,

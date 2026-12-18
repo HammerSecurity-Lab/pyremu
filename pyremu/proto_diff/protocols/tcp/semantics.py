@@ -13,7 +13,7 @@ from pyremu.proto_diff.frame_link.semantics import (
     SemanticFeedback,
     SemanticModel,
 )
-from pyremu.proto_diff.protocols.tcp.constants import (
+from pyremu.proto_diff.protocols.tcp.consts import (
     TCP_FLAG_ACK,
     TCP_FLAG_FIN,
     TCP_FLAG_RST,

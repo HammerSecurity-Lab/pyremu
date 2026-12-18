@@ -7,6 +7,7 @@
 from pyremu.core.hart import RiscvMode
 from tests.conftest import (
     make_test_dbg,
+    TEST_PROG_PA,
 )
 
 
@@ -251,8 +252,6 @@ class TestStackWalk:
 class TestUmodeBacktrace:
     """U-mode 直接回溯与 S->U 边界帧恢复."""
 
-    # ---------- 直接 U-mode FP 链 ----------
-
     def test_umode_fp_chain_walk(self):
         """hart 处于 U-mode 时, FP 链帧全部标记为 U.
 
@@ -318,8 +317,6 @@ class TestUmodeBacktrace:
         assert frames[1].mode == "U"
         assert frames[1].pc == 0x80001FFC  # ra - 4
         assert frames[1].fp == 0
-
-    # ---------- S->U 边界帧恢复 ----------
 
     def test_smode_to_umode_boundary(self):
         """S-mode 下 SPP=U: 从 sepc 恢复 U-mode FP 链."""
@@ -387,8 +384,6 @@ class TestUmodeBacktrace:
         assert len(umode_frames) >= 1, (
             f"{[(f.idx, f.mode, hex(f.pc)) for f in frames]}"
         )
-
-    # ---------- Fallback trap offsets ----------
 
     def test_fallback_trap_offsets_for_s_to_u(self):
         """S->U 边界且 stvec 无 sd x1/sd x8 时, 回退到常见布局扫描."""
@@ -466,4 +461,141 @@ class TestUmodeBacktrace:
         last = frames[-1]
         assert "无法解析" in last.note, (
             f"fallback 失败时应带 '无法解析' 备注, 实际: {last.note!r}"
+        )
+
+
+class TestParseTrapSaveOffsets:
+    """测试 _parse_trap_save_offsets 对 c.sdsp 指令的识别.
+
+    使用等价压缩/未压缩指令, 验证两者产生相同的 RA/FP 偏移.
+    """
+
+    @staticmethod
+    def _encode_sd(rs2: int, rs1: int, imm: int) -> int:
+        imm_4_0 = imm & 0x1F
+        imm_11_5 = (imm >> 5) & 0x7F
+        return (
+            (imm_11_5 << 25)
+            | (rs2 << 20)
+            | (rs1 << 15)
+            | (0x3 << 12)
+            | (imm_4_0 << 7)
+            | 0x23
+        )
+
+    @staticmethod
+    def _encode_c_sdsp(rs2: int, uimm: int) -> int:
+        assert uimm % 8 == 0 and uimm < 512
+        uimm5_3 = (uimm >> 3) & 0x7
+        uimm8_6 = (uimm >> 6) & 0x7
+        return (0x7 << 13) | (uimm5_3 << 10) | (uimm8_6 << 7) | (rs2 << 2) | 0x2
+
+    @staticmethod
+    def _make_tvec_dbg(raw_bytes: bytes):
+        tvec = TEST_PROG_PA
+        dbg = make_test_dbg(prog_cnt=TEST_PROG_PA, is_code_loaded=False)
+        dbg._emu.load_code(tvec, raw_bytes)
+        return dbg, tvec
+
+    def test_c_sdsp_ra_only(self):
+        """c.sdsp x1, 8(sp) -> (8, 0)"""
+        code = self._encode_c_sdsp(1, 8).to_bytes(2, "little")
+        dbg, tvec = self._make_tvec_dbg(code)
+        result = dbg._parse_trap_save_offsets(tvec)
+        assert result == (8, 0), f"expected (8, 0), got {result}"
+
+    def test_c_sdsp_fp_only_returns_none(self):
+        """仅保存 fp 无 ra -> None"""
+        code = self._encode_c_sdsp(8, 64).to_bytes(2, "little")
+        dbg, tvec = self._make_tvec_dbg(code)
+        result = dbg._parse_trap_save_offsets(tvec)
+        assert result is None, f"fp-only should return None, got {result}"
+
+    def test_c_sdsp_both_ra_and_fp(self):
+        """c.sdsp x1,8(sp) + c.sdsp x8,64(sp) -> (8, 64)"""
+        code = self._encode_c_sdsp(1, 8).to_bytes(2, "little") + (
+            self._encode_c_sdsp(8, 64).to_bytes(2, "little")
+        )
+        dbg, tvec = self._make_tvec_dbg(code)
+        result = dbg._parse_trap_save_offsets(tvec)
+        assert result == (8, 64), f"expected (8, 64), got {result}"
+
+    def test_c_sdsp_fp_first_then_ra(self):
+        """先保存 fp 后 ra 的顺序也应正确识别"""
+        code = self._encode_c_sdsp(8, 64).to_bytes(2, "little") + (
+            self._encode_c_sdsp(1, 8).to_bytes(2, "little")
+        )
+        dbg, tvec = self._make_tvec_dbg(code)
+        result = dbg._parse_trap_save_offsets(tvec)
+        assert result == (8, 64), f"expected (8, 64), got {result}"
+
+    def test_sd_ra_only(self):
+        """sd x1, 8(sp) -> (8, 0)"""
+        code = self._encode_sd(1, 2, 8).to_bytes(4, "little")
+        dbg, tvec = self._make_tvec_dbg(code)
+        result = dbg._parse_trap_save_offsets(tvec)
+        assert result == (8, 0), f"expected (8, 0), got {result}"
+
+    def test_sd_fp_only_returns_none(self):
+        """sd x8, 64(sp) 但无 ra -> None"""
+        code = self._encode_sd(8, 2, 64).to_bytes(4, "little")
+        dbg, tvec = self._make_tvec_dbg(code)
+        result = dbg._parse_trap_save_offsets(tvec)
+        assert result is None, f"fp-only should return None, got {result}"
+
+    def test_sd_both_ra_and_fp(self):
+        """sd x1,8(sp) + sd x8,64(sp) -> (8, 64)"""
+        code = self._encode_sd(1, 2, 8).to_bytes(4, "little") + self._encode_sd(
+            8, 2, 64
+        ).to_bytes(4, "little")
+        dbg, tvec = self._make_tvec_dbg(code)
+        result = dbg._parse_trap_save_offsets(tvec)
+        assert result == (8, 64), f"expected (8, 64), got {result}"
+
+    def test_equivalent_ra_offset(self):
+        """c.sdsp 和 sd 对 ra 产生相同偏移"""
+        c_code = self._encode_c_sdsp(1, 8).to_bytes(2, "little")
+        sd_code = self._encode_sd(1, 2, 8).to_bytes(4, "little")
+
+        dbg_c, tv_c = self._make_tvec_dbg(c_code)
+        dbg_sd, tv_sd = self._make_tvec_dbg(sd_code)
+
+        assert dbg_c._parse_trap_save_offsets(tv_c) == (
+            dbg_sd._parse_trap_save_offsets(tv_sd)
+        )
+
+    def test_equivalent_fp_offset(self):
+        """c.sdsp 和 sd 对 fp 产生相同偏移 (需同时有 ra)"""
+        c_code = self._encode_c_sdsp(1, 8).to_bytes(2, "little") + (
+            self._encode_c_sdsp(8, 64).to_bytes(2, "little")
+        )
+        sd_code = self._encode_sd(1, 2, 8).to_bytes(4, "little") + (
+            self._encode_sd(8, 2, 64).to_bytes(4, "little")
+        )
+
+        dbg_c, tv_c = self._make_tvec_dbg(c_code)
+        dbg_sd, tv_sd = self._make_tvec_dbg(sd_code)
+
+        assert dbg_c._parse_trap_save_offsets(tv_c) == (
+            dbg_sd._parse_trap_save_offsets(tv_sd)
+        )
+
+    def test_empty_tvec_returns_none(self):
+        """空 trap entry -> None"""
+        dbg, tvec = self._make_tvec_dbg(b"\x00\x00\x00\x00")
+        result = dbg._parse_trap_save_offsets(tvec)
+        assert result is None, f"empty entry should return None, got {result}"
+
+    def test_max_instrs_bound(self):
+        """max_instrs 限制查找范围"""
+        c_ra = self._encode_c_sdsp(1, 8).to_bytes(2, "little")
+        # 填充足够多的 NOP 使 c.sdsp 位于 max_instrs 范围外
+        padding = b"\x01\x00" * 10  # c.nop × 10
+        code = padding + c_ra
+        dbg, tvec = self._make_tvec_dbg(code)
+        # max_instrs=5, 每条压缩指令 2 字节, 最多读 10 字节
+        # padding 10×2=20 字节, ra 在第 20 字节之后 -> 找不到
+        result = dbg._parse_trap_save_offsets(tvec, max_instrs=5)
+        assert result is None, (
+            f"ra beyond max_instrs should return None, got {result}"
         )

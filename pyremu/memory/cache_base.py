@@ -81,10 +81,6 @@ class CacheBase(ABC):
         self._misses: int = 0
         self._tag_to_idx: dict[int, int] = {}  # O(1) tag->index 快速查找
 
-    # ----------------------------------------------------------
-    #  子类必须实现的抽象方法
-    # ----------------------------------------------------------
-
     @abstractmethod
     def _make_line(self) -> CacheLineBase:
         """创建一个空的缓存行 (子类返回自己的 CacheLineBase 子类)."""
@@ -103,10 +99,6 @@ class CacheBase(ABC):
     def _invalidate(self, entry: CacheLineBase) -> None:
         """使条目失效; 默认清子类的 valid 字段."""
         entry.valid = False  # type: ignore[attr-defined]
-
-    # ----------------------------------------------------------
-    #  查找
-    # ----------------------------------------------------------
 
     def _find_index(self, key) -> int:
         """按 key 查找条目, 返回索引; 未命中返回 -1. 命中时更新 last_access.
@@ -130,10 +122,6 @@ class CacheBase(ABC):
         """按 tag 查找并返回条目; 未命中返回 None. 命中时更新 last_access."""
         idx = self._find_index(tag)
         return self._entries[idx] if idx >= 0 else None
-
-    # ----------------------------------------------------------
-    #  分配 / 替换
-    # ----------------------------------------------------------
 
     def _pick_victim(self) -> int:
         """选择要逐出的槽位索引.
@@ -183,10 +171,6 @@ class CacheBase(ABC):
         self._tag_to_idx[tag] = idx  # 注册新映射
         return victim
 
-    # ----------------------------------------------------------
-    #  刷新
-    # ----------------------------------------------------------
-
     def flush(self, tag: int = 0) -> None:
         """刷新缓存条目.
 
@@ -231,10 +215,6 @@ class CacheBase(ABC):
             entry.tag = 0
             count += 1
         return count
-
-    # ----------------------------------------------------------
-    #  统计
-    # ----------------------------------------------------------
 
     @property
     def num_entries(self) -> int:

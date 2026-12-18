@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pyremu.proto_diff.event_log import Patch, ReplaySource
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LinkDecision:
     """一次链路动作决策; action 取 pass/drop/corrupt/delay/duplicate/replay."""
 

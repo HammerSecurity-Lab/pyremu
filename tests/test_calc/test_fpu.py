@@ -72,11 +72,6 @@ def hart(hart) -> Hart:
     return hart
 
 
-# ============================================================
-#  单精度算术
-# ============================================================
-
-
 class TestSinglePrecisionArith:
     def test_fadd_s(self, hart):
         hart.fpr_bits[1] = _boxf(S1_0)
@@ -108,11 +103,6 @@ class TestSinglePrecisionArith:
         assert hart.fpr_bits[3] == _boxf(S2_0)
 
 
-# ============================================================
-#  双精度算术
-# ============================================================
-
-
 class TestDoublePrecisionArith:
     def test_fadd_d(self, hart):
         hart.fpr_bits[1] = D1_0
@@ -125,11 +115,6 @@ class TestDoublePrecisionArith:
         hart.fpr_bits[2] = D3_0  # 2.0 * 3.0 = 6.0
         hart.exec_instr(_op_fp(0x09, 0, 2, 1, 3))  # FMUL.D
         assert hart.fpr_bits[3] == 0x4018_0000_0000_0000  # 6.0
-
-
-# ============================================================
-#  比较 / 转换 / 分类 / 移动 (跨 GPR)
-# ============================================================
 
 
 class TestCompareConvertMove:
@@ -165,6 +150,12 @@ class TestCompareConvertMove:
         hart.exec_instr(_op_fp(0x70, 0, 0, 1, 5))  # FMV.X.W x5, f1
         assert hart.gprs[5] == S1_0
 
+    def test_fmv_x_w_preserves_unboxed_low_bits(self, hart):
+        """FMV.X.W 直接复制低 32 位, 不按非 NaN-box 转为规范 NaN."""
+        hart.fpr_bits[1] = 0x7FFF_FFFF_1111_1111
+        hart.exec_instr(_op_fp(0x70, 0, 0, 1, 5))
+        assert hart.gprs[5] == 0x1111_1111
+
     def test_fmv_w_x(self, hart):
         hart.gprs[5] = S1_0
         hart.exec_instr(_op_fp(0x78, 0, 0, 5, 1))  # FMV.W.X f1, x5
@@ -191,11 +182,6 @@ class TestCompareConvertMove:
         assert hart.fpr_bits[3] == _boxf(S2_0)
 
 
-# ============================================================
-#  FMA
-# ============================================================
-
-
 class TestFusedMultiplyAdd:
     def testfmadd_s(self, hart):
         # 2.0 * 3.0 + 1.0 = 7.0
@@ -212,11 +198,6 @@ class TestFusedMultiplyAdd:
         hart.fpr_bits[3] = _boxf(S1_0)
         hart.exec_instr(fma(0b1000111, 0, (3, 2, 1), 4))  # FMSUB.S
         assert hart.fpr_bits[4] == _boxf(0x40A0_0000)  # 5.0
-
-
-# ============================================================
-#  FP load / store
-# ============================================================
 
 
 class TestFpLoadStore:
@@ -258,11 +239,6 @@ class TestFpLoadStore:
         assert hart.mem_read_phy(0x1000, 8) == D3_0.to_bytes(8, "little")
 
 
-# ============================================================
-#  mstatus.FS 门控 + fcsr
-# ============================================================
-
-
 class TestFsGatingAndFcsr:
     def test_fp_traps_when_fs_off(self, hart):
         # 关闭 FS ->FADD 应触发 IllInstr 陷态 (PC 跳转到 mtvec)。
@@ -280,6 +256,27 @@ class TestFsGatingAndFcsr:
         hart.exec_instr(_op_fp(0x00, 0, 2, 1, 3))
         # FS 应被置为 Dirty (0b11)。
         assert (hart.mstatus_val >> 13) & 0b11 == 0b11
+
+    def test_fflags_csr_is_writable_when_fs_enabled(self, hart):
+        """fsflags 对 fflags 的写操作同步 fcsr 并置 FS 为 Dirty."""
+        hart.mstatus_val = MSTATUS_FS_INIT
+        hart.csrs["fcsr"].val = 0x1F
+        hart.gprs[10] = 0x03
+        # csrrw x11, fflags, x10
+        instr = (0x001 << 20) | (10 << 15) | (1 << 12) | (11 << 7) | 0x73
+        hart.exec_instr(instr)
+        assert hart.gprs[11] == 0x1F
+        assert hart.csrs["fcsr"].val & 0x1F == 0x03
+        assert hart.read_csr(0x001) == 0x03
+        assert (hart.mstatus_val >> 13) & 0b11 == 0b11
+
+    def test_fp_csr_write_traps_when_fs_off(self, hart):
+        hart.mstatus_val = 0
+        hart.csrs["mtvec"].val = 0x8000_0000
+        # csrrw x11, fflags, x10
+        instr = (0x001 << 20) | (10 << 15) | (1 << 12) | (11 << 7) | 0x73
+        hart.exec_instr(instr)
+        assert hart.pc == 0x8000_0000
 
     def test_inexact_flag_accumulates(self, hart):
         # 1.0 / 3.0 不精确 ->NX (fflags bit 0)。

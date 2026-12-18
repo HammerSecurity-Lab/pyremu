@@ -10,8 +10,6 @@
 
 from pyremu.interrupt.controller import IntSource
 
-# ---- APLIC ----
-
 # 最大中断源数量 (source 0 保留, 有效源 1..N)
 APLIC_MAX_SOURCES = 64
 APLIC_BITFIELD_WORDS = (APLIC_MAX_SOURCES + 31) // 32
@@ -59,8 +57,6 @@ APLIC_TARGET_EIID_MASK = 0x7FF
 APLIC_STATE_INPUT = 1 << 8
 APLIC_STATE_ENABLED = 1 << 1
 APLIC_STATE_PENDING = 1 << 0
-
-# ---- IMSIC ----
 
 # 每 hart MSI doorbell 页大小
 IMSIC_PAGE_STRIDE = 0x1000

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import time
 from types import SimpleNamespace
 
@@ -27,17 +28,20 @@ from bsp.trig_proto.deploy import (
     build_boot_args,
     Deployment,
 )
+from bsp.trig_proto.prepare import prepare_snapshots
 from bsp.trig_proto.run_test import build_run_config, main
 from bsp.trig_proto.session import (
-    EndpointResult,
     FRAME_PARSERS,
-    prepare_snapshots,
-    RunConfig,
-    RunResult,
     RunSession,
     SEMANTIC_MODELS,
 )
-from bsp.trig_proto.types import CrashInfo, EndpointImage
+from bsp.trig_proto.types import (
+    CrashInfo,
+    EndpointImage,
+    EndpointResult,
+    RunConfig,
+    RunResult,
+)
 from pyremu.proto_diff.broker import BrokerServer
 from pyremu.proto_diff.fuzz.corpus import CoverageCorpus
 from pyremu.proto_diff.fuzz.mutation import MutationStrategy
@@ -517,6 +521,73 @@ def test_fuzz_time_builds_guided_policy(tmp_path: Path) -> None:
         build_run_config(["--output", str(tmp_path), "--fuzz-time", "-1"])
 
 
+def test_fuzz_time_respects_layered_and_adaptive_modes(
+    tmp_path: Path,
+) -> None:
+    layered = build_run_config(
+        [
+            "--output",
+            str(tmp_path),
+            "--protocol",
+            "tcp",
+            "--fuzz-time",
+            "5",
+            "--corrupt",
+            "0.5",
+            "--policy-mode",
+            "layered",
+        ]
+    )
+    assert isinstance(layered.policy, LayerMutationPolicy)
+
+    adaptive = build_run_config(
+        [
+            "--output",
+            str(tmp_path),
+            "--protocol",
+            "tcp",
+            "--fuzz-time",
+            "5",
+            "--corrupt",
+            "0.5",
+            "--policy-mode",
+            "adaptive",
+            "--mutation-field",
+            "tcp.flags:invert",
+            "--mutation-field",
+            "ipv4.ttl:invert",
+        ]
+    )
+    assert isinstance(adaptive.policy, AdaptivePolicy)
+
+
+def test_default_eth_mutations_cover_protocol_stack(tmp_path: Path) -> None:
+    config = build_run_config(
+        [
+            "--output",
+            str(tmp_path),
+            "--protocol",
+            "tcp",
+            "--corrupt",
+            "0.5",
+        ]
+    )
+    policy = config.policy
+    assert policy is not None
+    fields = [item.field for item in policy.mutations]
+    assert fields[0] == "frame.header"
+    assert "eth.ethertype" in fields
+    assert "ipv4.ttl" in fields
+    assert "tcp.flags" in fields
+    assert "tcp.payload" in fields
+    assert policy.mutations[-1].strategy is MutationStrategy.LENGTH_MISMATCH
+    assert any(
+        item.field.startswith("frame.raw")
+        and item.strategy is MutationStrategy.LENGTH_MISMATCH
+        for item in policy.mutations
+    )
+
+
 def test_timed_fuzz_retains_first_change_until_deadline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -624,6 +695,10 @@ def test_timed_fuzz_retains_first_change_until_deadline(
     assert not (output / ".current-round").exists()
     round_output = capsys.readouterr().out
     assert "broker_metrics:" not in round_output
+    assert re.match(
+        r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} test-proto: 开始测试 tcp\n",
+        round_output,
+    )
     assert "test-proto<4,512>#1, upd(status,sig): " in round_output
 
 
@@ -1169,6 +1244,41 @@ def test_run_config_marks_snapshot_only(tmp_path: Path) -> None:
         ["--output", str(tmp_path), "--prepare-snapshots"]
     )
     assert config.is_snapshot_only
+
+
+def test_snapshot_prepare_does_not_report_test_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("fw", "kernel", "initrd"):
+        (tmp_path / name).write_text("x")
+    monkeypatch.setattr(
+        run_test,
+        "prepare_snapshots",
+        lambda config: True,
+    )
+    code = main(
+        [
+            "--output",
+            str(tmp_path / "out"),
+            "--prepare-snapshots",
+            "--tx-firmware",
+            str(tmp_path / "fw"),
+            "--rx-firmware",
+            str(tmp_path / "fw"),
+            "--tx-kernel",
+            str(tmp_path / "kernel"),
+            "--rx-kernel",
+            str(tmp_path / "kernel"),
+            "--tx-initrd",
+            str(tmp_path / "initrd"),
+            "--rx-initrd",
+            str(tmp_path / "initrd"),
+        ]
+    )
+    assert code == 0
+    assert "开始测试" not in capsys.readouterr().out
 
 
 def test_prepare_snapshots_builds_result_images_and_both_roles(

@@ -25,7 +25,7 @@ use super::man::Manager;
 use super::net_ops::NetOps;
 use super::transport::EcallTransport;
 use super::vfs_ops::VfsOps;
-use crate::constants::{LINEAR_MAP_OFFSET, NET_BASE, TIMER_FREQ};
+use crate::consts::{LINEAR_MAP_OFFSET, NET_BASE, TIMER_FREQ};
 use crate::csr;
 use crate::ecall_aux;
 use crate::mem;

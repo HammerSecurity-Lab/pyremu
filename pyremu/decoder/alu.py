@@ -337,9 +337,12 @@ def _op32_py_001(funct7: int, v1: int, v2: int) -> int:
 
 
 def _op32_py_100(funct7: int, v1: int, v2: int) -> int:
-    """funct3=100: divw; funct7 取其余值属保留编码."""
+    """funct3=100: divw / packw, rs2 为 x0 的 packw 即 zext.h."""
     if funct7 == 1:
         return sext32(mask32(trunc_div(sint64(sext32(v1)), sint64(sext32(v2)))))
+    if funct7 == 0x04:  # packw / zext.h
+        packed = (v1 & 0xFFFF) | ((v2 & 0xFFFF) << 16)
+        return sext32(packed)
     raise ValueError(f"invalid funct7={funct7:#x} for op32 funct3=100")
 
 

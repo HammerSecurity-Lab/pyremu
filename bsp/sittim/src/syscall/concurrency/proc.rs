@@ -19,7 +19,7 @@
 
 use core::ptr;
 
-use crate::constants::{
+use crate::consts::{
 	CHUNK_2M_PAGES, PAGE_SHIFT, TIMER_FREQ, TIMER_FREQ_NONZERO,
 	UMODE_HEAP_START_ALIGNED,
 };

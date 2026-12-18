@@ -9,7 +9,7 @@ MAX_SEED_FRAMES = 256
 MAX_SEED_BYTES = 1 << 20
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SeedFrame:
     """种子序列中的单个报文; direction 为发送端角色名."""
 
@@ -35,7 +35,7 @@ class SeedFrame:
         return cls(direction=direction, frame=bytes.fromhex(frame))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SeedSequence:
     """同一协议流程中按时间排序的报文序列."""
 

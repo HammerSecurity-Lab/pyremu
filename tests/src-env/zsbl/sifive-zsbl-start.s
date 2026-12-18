@@ -41,7 +41,7 @@ _start:
     addi t1, t1, (1 << 2)
     bltu t1, t2, 1b
 2:
-    li s1, 0x2000000 
+    li s1, 0x2000000
 41:
     li s2, 1
     sw s2, 0(s1)
@@ -83,7 +83,7 @@ _dtb:
     .attribute	5, "rv64i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0_zcd1p0"
     .file	"sifive-zsbl-main.i"
     .text
-    .globl	handle_trap                     # -- Begin function handle_trap
+    .globl	handle_trap                 # Begin function handle_trap
     .p2align	1
     .type	handle_trap,@function
 handle_trap:                            # @handle_trap
@@ -117,8 +117,8 @@ handle_trap:                            # @handle_trap
 .Lfunc_end0:
 	.size	handle_trap, .Lfunc_end0-handle_trap
 	.cfi_endproc
-                                        # -- End function
-	.globl	init_uart                   # -- Begin function init_uart
+                                        # End function
+	.globl	init_uart                   # Begin function init_uart
 	.p2align	1
 	.type	init_uart,@function
 init_uart:                              # @init_uart
@@ -155,8 +155,8 @@ init_uart:                              # @init_uart
 .Lfunc_end1:
 	.size	init_uart, .Lfunc_end1-init_uart
 	.cfi_endproc
-                                        # -- End function
-	.p2align	1                               # -- Begin function uart_min_clk_divisor
+                                        # End function
+	.p2align	1                       # Begin function uart_min_clk_divisor
 	.type	uart_min_clk_divisor,@function
 uart_min_clk_divisor:                   # @uart_min_clk_divisor
 	.cfi_startproc
@@ -202,8 +202,8 @@ uart_min_clk_divisor:                   # @uart_min_clk_divisor
 .Lfunc_end2:
 	.size	uart_min_clk_divisor, .Lfunc_end2-uart_min_clk_divisor
 	.cfi_endproc
-                                        # -- End function
-	.globl	puts                        # -- Begin function puts
+                                        # End function
+	.globl	puts                        # Begin function puts
 	.p2align	1
 	.type	puts,@function
 puts:                                   # @puts
@@ -230,8 +230,8 @@ puts:                                   # @puts
 .Lfunc_end3:
 	.size	puts, .Lfunc_end3-puts
 	.cfi_endproc
-                                        # -- End function
-	.globl	main                            # -- Begin function main
+                                        # End function
+	.globl	main                        # Begin function main
 	.p2align	1
 	.type	main,@function
 main:                                   # @main
@@ -300,8 +300,8 @@ main:                                   # @main
 .Lfunc_end4:
 	.size	main, .Lfunc_end4-main
 	.cfi_endproc
-                                        # -- End function
-	.p2align	1                               # -- Begin function Barrier_Wait
+                                        # End function
+	.p2align	1                       # Begin function Barrier_Wait
 	.type	Barrier_Wait,@function
 Barrier_Wait:                           # @Barrier_Wait
 	.cfi_startproc
@@ -430,8 +430,8 @@ Barrier_Wait:                           # @Barrier_Wait
 .Lfunc_end5:
 	.size	Barrier_Wait, .Lfunc_end5-Barrier_Wait
 	.cfi_endproc
-                                        # -- End function
-	.type	barrier,@object                 # @barrier
+                                        # End function
+	.type	barrier,@object             # @barrier
 	.local	barrier
 	.comm	barrier,20,4
 	.ident	"clang version 22.0.0git (git@github.com:TrisenYu/llvm-4-ext-riscv-isa.git 419a827f578b4e8bd295dcacf946e996e1b93f04)"

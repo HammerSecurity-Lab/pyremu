@@ -70,10 +70,7 @@ def _parse_bp_condition(text: str) -> tuple[str, str, str, int] | None:
 class BreakpointOps(SharedAttrs):
     """断点管理."""
 
-    # ----------------------------------------------------------
     #  断点缓存 (性能: 避免每单轮加速执行 Python 侧冗余检查)
-    # ----------------------------------------------------------
-
     def _refresh_bp_cache(self) -> None:
         """更新断点性能缓存标志; 所有修改 _breakpoints 的路径均需调用."""
         self._has_non_addr_bps = any(

@@ -85,7 +85,6 @@ def _decode_compressed_py(
     bits_6_2 = (h >> 2) & 0x1F
     bits_11_7 = (h >> 7) & 0x1F
 
-    # ---- register fields ----
     cf.rdp = creg((h >> 2) & 0x7)  # C0 rd/rs2, C1-ALU rs2
     cf.rs1p = creg((h >> 7) & 0x7)  # C0 rs1, C1-ALU rd
 
@@ -115,10 +114,9 @@ def decode_fields(
         return _decode_fields_py(instr, out)
     if out is None:
         return lib.decode_fields(instr)
-    decode_into = getattr(lib, "decode_fields_into", None)
-    if decode_into is None:
+    if not hasattr(lib, "decode_fields_into"):
         return lib.decode_fields(instr)
-    decode_into(instr, ctypes.addressof(out))
+    lib.decode_fields_into(instr, ctypes.addressof(out))
     return out
 
 
@@ -132,10 +130,9 @@ def decode_compressed(
         return _decode_compressed_py(half, out)
     if out is None:
         return lib.decode_compressed(half)
-    decode_into = getattr(lib, "decode_compressed_into", None)
-    if decode_into is None:
+    if not hasattr(lib, "decode_compressed_into"):
         return lib.decode_compressed(half)
-    decode_into(half, ctypes.addressof(out))
+    lib.decode_compressed_into(half, ctypes.addressof(out))
     return out
 
 

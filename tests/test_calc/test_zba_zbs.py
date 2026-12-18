@@ -42,11 +42,6 @@ MASK64 = (1 << 64) - 1
 BIT40 = 1 << 40
 
 
-# =====================================================================
-#  Zba: sh1add, sh2add, sh3add
-# =====================================================================
-
-
 class TestZbaAddressGeneration:
     """Zba 地址生成指令的 64 位形式."""
 
@@ -85,11 +80,6 @@ class TestZbaAddressGeneration:
         assert hart.gprs[3] == expect_rd, (
             f"wrong at instr<{instr_name}>:fn3<{fn3}>, gpr1<{rs1}>, gpr2<{rs2}>"
         )
-
-
-# =====================================================================
-#  Zba: add.uw / shXadd.uw (OP-32 = 0x3B)
-# =====================================================================
 
 
 class TestZbaWordAddressGeneration:
@@ -171,11 +161,6 @@ class TestZbaWordAddressGeneration:
         )
 
 
-# =====================================================================
-#  Zba: slli.uw (OP-IMM-32 = 0x1B, funct3 = 001)
-# =====================================================================
-
-
 class TestZbaSlliUw:
     """slli.uw 的移位量为 6 位, 取值为 0 至 63."""
 
@@ -204,11 +189,6 @@ class TestZbaSlliUw:
         assert hart.gprs[3] == expect_rd, (
             f"wrong at slli.uw:shamt<{shamt}>, gpr1<{rs1}>"
         )
-
-
-# =====================================================================
-#  Zbs: bset, bclr, binv, bext
-# =====================================================================
 
 
 class TestZbsRtype:
@@ -240,11 +220,6 @@ class TestZbsRtype:
         assert hart.gprs[3] == expect_rd, (
             f"wrong at instr<{instr_name}>:fn7<{fn7}>, gpr1<{rs1}>, gpr2<{rs2}>"
         )
-
-
-# =====================================================================
-#  Zbs: bseti / bclri / binvi / bexti (OP-IMM = 0x13)
-# =====================================================================
 
 
 class TestZbsItype:

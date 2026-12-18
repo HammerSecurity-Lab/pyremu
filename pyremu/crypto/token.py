@@ -3,10 +3,9 @@
 
 from __future__ import annotations
 
-import secrets
-
 from cryptography.hazmat.primitives.constant_time import bytes_eq
 
+from pyremu.crypto.rand import secure_hex
 from pyremu.utils.wrapper import silent_on_err
 
 # 默认令牌长度, 单位为字节.
@@ -21,7 +20,7 @@ def generate_token(length: int = TOKEN_LEN) -> str:
     """
     if length <= 0:
         raise ValueError("not positive length")
-    return secrets.token_hex(length)
+    return secure_hex(length)
 
 
 @silent_on_err

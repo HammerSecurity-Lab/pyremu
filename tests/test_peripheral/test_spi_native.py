@@ -84,7 +84,7 @@ def test_build_device_ffi_registers_spi_and_binds_plic(spi_ops):
     )
     parts = build_device_ffi(
         DeviceRunConfig(
-            extra_ops=((FFI_DEV_KIND_SPI, info),),
+            native_ops=(info,),
             plic=plic,
         )
     )

@@ -100,7 +100,7 @@ pub fn is_region_in_image(
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::constants::CHUNK_2M_SIZE;
+	use crate::consts::CHUNK_2M_SIZE;
 
 	/// `ModuleDesc` 的尺寸与字段偏移固定, 模块侧按同一布局书写。
 	#[test]
@@ -137,7 +137,9 @@ mod tests {
 		let base = 0x1_0000_0000_u64;
 		let size = core::mem::size_of::<SyscallTable>();
 		let align = core::mem::align_of::<SyscallTable>();
-		let check = |addr: u64| is_region_in_image(addr as *const u8, size, align, base, window);
+		let check = |addr: u64| {
+			is_region_in_image(addr as *const u8, size, align, base, window)
+		};
 
 		assert!(check(base + 0x1000));
 

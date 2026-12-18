@@ -11,6 +11,8 @@ launch.py       # 启动单个 Linux 端点并接入给定链路
 links.py        # 端点侧 HCI 串口与 SPI 射频接线
 config/         # 端点基址、中断、MAC、IP、数据规模与寻址配置
 worker.py       # 共享传输子进程入口与限时常驻端点 worker
+worker_pool.py  # 限时模糊测试的常驻端点 worker 池
+prepare.py      # 结果盘、端点启动描述与启动快照准备
 session.py      # 共享内存链路、Broker、端点生命周期与结果汇总
 run_test.py     # 端到端传输测试的命令行入口
 process.py      # 端点输出解析、就绪/完成/崩溃事件
@@ -51,8 +53,13 @@ PROTO_SIZES) × PROTO_CHUNK_SIZES` 组合的载荷 ELF 与通用装载器 initra
 结果闭包与保留轮次. 设置 `PROTO_FUZZ_TIME` 为正秒数时改为限时模糊测试:
 在时限内反复恢复端点快照运行, 每轮离线比较载荷结果文件与两端串口结果
 标记; 出现新的结果变化时保持当前单一变异方案并推进方向, 否则轮换到下一个
-方案并推进方向, 持续运行到设定时限后继续后续组合. 产生新变化的轮次以 `test-proto<载荷长度,分块>#轮次, upd(status,sig):`
-输出, 其中 `status` 为结果状态, `sig` 为结果签名; 未产生新变化的轮次不输出. 保留轮次的完整报文序列与元数据按 `PROTO_SEED_DIR` 导出为种子 JSON,
+方案并推进方向, 持续运行到设定时限后继续后续组合. 构建时设置
+`PYREMU_EXEC_TRACE=1` 后, 端点把基本块执行轨迹导出到
+`traces/<role>.trace`, 离线覆盖率与 Broker 的业务覆盖一起计入覆盖率语料,
+并作为一轮的新覆盖反馈给变异策略. 测试启动时以 `YYYY-MM-DD HH:MM:SS test-proto: 开始测试 <协议>`
+输出本地时间. 产生新变化的轮次以 `test-proto<载荷长度,分块>#轮次, upd(status,sig):`
+输出, 其中 `status` 为结果状态, `sig` 为结果签名; 启用基本块追踪时还附带
+`kern_cov(tx,rx): <tx>,<rx>` 内核网络栈区域覆盖比例, 取值以科学记数法百分比输出; 未产生新变化的轮次不输出. 保留轮次的完整报文序列与元数据按 `PROTO_SEED_DIR` 导出为种子 JSON,
 crash/panic 种子位于其 `crashes/` 子目录, 可供后续阶段直接按 `SeedSequence`
 读取使用. 长度为 0 的载荷组合不参与限时 fuzz, 正常测试仍会运行.
 限时 fuzz 期间每个组合保留一对常驻端点 worker: worker 进程只创建一次,
@@ -69,7 +76,8 @@ Broker 按协议接入语义模型, 在 `broker_metrics.feedback` 与事件日�
 
 - `broker.jsonl.gz`: Broker 的帧事件日志;
 - `tx.log` 与 `rx.log`: 两个端点的完整输出;
-- `summary.json`: 两端退出码、就绪与完成标记、超时阶段、Broker 统计与耗时.
+- `traces/tx.trace` 与 `traces/rx.trace`: 启用基本块追踪构建时的物理内存执行轨迹;
+- `summary.json`: 两端退出码、就绪与完成标记、超时阶段、Broker 统计、基本块覆盖摘要与耗时.
 
 发送端与接收端分别用 `--tx-os` 与 `--rx-os` 指定; 当前 `Deployment` 只接受
 Linux -> Linux, 其余组合在启动前拒绝.

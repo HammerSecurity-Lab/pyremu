@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pyremu.proto_diff.compare import Comparator, Mismatch
-from pyremu.proto_diff.protocols.tcp.constants import (
+from pyremu.proto_diff.protocols.tcp.consts import (
     TCP_FLAG_ACK,
     TCP_FLAG_FIN,
     TCP_FLAG_RST,

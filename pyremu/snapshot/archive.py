@@ -9,17 +9,16 @@ from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING
 
-from pyremu.snapshot.errors import SnapshotError
+from pyremu.basic_types.exceptions import (
+    SnapshotError,
+    SnapshotPlatformMismatchError,
+)
 from pyremu.snapshot.header import (
     HEADER_SIZE,
     SnapshotHeader,
     VERSION,
 )
-from pyremu.snapshot.platform import (
-    describe_platform_differences,
-    PlatformFingerprint,
-    SnapshotPlatformMismatchError,
-)
+from pyremu.snapshot.platform import PlatformFingerprint
 from pyremu.snapshot.state import EmulatorState
 from pyremu.utils.compression import (
     apply_pages,
@@ -147,7 +146,7 @@ class SnapshotArchive:
                 raise SnapshotError("快照文件被截断")
             raw_meta = self._read_metadata(stream, header)
             metadata = self._decode_metadata(raw_meta)
-            _check_platform(emu, metadata)
+            self._check_platform(emu, metadata)
             state = EmulatorState.from_dict(metadata.get("state"))
             ram_meta = metadata.get("ram")
             if not isinstance(ram_meta, dict):
@@ -168,6 +167,19 @@ class SnapshotArchive:
         ).encode("utf-8")
 
     @staticmethod
+    def _check_platform(emu: Emulator, metadata: dict) -> None:
+        expected = PlatformFingerprint.capture(emu).to_dict()
+        saved = metadata.get("platform")
+        if not isinstance(saved, dict):
+            raise SnapshotError("快照平台信息缺失或格式非法")
+        saved = PlatformFingerprint.canonicalize_saved(saved)
+        diffs = PlatformFingerprint.describe_differences(
+            "platform", saved, expected
+        )
+        if diffs:
+            raise SnapshotPlatformMismatchError(tuple(diffs))
+
+    @staticmethod
     def _decode_metadata(raw: bytes) -> dict:
         with raise_as(
             (UnicodeDecodeError, json.JSONDecodeError),
@@ -185,16 +197,6 @@ class SnapshotArchive:
         if len(raw_meta) != header.metadata_length:
             raise SnapshotError("快照元数据不完整")
         return raw_meta
-
-
-def _check_platform(emu: Emulator, metadata: dict) -> None:
-    expected = PlatformFingerprint.capture(emu).to_dict()
-    saved = metadata.get("platform")
-    if not isinstance(saved, dict):
-        raise SnapshotError("快照平台信息缺失或格式非法")
-    diffs = describe_platform_differences("platform", saved, expected)
-    if diffs:
-        raise SnapshotPlatformMismatchError(tuple(diffs))
 
 
 class SnapshotTemplate:
@@ -219,7 +221,7 @@ class SnapshotTemplate:
 
     def restore(self, emu: Emulator) -> None:
         """把模板状态恢复到 emu; 平台不匹配或页数据不匹配时抛出异常."""
-        _check_platform(emu, self._metadata)
+        SnapshotArchive._check_platform(emu, self._metadata)
         ram_meta = self._metadata.get("ram")
         if not isinstance(ram_meta, dict):
             raise SnapshotError("快照缺少主存元数据")

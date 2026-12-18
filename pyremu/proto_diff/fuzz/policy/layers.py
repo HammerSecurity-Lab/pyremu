@@ -17,7 +17,7 @@ from pyremu.utils.rand import seeded_rng
 _MAX_FRAME_LAYERS = 4096
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LayerPlugin:
     """一个协议层的识别与变异插件."""
 
@@ -95,8 +95,10 @@ class LayerMutationPolicy(PolicyHooks):
         self._pulls = [0 for _ in plugins]
         self._seen_feedback: set[tuple] = set()
         self._seen_records: set[str] = set()
+        self._seen_blocks: set[str] = set()
         self._frame_layers: dict[tuple[str, int], int] = {}
         self._active_layer: int | None = None
+        self._round_layers: set[int] = set()
 
     @property
     def seed(self) -> int:
@@ -123,6 +125,7 @@ class LayerMutationPolicy(PolicyHooks):
     def start_round(self) -> None:
         self._frame_layers.clear()
         self._active_layer = None
+        self._round_layers.clear()
         self._base.start_round()
 
     def event_for(
@@ -151,6 +154,7 @@ class LayerMutationPolicy(PolicyHooks):
             return None
         self._frame_layers[(direction, index)] = chosen
         self._active_layer = chosen
+        self._round_layers.add(chosen)
         if len(self._frame_layers) > _MAX_FRAME_LAYERS:
             oldest = next(iter(self._frame_layers))
             del self._frame_layers[oldest]
@@ -196,10 +200,20 @@ class LayerMutationPolicy(PolicyHooks):
         if layer is not None:
             self._reward(layer)
 
-    def to_json(self) -> dict:
-        base_json = (
-            self._base.to_json() if hasattr(self._base, "to_json") else None
+    def on_block_coverage(self, tokens: frozenset[str]) -> None:
+        """按新一轮基本块覆盖奖励本轮实际变异过的协议层."""
+        novel = tokens - self._seen_blocks
+        if not novel:
+            return
+        self._seen_blocks.update(novel)
+        rewarded = self._round_layers or (
+            {self._active_layer} if self._active_layer is not None else set()
         )
+        for layer in rewarded:
+            self._reward(layer)
+
+    def to_json(self) -> dict:
+        base_json = self._base.to_json()
         return {
             "mode": "layered",
             "seed": self.seed,
@@ -217,6 +231,7 @@ class LayerMutationPolicy(PolicyHooks):
                 }
                 for position, plugin in enumerate(self._plugins)
             ],
+            "block_coverage": len(self._seen_blocks),
             "base": base_json,
         }
 

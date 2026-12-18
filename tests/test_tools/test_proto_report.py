@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from bsp.trig_proto.report import (
     analyze_output,
     analyze_round_outcome,
     format_report,
+    read_kernel_coverage,
     write_report,
+)
+from bsp.trig_proto.rounds import round_result_line
+from pyremu import configs_gen
+from pyremu.trace import (
+    BlockTraceArchive,
+    BlockTraceData,
+    BlockTraceRecord,
 )
 
 
@@ -210,3 +219,82 @@ def test_pure_idle_timeout_collapses_varying_kernel_lines(
     assert first["status"] == "timeout(idle)"
     assert second["status"] == "timeout(idle)"
     assert first["signature"] == second["signature"]
+
+
+def test_round_outcome_reads_block_trace_coverage(tmp_path: Path) -> None:
+    out = tmp_path / "case"
+    results = out / "results"
+    results.mkdir(parents=True)
+    (out / "summary.json").write_text(
+        json.dumps({"bytes": 4, "is_success": True}),
+        encoding="utf-8",
+    )
+    (results / "tx.bin").write_bytes(b"abcd")
+    (results / "rx.bin").write_bytes(b"abcd")
+    BlockTraceArchive(out / "traces" / "tx.trace").save(
+        BlockTraceData(records=(BlockTraceRecord(0x8000_0000, 8, 0),))
+    )
+    outcome = analyze_round_outcome(out)
+    assert outcome["block_tokens"] == ("block:0x0000000080000000",)
+    assert outcome["block_coverage"]["tx"]["block_count"] == 1
+    assert outcome["block_coverage"]["tx"]["covered_bytes"] == 8
+    assert "rx" not in outcome["block_coverage"]
+
+
+def test_kernel_coverage_filters_kernel_region_and_formats_line(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "case"
+    out.mkdir()
+    kernel = tmp_path / "Image"
+    kernel.write_bytes(b"\x00" * 0x1000)
+    base = configs_gen.RAM_BASE + configs_gen.FW_RESERVED_MEM_SIZE
+    BlockTraceArchive(out / "traces" / "tx.trace").save(
+        BlockTraceData(
+            records=(
+                BlockTraceRecord(base + 0x40, 0x100, 0),
+                BlockTraceRecord(0x1000, 0x10, 0),
+            )
+        )
+    )
+    image = SimpleNamespace(kernel=kernel)
+    config = SimpleNamespace(
+        deployment=SimpleNamespace(sender=image, receiver=image)
+    )
+    coverage = read_kernel_coverage(config, out)
+    assert list(coverage) == ["tx"]
+    tx = coverage["tx"]
+    assert tx.report.block_count == 1
+    assert tx.report.covered_bytes == 0x100
+    assert tx.coverage_ratio == 0.0625
+    outcome = {
+        "status": "timeout(idle)",
+        "signature": "deadbeef",
+        "kernel_coverage": {"tx": tx.to_json()},
+    }
+    line = round_result_line(
+        SimpleNamespace(bytes=1231, chunk_size=65527),
+        1,
+        outcome,
+    )
+    assert line == (
+        "test-proto<1231,65527>#1, upd(status,sig): "
+        "timeout(idle)-deadbeef, kern_cov(tx,rx): 6.250000e+00%"
+    )
+
+
+def test_kernel_coverage_text_preserves_small_growth() -> None:
+    outcome = {
+        "status": "timeout(idle)",
+        "signature": "deadbeef",
+        "kernel_coverage": {
+            "tx": {"coverage_ratio": 0.0052005},
+            "rx": {"coverage_ratio": 0.000000123},
+        },
+    }
+    line = round_result_line(
+        SimpleNamespace(bytes=1231, chunk_size=65527),
+        1,
+        outcome,
+    )
+    assert line.endswith(", kern_cov(tx,rx): 5.200500e-01%,1.230000e-05%")

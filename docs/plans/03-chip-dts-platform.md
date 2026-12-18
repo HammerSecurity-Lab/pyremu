@@ -67,15 +67,15 @@
 
 | 文件 | 改动 |
 |------|------|
-| pyremu/peripheral/uart.py | 待发送队列、非阻塞提交、重试与丢弃计数 |
+| pyremu/peripheral/uart/device.py | 待发送队列、非阻塞提交、重试与丢弃计数 |
 | pyremu/termio/bridge.py | 归档线程消费环形缓冲区并交由 UART 提交 |
 | pyremu/emu/native.py | `no_stdout=1`, 每轮消费并提交待发送字节 |
-| pyremu/_native/cpu/src/peripheral/uart.rs | 引擎直写路径默认关闭, 保留兼容分支 |
+| pyremu/lib/cpu/src/peripheral/uart.rs | 引擎直写路径默认关闭, 保留兼容分支 |
 | pyremu/peripheral/boot_addr.py | 新增启动地址寄存器 |
 | pyremu/platform/ | 新增字段与窗口不重叠断言 |
 | pyremu/emu/setup.py | 注册启动地址寄存器 |
 | pyremu/utils/dev_tree/ | 新增 DTB 读取 |
-| pyremu/debug/cli.py | `--chip-dts`、互斥组、取值优先级 |
+| pyremu/debug/cli/ | `--chip-dts`、互斥组、取值优先级 |
 
 ## 验证
 

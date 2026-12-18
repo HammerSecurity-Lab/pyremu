@@ -70,7 +70,7 @@ class StackWalkOps(SharedAttrs):
         if not self._is_plausible_ra(ra):
             return 0
 
-        # -- 尝试 ra-2: 16-bit 压缩调用 --
+        # 尝试 ra-2: 16-bit 压缩调用
         raw = self._try_read_va(ra - 2, 2)
         if raw:
             h = int.from_bytes(raw, "little", signed=False)
@@ -80,7 +80,7 @@ class StackWalkOps(SharedAttrs):
             ):
                 return ra - 2
 
-        # -- 尝试 ra-4: 32-bit 调用 --
+        # 尝试 ra-4: 32-bit 调用
         _ = self._try_read_va(ra - 4, 4)
         return ra - 4
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pyremu.proto_diff.protocols.schema import SchemaTransportParser
-from pyremu.proto_diff.protocols.udp.constants import UDP_PROTOCOL
+from pyremu.proto_diff.protocols.udp.consts import UDP_PROTOCOL
 
 
 class UdpParser(SchemaTransportParser):

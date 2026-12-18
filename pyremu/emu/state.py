@@ -15,6 +15,7 @@ from typing import Any, TYPE_CHECKING
 from pyremu.emu.run import RunStopReason
 
 if TYPE_CHECKING:
+    from pyremu.nexus.parts import NativeDeviceOps
     from pyremu.utils import dev_tree
 
 
@@ -28,7 +29,6 @@ class ExecutionState:
     ``NS_PER_INSTR`` 纳秒, 速率取 ``cfg.timebase_freq``.
     """
 
-    # ---- 时间源与执行计数 ----
     cycles: int = 0
     """按真实流逝时间累计的时钟周期数, 供 run() 返回值与 cycle 属性."""
     total_instrs: int = 0
@@ -40,7 +40,6 @@ class ExecutionState:
     prev_all_exec_cnt: int = 0
     """上一轮加速执行的指令总数, 用于求本轮的增量."""
 
-    # ---- 停止通道与运行边界 ----
     stop_flag: ctypes.c_uint8 = field(default_factory=lambda: ctypes.c_uint8(0))
     """共享停止标志: 外部实体经 notify_processor() 写入, 引擎逐指令检查."""
     stop_reason: RunStopReason = RunStopReason.NONE
@@ -64,8 +63,8 @@ class NativeState:
     """主存缓冲区的首地址."""
     uart_ffi: Any = None
     """UART 的 FFI 上下文."""
-    device_ops: list[tuple[int, Any]] = field(default_factory=list)
-    """由设备自身登记到设备表的补充设备: 类别与加速执行操作."""
+    device_ops: list["NativeDeviceOps"] = field(default_factory=list)
+    """由设备自身登记到设备表的补充设备加速操作."""
     clint_msip_edge: list[int] = field(default_factory=list)
     """各 hart 的 MSIP 边沿计数状态."""
     clint_msip_prev: list[int] = field(default_factory=list)

@@ -9,50 +9,53 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
-import hashlib
 import json
 import multiprocessing
 import os
 from pathlib import Path
-import shutil
-import struct
 import threading
 import time
 
 from bsp.trig_proto import launch
-from bsp.trig_proto.config import protocol_endpoints
 from bsp.trig_proto.consts import (
     COMPLETION_IDLE_GRACE_S,
     CONNECT_TIMEOUT_S,
-    DISK_IMAGE_SIZE,
     ETH_PROTOCOLS,
-    LOADER_CONFIG_OFFSET,
-    LOADER_HEADER_SIZE,
-    LOADER_MAX_PAYLOAD,
-    LOADER_PAYLOAD_OFFSET,
-    LOADER_VERSION,
     ROLES,
 )
+from bsp.trig_proto.deploy import LaunchPaths
+from bsp.trig_proto.prepare import (
+    build_endpoint_launch,
+    prepare_endpoint_disks,
+)
 from bsp.trig_proto.process import EndpointProcess
+from bsp.trig_proto.report import (
+    read_block_coverage,
+    read_kernel_coverage,
+    trace_path,
+)
 from bsp.trig_proto.types import (
     EndpointImage,
     EndpointResult,
     RunConfig,
     RunResult,
 )
-from bsp.trig_proto.worker import EndpointWorker, run_shared_endpoint
-from pyremu.peripheral.consts import VIRTIO_BLK_SECTOR_SIZE
+from bsp.trig_proto.worker import run_shared_endpoint
+from bsp.trig_proto.worker_pool import EndpointWorkerPool
+from pyremu.crypto import sha256_hex
 from pyremu.proto_diff.broker import BrokerConfig, BrokerServer
 from pyremu.proto_diff.frame_link import FrameSchedule
 from pyremu.proto_diff.frame_link.semantics import SemanticModel
-from pyremu.proto_diff.fuzz.corpus import CoverageCorpus
+from pyremu.proto_diff.fuzz.corpus import (
+    block_coverage_tokens,
+    CoverageCorpus,
+)
 from pyremu.proto_diff.packet import FrameParser
 from pyremu.proto_diff.protocols import ble, eth, ieee802154
 from pyremu.proto_diff.shm_link import SharedFrameHub
 from pyremu.sock.tcp import allocate_port
+from pyremu.trace import BlockTracer
 from pyremu.utils.file_ops import file_lock
-from pyremu.utils.math import align_up
 
 # 协议到 Broker 帧解析器工厂的映射.
 FRAME_PARSERS: dict[str, Callable[[], FrameParser]] = {
@@ -71,141 +74,11 @@ SEMANTIC_MODELS: dict[
 }
 
 
-def _worker_process_context():
-    methods = multiprocessing.get_all_start_methods()
-    return multiprocessing.get_context(
-        "fork" if "fork" in methods else "spawn"
-    )
-
-
-class EndpointWorkerPool:
-    """限时模糊测试期间跨轮复用的常驻端点 worker 集合."""
-
-    def __init__(self, config: RunConfig) -> None:
-        self._config = config
-        self._workers: dict[str, EndpointWorker] = {}
-        self._launches: dict[str, object] = {}
-        self._query_ports: dict[str, int] = {}
-        self._result_images: dict[str, Path] = {}
-        self._hub: SharedFrameHub | None = None
-        self._is_usable = False
-        self._context = _worker_process_context()
-        self._prepare_launches()
-
-    def _prepare_launches(self) -> None:
-        if self._config.transport != "shared":
-            return
-        if self._config.runner is not None:
-            return
-        if not self._resolve_launches():
-            return
-        self._hub = SharedFrameHub.create()
-        self._is_usable = True
-        self._start_workers()
-
-    def _resolve_launches(self) -> bool:
-        base = self._config.output / ".worker-results"
-        result_images = {
-            role: base / f"{role}.bin" for role in ROLES
-        }
-        launches: dict[str, object] = {}
-        query_ports: dict[str, int] = {}
-        for role in ROLES:
-            endpoint_launch = _endpoint_launch(
-                self._config,
-                role,
-                result_images[role],
-                0,
-            )
-            snapshot_path = endpoint_launch.snapshot_path
-            if snapshot_path is None or not snapshot_path.is_file():
-                return False
-            query_port = allocate_port()
-            launches[role] = replace(
-                endpoint_launch,
-                query_port=query_port,
-            )
-            query_ports[role] = query_port
-        _prepare_endpoint_disks(self._config, result_images)
-        self._launches = launches
-        self._query_ports = query_ports
-        self._result_images = result_images
-        return True
-
-    def _start_workers(self) -> None:
-        if self._hub is None:
-            return
-        workers = {
-            role: EndpointWorker(
-                role,
-                self._launches[role],
-                self._hub.endpoint_link(role),
-                self._config.bytes,
-                self._context,
-            )
-            for role in ROLES
-        }
-        for worker in workers.values():
-            worker.start_process()
-        for worker in workers.values():
-            worker.start_monitor()
-        self._workers = workers
-
-    @property
-    def is_usable(self) -> bool:
-        return self._is_usable
-
-    @property
-    def query_ports(self) -> dict[str, int]:
-        return dict(self._query_ports)
-
-    @property
-    def hub(self) -> SharedFrameHub | None:
-        return self._hub
-
-    @property
-    def result_images(self) -> dict[str, Path]:
-        return dict(self._result_images)
-
-    def reset_links(self) -> None:
-        if self._hub is not None:
-            self._hub.reset()
-
-    def prepare_results(self) -> dict[str, Path]:
-        _prepare_endpoint_disks(self._config, self._result_images)
-        return dict(self._result_images)
-
-    def start_round(
-        self,
-        role: str,
-        log_path: Path,
-        timeout_s: float,
-    ):
-        worker = self._workers[role]
-        if not worker.is_alive:
-            raise RuntimeError(
-                f"端点 worker 已退出: role={role}, "
-                f"fatal={worker.fatal_message}"
-            )
-        return worker.start_round(log_path, timeout_s)
-
-    def close(self) -> None:
-        for worker in self._workers.values():
-            worker.close()
-        self._workers.clear()
-        if self._hub is not None:
-            self._hub.close()
-            self._hub.unlink()
-            self._hub = None
-        if self._result_images:
-            shutil.rmtree(
-                self._config.output / ".worker-results",
-                ignore_errors=True,
-            )
-
-
 class RunSession:
     """一次传输测试的运行期状态."""
+
+    # 当前进程内是否已经提示过 trace 环境变量与加速执行库不匹配.
+    _is_trace_mismatch_warned = False
 
     def __init__(
         self,
@@ -278,8 +151,11 @@ class RunSession:
             self.socket_path,
             protocol=self.config.protocol,
             addressing=self.config.addressing,
-            result_images=self._result_images,
-            snapshot_dir=self.config.snapshot_dir,
+            paths=LaunchPaths(
+                result_images=dict(self._result_images),
+                trace_paths=self._trace_paths() or {},
+                snapshot_dir=self.config.snapshot_dir,
+            ),
         )
         sender_cmd, receiver_cmd = commands
         self._start_endpoint("tx", sender_cmd)
@@ -320,6 +196,35 @@ class RunSession:
             action()
         except BaseException as exc:
             errors.append(exc)
+
+    @staticmethod
+    def _is_trace_enabled() -> bool:
+        """检查当前库是否支持轨迹; 环境变量要求启用而库不支持时提示一次."""
+        if BlockTracer.is_enabled():
+            return True
+        trace_env = os.environ.get("PYREMU_EXEC_TRACE")
+        if (
+            not RunSession._is_trace_mismatch_warned
+            and trace_env not in (None, "", "0")
+        ):
+            RunSession._is_trace_mismatch_warned = True
+            print(
+                "test-proto: PYREMU_EXEC_TRACE 已启用, 但当前加速执行库未以 "
+                "trace 特性构建, 不生成轨迹与内核覆盖率",
+                flush=True,
+            )
+        return False
+
+    def _trace_path(self, role: str) -> Path | None:
+        """返回当前轮该角色的基本块轨迹路径; 未启用追踪时返回 None."""
+        if not self._is_trace_enabled():
+            return None
+        return trace_path(self.config.output, role)
+
+    def _trace_paths(self) -> dict[str, Path] | None:
+        if not self._is_trace_enabled():
+            return None
+        return {role: trace_path(self.config.output, role) for role in ROLES}
 
     def _broker_config(self) -> BrokerConfig:
         schedule = (
@@ -368,14 +273,14 @@ class RunSession:
         ):
             self._result_images = self._worker_pool.prepare_results()
             return
-        self._result_images = _prepare_endpoint_disks(self.config)
+        self._result_images = prepare_endpoint_disks(self.config)
 
     def _record_corpus(self, result: RunResult) -> None:
         corpus_dir = self.config.corpus_dir
         if corpus_dir is None:
             return
         policy = self.config.policy
-        policy_json = policy.to_json() if hasattr(policy, "to_json") else None
+        policy_json = policy.to_json() if policy is not None else None
         seed = policy.seed if policy is not None else 0
         payload = {
             "protocol": self.config.protocol,
@@ -391,7 +296,12 @@ class RunSession:
             },
             "policy": policy_json,
         }
-        coverage = self.broker.coverage_tokens()
+        coverage = set(self.broker.coverage_tokens())
+        coverage.update(
+            block_coverage_tokens(
+                (result.sender_coverage, result.receiver_coverage)
+            )
+        )
         sequence = self.broker.captured_sequence()
         lock_path = corpus_dir.parent / f".{corpus_dir.name}.lock"
         with file_lock(lock_path):
@@ -427,7 +337,7 @@ class RunSession:
             )
             + "\n"
         )
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        digest = sha256_hex(text)[:16]
         directory = corpus_dir / "crashes"
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f"crash-{digest}.json").write_text(
@@ -459,6 +369,7 @@ class RunSession:
                 role,
                 self.config.output / f"{role}.log",
                 self.config.timeout_s,
+                self._trace_path(role),
             )
         query_ports = self.config.output / "query-ports.json"
         query_ports.write_text(
@@ -499,11 +410,12 @@ class RunSession:
     ) -> tuple[multiprocessing.Process, object, object]:
         query_port = allocate_port()
         self._query_ports[role] = query_port
-        endpoint_launch = _endpoint_launch(
+        endpoint_launch = build_endpoint_launch(
             self.config,
             role,
             self._result_images[role],
             query_port,
+            trace_path=self._trace_path(role),
         )
         context = self._process_context()
         read_conn, write_conn = context.Pipe(duplex=False)
@@ -700,6 +612,11 @@ class RunSession:
         return self.config.deployment.receiver
 
     def _result(self) -> RunResult:
+        coverage = read_block_coverage(self.config.output)
+        kernel_coverage = read_kernel_coverage(
+            self.config,
+            self.config.output,
+        )
         return RunResult(
             sender=self._endpoint_result("tx"),
             receiver=self._endpoint_result("rx"),
@@ -716,110 +633,11 @@ class RunSession:
             timed_out=self.timed_out,
             timeout_layer=self._timeout_layer,
             coverage_count=len(self.broker.coverage_tokens()),
+            sender_coverage=coverage.get("tx"),
+            receiver_coverage=coverage.get("rx"),
+            sender_kernel_coverage=kernel_coverage.get("tx"),
+            receiver_kernel_coverage=kernel_coverage.get("rx"),
         )
-
-
-def _result_disk_paths(config: RunConfig) -> dict[str, Path]:
-    base = config.output / "results"
-    return {role: base / f"{role}.bin" for role in ROLES}
-
-
-def _write_loader_payload(stream, payload: Path) -> None:
-    data = payload.read_bytes()
-    if not data or len(data) > LOADER_MAX_PAYLOAD:
-        raise ValueError(f"载荷 ELF 大小非法: {payload}")
-    header = struct.pack(
-        "<8sIIQ",
-        b"PROTOINI",
-        LOADER_VERSION,
-        LOADER_HEADER_SIZE,
-        len(data),
-    )
-    header = header.ljust(LOADER_HEADER_SIZE, b"\x00")
-    stream.seek(LOADER_CONFIG_OFFSET)
-    stream.write(header)
-    stream.seek(LOADER_PAYLOAD_OFFSET)
-    stream.write(data)
-
-
-def _prepare_endpoint_disks(
-    config: RunConfig,
-    paths: dict[str, Path] | None = None,
-) -> dict[str, Path]:
-    if paths is None:
-        paths = _result_disk_paths(config)
-    for role in ROLES:
-        path = paths[role]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        image = (
-            config.deployment.sender
-            if role == "tx"
-            else config.deployment.receiver
-        )
-        with path.open("wb") as stream:
-            if image.payload is not None:
-                stream.truncate(DISK_IMAGE_SIZE)
-                _write_loader_payload(stream, image.payload)
-                continue
-            stream.truncate(
-                max(
-                    VIRTIO_BLK_SECTOR_SIZE,
-                    align_up(config.bytes, VIRTIO_BLK_SECTOR_SIZE),
-                )
-            )
-    return paths
-
-
-def _endpoint_launch(
-    config: RunConfig,
-    role: str,
-    result_image: Path,
-    query_port: int = 0,
-) -> launch.EndpointLaunch:
-    endpoint = next(
-        item
-        for item in protocol_endpoints(
-            config.protocol,
-            config.bytes,
-            config.addressing,
-        )
-        if item.role == role
-    )
-    image = (
-        config.deployment.sender if role == "tx" else config.deployment.receiver
-    )
-    endpoint_launch = launch.EndpointLaunch(
-        image=image,
-        endpoint=endpoint,
-        timeout_s=config.timeout_s,
-        protocol=config.protocol,
-        query_port=query_port,
-        result_image=result_image,
-        snapshot_dir=config.snapshot_dir,
-    )
-    target = launch.snapshot_target(endpoint_launch)
-    if target is None:
-        return endpoint_launch
-    return replace(
-        endpoint_launch,
-        snapshot_path=target[0],
-        snapshot_init_entry=target[1],
-    )
-
-
-def prepare_snapshots(config: RunConfig) -> bool:
-    """依次准备收发端点在 /init 入口的启动快照."""
-    paths = _prepare_endpoint_disks(config)
-    timeout_s = (
-        config.ready_timeout_s
-        if config.ready_timeout_s > 0
-        else config.timeout_s
-    )
-    for role in ROLES:
-        endpoint_launch = _endpoint_launch(config, role, paths[role])
-        if not launch.prepare_snapshot(endpoint_launch, timeout_s):
-            return False
-    return True
 
 
 def _wait_all(waits, deadline: float) -> bool:

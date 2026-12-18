@@ -8,7 +8,13 @@ exec_instr 解码字段并按 opcode 查表分发到各处理器. 压缩指令�
 ``pyremu.nexus``, 由它在动态链接库与纯 Python 实现之间选择.
 """
 
-from pyremu.basic_types.exceptions import CsrAccessError, MemoryAccessError
+from collections.abc import Callable
+
+from pyremu.basic_types.exceptions import (
+    CsrAccessError,
+    MemoryAccessError,
+    VirtualInstructionError,
+)
 from pyremu.core.hart import HartWithRegs
 from pyremu.core.trap_def import TrapType
 from pyremu.decoder.mem_instr import (
@@ -52,32 +58,6 @@ _MSTATUS_SD = 1 << 63
 class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
     # 每条指令复用的字段结构; 首次解码时创建.
     _decoded: DecodedFields | None = None
-
-    # 32-bit 指令分发表: opcode 映射到处理方法名, 索引取值为整数 0 到 127,
-    # 分发复杂度为 O(1)
-    _DISPATCH: dict[int, str] = {
-        0b01100_11: "handle_alu",  # Opc.op
-        0b00100_11: "handle_op_imm",  # Opc.op_imm
-        0b00110_11: "handle_op_imm32",  # Opc.op_imm32
-        0b01110_11: "handle_op32",  # Opc.op32
-        0b00000_11: "handle_ld",  # Opc.ld
-        0b01000_11: "handle_st",  # Opc.st
-        0b11000_11: "handle_br",  # Opc.br
-        0b11001_11: "handle_jalr",  # Opc.jalr
-        0b11011_11: "_handle_jal",  # Opc.jal
-        0b01101_11: "_handle_lui",  # Opc.lui
-        0b00101_11: "_handle_auipc",  # Opc.auipc
-        0b11100_11: "handle_sys",  # Opc.sys
-        0b00011_11: "handle_fence",  # Opc.fence
-        0b01011_11: "handle_amo",  # Opc.amo
-        0b00001_11: "handle_fp_load",  # Opc.ld_fp (FLW/FLD)
-        0b01001_11: "handle_fp_store",  # Opc.stfp (FSW/FSD)
-        0b10100_11: "handle_fp_op",  # Opc.fp_op (OP-FP)
-        0b10000_11: "handle_fp_fma",  # Opc.fmadd
-        0b10001_11: "handle_fp_fma",  # Opc.fmsub
-        0b10010_11: "handle_fp_fma",  # Opc.fnmsub
-        0b10011_11: "handle_fp_fma",  # Opc.fnmadd
-    }
 
     def handle_alu(self, instr: int) -> int:
         """执行 R 型 ALU 指令."""
@@ -202,11 +182,18 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
         return 4
 
     def _fp_enabled(self) -> bool:
-        """mstatus.FS != Off"""
-        return (self.mstatus_val & _MSTATUS_FS) != 0
+        """当前特权状态允许浮点指令: FS 非 Off; 虚拟模式要求两级均允许."""
+        if not (self.mstatus_val & _MSTATUS_FS):
+            return False
+        if self.is_virtual:
+            return bool(self.csrs["vsstatus"].val & _MSTATUS_FS)
+        return True
 
     def _fp_mark_dirty(self) -> None:
-        """执行浮点指令后置 FS=Dirty 与 SD。"""
+        """执行浮点指令后置 FS=Dirty 与 SD; 虚拟模式同步标记 VS 状态."""
+        if self.is_virtual:
+            vsstatus = self.csrs["vsstatus"].val | _MSTATUS_FS | _MSTATUS_SD
+            self.csrs["vsstatus"].val = vsstatus
         self.mstatus_val = self.mstatus_val | _MSTATUS_FS | _MSTATUS_SD
 
     def _fp_frm(self) -> int:
@@ -438,6 +425,31 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
             self.gprs[f.rd] = mask64((self.pc + sext32(f.imm20_raw << 12)))
         return 4
 
+    # 32-bit 指令分发表: opcode 映射到处理方法.
+    _DISPATCH: dict[int, Callable[[Hart, int], int]] = {
+        0b01100_11: handle_alu,  # Opc.op
+        0b00100_11: handle_op_imm,  # Opc.op_imm
+        0b00110_11: handle_op_imm32,  # Opc.op_imm32
+        0b01110_11: handle_op32,  # Opc.op32
+        0b00000_11: handle_ld,  # Opc.ld
+        0b01000_11: handle_st,  # Opc.st
+        0b11000_11: handle_br,  # Opc.br
+        0b11001_11: handle_jalr,  # Opc.jalr
+        0b11011_11: _handle_jal,  # Opc.jal
+        0b01101_11: _handle_lui,  # Opc.lui
+        0b00101_11: _handle_auipc,  # Opc.auipc
+        0b11100_11: handle_sys,  # Opc.sys
+        0b00011_11: handle_fence,  # Opc.fence
+        0b01011_11: handle_amo,  # Opc.amo
+        0b00001_11: handle_fp_load,  # Opc.ld_fp (FLW/FLD)
+        0b01001_11: handle_fp_store,  # Opc.stfp (FSW/FSD)
+        0b10100_11: handle_fp_op,  # Opc.fp_op (OP-FP)
+        0b10000_11: handle_fp_fma,  # Opc.fmadd
+        0b10001_11: handle_fp_fma,  # Opc.fmsub
+        0b10010_11: handle_fp_fma,  # Opc.fnmsub
+        0b10011_11: handle_fp_fma,  # Opc.fnmadd
+    }
+
     def exec_instr(
         self,
         instr: int,
@@ -458,7 +470,7 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
 
         # 平台未声明的扩展所对应的指令不存在, 投递 IllInstr 而不进入处理器
         if not check_ext_isa(f, self.ratified_hart_attrs.isa_exts):
-            self.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
+            self.deliver_trap(TrapType.IllInstr, tval=instr)
             return 0
 
         # 16-bit 压缩指令: 非法编码触发 IllInstr 陷态
@@ -467,25 +479,33 @@ class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
                 return self.exec_compressed(mask16(instr))
             except MemoryAccessError:
                 pass
-            except ValueError, NotImplementedError, CsrAccessError:
+            except VirtualInstructionError:
                 self.deliver_trap(
-                    TrapType.IllInstr, tval=instr, is_interrupt=False
+                    TrapType.VirtualInstruction,
+                    tval=instr,
                 )
+            except ValueError, NotImplementedError, CsrAccessError:
+                self.deliver_trap(TrapType.IllInstr, tval=instr)
             return 0
 
         # 32-bit 标准指令: 所有未识别的编码一律触发非法指令陷态
         opcode = f.opcode
 
-        method_name = self._DISPATCH.get(opcode)
-        if method_name is None:
-            self.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
+        handler = self._DISPATCH.get(opcode)
+        if handler is None:
+            self.deliver_trap(TrapType.IllInstr, tval=instr)
             return 0
 
         try:
-            return getattr(self, method_name)(instr)
+            return handler(self, instr)
         except MemoryAccessError:
             pass
+        except VirtualInstructionError:
+            self.deliver_trap(
+                TrapType.VirtualInstruction,
+                tval=instr,
+            )
         except ValueError, NotImplementedError, CsrAccessError:
             # 操作码合法但编码字段无效 (如非法 funct3/funct12/nzuimm=0 等)
-            self.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
+            self.deliver_trap(TrapType.IllInstr, tval=instr)
         return 0

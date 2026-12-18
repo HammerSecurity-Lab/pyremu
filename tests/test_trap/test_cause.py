@@ -91,7 +91,7 @@ class TestCauseName:
             ((1 << 63) | 11, "MmodeExternInterrupt"),
             # 未定义的编号按 "异常#N" 或 "中断#N" 给出
             (14, "异常#14"),
-            ((1 << 63) | 12, "中断#12"),
+            ((1 << 63) | 12, "SmodeGuestExternInterrupt"),
         ],
     )
     def test_cause_name_translates_code(self, mcause_val, expect):

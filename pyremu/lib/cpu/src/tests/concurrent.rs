@@ -1,17 +1,17 @@
 //! 并发执行引擎的单元测试.
 use crate::concurrent::pool::Batch;
 use crate::concurrent::*;
+use crate::consts::exit_reason;
+use crate::consts::riscv_mode;
+use crate::consts::CFG_AIA;
 use crate::ffi::{
 	DevMMIOAddrInfo, FfiBpCtx, FfiClintCtx, FfiDeviceEntry, FfiDevicesCtx,
 	FfiHartCtx, FfiInterruptCtx, FfiMemCtx, FfiPmpCtx, FfiTlbCtx, FfiUartCtx,
 	FfiWatchdogCtx, InstrToBeExec, MemCtx, FFI_DEV_KIND_UART, FFI_DEV_KIND_WATCHDOG,
 };
-use crate::shared::{IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx};
-use crate::consts::CFG_AIA;
 use crate::instr::isa_ext::IsaExtBits;
-use crate::consts::exit_reason;
-use crate::consts::riscv_mode;
-use crate::state::{HartState};
+use crate::shared::{IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx};
+use crate::state::HartState;
 use crate::utils::buf_aux::{write_u16_le, write_u32_le};
 use std::mem;
 use std::sync::atomic::Ordering;
@@ -81,6 +81,7 @@ unsafe fn run_parallel_defaults(
 		instr_group,
 		stop_flag: std::ptr::null(),
 		ext_irq: std::ptr::null_mut(),
+		hook: std::ptr::null(),
 	};
 	let mem_ctx = FfiMemCtx {
 		mem: &mem,
@@ -272,6 +273,7 @@ fn wfi_stimecmp_deadline_exits_wfi_wait_in_legacy_mode() {
 			instr_group: &mut instr_group as *mut InstrToBeExec,
 			stop_flag: std::ptr::null(),
 			ext_irq: std::ptr::null_mut(),
+			hook: std::ptr::null(),
 		};
 		let mem_ctx = FfiMemCtx {
 			mem: &mem,
@@ -382,6 +384,7 @@ unsafe fn run_rx_notify_case(imsic_owns: bool) -> (u8, u64) {
 		instr_group: &mut instr_group as *mut InstrToBeExec,
 		stop_flag: std::ptr::null(),
 		ext_irq: std::ptr::null_mut(),
+		hook: std::ptr::null(),
 	};
 	let mem_ctx = FfiMemCtx {
 		mem: &mem,
@@ -719,6 +722,7 @@ fn parallel_stop_on_mmio_store() {
 			instr_group: &mut instr_group as *mut InstrToBeExec,
 			stop_flag: std::ptr::null(),
 			ext_irq: std::ptr::null_mut(),
+			hook: std::ptr::null(),
 		};
 		let mem_ctx = FfiMemCtx {
 			mem: &mem,
@@ -934,6 +938,7 @@ unsafe fn run_parallel_with_clint_timeout(
 		instr_group,
 		stop_flag: std::ptr::null(),
 		ext_irq: std::ptr::null_mut(),
+		hook: std::ptr::null(),
 	};
 	let mem_ctx = FfiMemCtx {
 		mem: &mem,
@@ -1332,6 +1337,7 @@ fn regression_bltz_negative_takes_branch() {
 			instr_group: &mut instr_group,
 			stop_flag: std::ptr::null(),
 			ext_irq: std::ptr::null_mut(),
+			hook: std::ptr::null(),
 		};
 		let mem_ctx = FfiMemCtx {
 			mem: &mem,
@@ -1433,6 +1439,7 @@ fn pmp_concurrent_csrw_two_harts() {
 			instr_group: &mut instr_group,
 			stop_flag: std::ptr::null(),
 			ext_irq: std::ptr::null_mut(),
+			hook: std::ptr::null(),
 		};
 		let mem_ctx = FfiMemCtx {
 			mem: &mem,

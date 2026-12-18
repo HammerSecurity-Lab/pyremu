@@ -30,6 +30,7 @@ _LOWER_LAYER_DIRS = (
     _PROJECT_ROOT / "pyremu" / "utils",
 )
 _ALLOWED_PREFIXES = (
+    "pyremu.basic_types",
     "pyremu.lib",
     "pyremu.core.priv_defs",
     "pyremu.decoder",

@@ -134,11 +134,6 @@ CHIP_DTS_WITH_CLINT = CHIP_DTS.replace(
 )
 
 
-# ============================================================
-#  入口
-# ============================================================
-
-
 class TestDebuggerEntry:
     def test_raw_firmware_starts_at_entry(self, tmp_path, repl_capture):
         fw = _raw_firmware(tmp_path)
@@ -367,9 +362,7 @@ class TestDebuggerEntry:
                 "--need-reserved-memory",
                 "0x80000000:0x1000",
                 "--kernel",
-                str(kernel),
-                "--kernel-addr",
-                hex(addr),
+                f"{kernel}:{addr:#x}",
             ]
         )
         dbg = repl_capture["dbg"]

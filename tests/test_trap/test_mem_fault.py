@@ -45,8 +45,6 @@ class TestMemoryAccessFaults:
         h.pc = 0x1000
         return h
 
-    # ---- 未对齐访问 ----
-
     def test_lw_misaligned_reads_bytes(self, hart):
         """LW 从未对齐地址读取: 按字节完成, 不投递陷态."""
         pattern = bytes(range(8))
@@ -96,8 +94,6 @@ class TestMemoryAccessFaults:
         assert data == b"\x42"
         assert hart.mcause_val == 0
 
-    # ---- PMA 检查 ----
-
     def test_read_empty_hole_traps(self, hart):
         """读取既非主存也非设备的物理地址 -> LdAccessFault."""
         try:
@@ -124,8 +120,6 @@ class TestMemoryAccessFaults:
         data = hart.mem_read(0x80000000, 2)
         assert data == b"\xaa\xbb"
         assert hart.mcause_val == 0
-
-    # ---- 未对齐 + PMA 组合 ----
 
     def test_misaligned_read_hole_traps(self, hart):
         """未对齐读取既非主存也非设备的地址: 投递 LdAccessFault."""
@@ -188,8 +182,6 @@ class TestPageFault:
         h.pc = 0x1000
         return h
 
-    # -- helper --
-
     @staticmethod
     def _write_pte(ram: bytearray, table_base: int, index: int, pte_val: int):
         """在 *table_base* 页表的第 *index* 项写入 8 字节 PTE."""
@@ -245,8 +237,6 @@ class TestPageFault:
         hart.csrs["pmpcfg0"].val = 0x1F  # NAPOT, R+W+X
         hart.csrs["pmpaddr0"].val = 0x003F_FFFF_FFFF_FFFF
         hart.satp_val = (self.SATP_MODE_SV39 << 60) | root_ppn
-
-    # ---- LdPageFault ----
 
     def test_ld_page_fault_root_pte_invalid(self, hart):
         """根页表条目 V=0 -> LdPageFault (13)."""
@@ -315,8 +305,6 @@ class TestPageFault:
             f"应为 LdPageFault(13), 实际={hart.mcause_val}"
         )
 
-    # ---- StPageFault ----
-
     def test_st_page_fault_invalid_pte(self, hart):
         """Sv39 下 store 遇到无效 PTE -> StPageFault (15)."""
         _ram, _read_fn, _write_fn = self.ram_ctx
@@ -362,8 +350,6 @@ class TestPageFault:
             bytes(ram[self.DATA_PA + 0xFF8 : self.DATA_PA + 0x1000]) == old
         ), "第二页缺页时第一页不得被修改"
 
-    # ---- 有效映射: 不触发 PageFault ----
-
     def test_ld_succeeds_valid_mapping(self, hart):
         """完整 Sv39 映射下 load 应成功."""
         ram, _read_fn, _write_fn = self.ram_ctx
@@ -400,8 +386,6 @@ class TestPageFault:
         assert data == val
         assert hart.mcause_val == 0
 
-    # ---- Bare 模式: 无 PageFault ----
-
     def test_bare_mode_no_page_fault(self, hart):
         """Bare 模式: VA = PA, 不做翻译, 不触发缺页异常."""
         ram, _read_fn, _write_fn = self.ram_ctx
@@ -421,8 +405,6 @@ class TestPageFault:
         assert hart.mcause_val == 0
         assert bytes(ram[0x6000:0x6004]) == val
 
-    # ---- 页错误优先于 PMA ----
-
     def test_page_fault_before_pma(self, hart):
         """Sv39 翻译失败直接报 PageFault, 不会走到 PMA 检查."""
         _ram, _read_fn, _write_fn = self.ram_ctx
@@ -435,8 +417,6 @@ class TestPageFault:
             f"应为 LdPageFault(13), 翻译失败不应转为 LdAccessFault, "
             f"实际={hart.mcause_val}"
         )
-
-    # ---- TLB 缓存后仍正确 ----
 
     def test_tlb_caches_and_page_fault_on_miss(self, hart):
         """TLB miss -> 页表遍历, 无效 PTE -> PageFault; 重复也不走运."""
@@ -495,8 +475,6 @@ class TestPtePermissionEnforcement(TestPageFault):
             make_pte(PTE_V | perm, target_ppn),
         )
 
-    # ---- 读权限 ----
-
     def test_mem_read_execute_only_page_faults(self, hart):
         """X=1/R=0 且 MXR=0: S 模式读 -> LdPageFault (13)."""
         ram, _read_fn, _write_fn = self.ram_ctx
@@ -517,8 +495,6 @@ class TestPtePermissionEnforcement(TestPageFault):
         hart.mstatus_val |= MSTATUS_MXR
         assert hart.mem_read(0x0, 4) == b"\xde\xad\xbe\xef"
         assert hart.mcause_val == 0, f"不应 trap, mcause={hart.mcause_val}"
-
-    # ---- 写权限 ----
 
     def test_mem_write_readonly_page_faults(self, hart):
         """R=1/W=0 (R-X 代码页): S 模式写 -> StPageFault (15)."""
@@ -542,8 +518,6 @@ class TestPtePermissionEnforcement(TestPageFault):
             bytes(ram[self.DATA_PA : self.DATA_PA + 4]) == b"\x01\x02\x03\x04"
         )
 
-    # ---- SUM (S 模式访问 U 页) ----
-
     def test_smode_read_user_page_without_sum_faults(self, hart):
         """U=1 且 SUM=0: S 模式读 -> LdPageFault (13)."""
         ram, _read_fn, _write_fn = self.ram_ctx
@@ -564,8 +538,6 @@ class TestPtePermissionEnforcement(TestPageFault):
         hart.mstatus_val |= MSTATUS_SUM
         assert hart.mem_read(0x0, 4) == b"\xaa\xbb\xcc\xdd"
         assert hart.mcause_val == 0, f"不应 trap, mcause={hart.mcause_val}"
-
-    # ---- 取指权限 ----
 
     def test_fetch_non_executable_page_faults(self, hart):
         """X=0: S 模式取指 -> InstrPageFault (12)."""
@@ -652,8 +624,6 @@ class TestLoadPageFaultPreservesRd(TestPageFault):
         hart.csrs["pmpaddr0"].val = 0x003F_FFFF_FFFF_FFFF
         # 委派页错误到 S 模式, 使 trap 保持在 S 模式
         hart.csrs["medeleg"].val = (1 << 12) | (1 << 13) | (1 << 15)
-
-    # ---- LD: rd 不被页错误清零 ----
 
     def test_ld_pagefault_preserves_rd(self, hart):
         """LD 触发 LdPageFault 后 rd (x13/a3) 保持原值不被清零."""
@@ -820,11 +790,6 @@ class TestLoadPageFaultPreservesRd(TestPageFault):
         )
         assert hart.reservation_valid == 0, "page fault 后不应设置 reservation"
         assert hart.mode == RiscvMode.S
-
-
-# ============================================================
-#  PMA 空洞地址访问经取指-执行流水线触发 AccessFault
-# ============================================================
 
 
 class TestBusErrorOnUnmappedAccess:

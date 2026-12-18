@@ -15,9 +15,6 @@ from pyremu.memory.pmp import Pmp, PmpAccessInfo
 from pyremu.memory.tlb import TLB, TlbAttrs, TLBLine
 from tests.conftest import make_test_emu
 
-# ============================================================
-#  mdid / pmpsplit CSR 寄存器
-# ============================================================
 PAGE_SHIFT = 12
 L1_BASE = 0x1000
 L2_BASE = 0x2000
@@ -83,18 +80,11 @@ class TestMdidCSR:
         )
 
 
-# ============================================================
-#  mfence.did 指令
-# ============================================================
-
-
 _MFENCE_DID = 0x5A000073
 
 
 class TestMfenceDid:
     """mfence.did 指令: 执行、flush 语义、隔离性."""
-
-    # -- 指令编码 --
 
     def test_exec_does_not_trap(self):
         """mfence.did 是合法指令, 不应触发陷态."""
@@ -118,8 +108,6 @@ class TestMfenceDid:
         assert h.mcause_val == trap_cause_code(TrapType.IllInstr), (
             f"非法 funct12 应 IllInstr(2), 实际 mcause={h.mcause_val}"
         )
-
-    # -- TLB 刷新的隔离性 --
 
     def test_flushes_only_matching_mdid(self):
         emu = make_test_emu(ram_size=8 * 1024 * 1024)
@@ -173,8 +161,6 @@ class TestMfenceDid:
 
         assert len(h.dtlb) == 2, "mdid=3 不应刷掉任何条目"
 
-    # -- L2 缓存 flush --
-
     @pytest.mark.skipif(
         cfg_bool("PYREMU_NO_L2"), reason="构建时关闭 L2 缓存, 该用例不适用"
     )
@@ -215,8 +201,6 @@ class TestMfenceDid:
             "所有剩余条目的 mdid 应为 0"
         )
 
-    # -- 广播: 多 hart --
-
     def test_broadcasts_to_all_harts(self):
         """hart 0 执行 mfence.did, 全部 hart 的 TLB 均被刷新."""
         emu = make_test_emu(harts_num=4, ram_size=8 * 1024 * 1024)
@@ -247,11 +231,6 @@ class TestMfenceDid:
 
         assert len(h0.dtlb) == 0, "Hart 0 dtlb (mdid=1) 应被刷掉"
         assert len(h1.dtlb) == 1, "Hart 1 dtlb (mdid=2) 不应被刷掉"
-
-
-# ============================================================
-#  TLB 自动 mdid 标记 (Sv39 页表遍历)
-# ============================================================
 
 
 class TestTLBAutoMdid:
@@ -365,11 +344,6 @@ class TestTLBAutoMdid:
         )
 
 
-# ============================================================
-#  Bare 模式 (satp 未启用): TLB 不自动填充, 手动条目可刷
-# ============================================================
-
-
 class TestBareModeMdid:
     """Bare 模式下 TLB 不参与翻译, 但手动填充的条目仍被 mfence.did 管理."""
 
@@ -414,11 +388,6 @@ class TestBareModeMdid:
         assert len(h.itlb) == 0
 
 
-# ============================================================
-#  TLBLine / L2CacheLine mdid 字段
-# ============================================================
-
-
 class TestMdidField:
     """CacheLineBase.mdid 字段继承与默认值."""
 
@@ -450,11 +419,6 @@ class TestMdidField:
         count = tlb.flush_by_mdid(99)
         assert count == 0
         assert len(tlb) == 1, "不匹配的 mdid 不应刷掉任何条目"
-
-
-# ============================================================
-#  L2 缓存自动 mdid 标记: 经 emulator 内存访问路径
-# ============================================================
 
 
 class TestL2AutoMdid:
@@ -606,11 +570,6 @@ class TestL2AutoMdid:
             )
 
 
-# ============================================================
-#  pmpsplit CSR: PMP 条目拆分与飞地隔离
-# ============================================================
-
-
 class TestPmpsplitCSR:
     """pmpsplit (0x5C1) CSR 基本属性."""
 
@@ -644,11 +603,6 @@ class TestPmpsplitCSR:
         assert h.mcause_val == trap_cause_code(TrapType.IllInstr), (
             f"U 模式访问 pmpsplit 应 IllInstr(2), 实际 mcause={h.mcause_val}"
         )
-
-
-# ============================================================
-#  pmpsplit + PMP 飞地隔离
-# ============================================================
 
 
 class TestPmpsplitPmpIsolation:
@@ -746,11 +700,6 @@ class TestPmpsplitPmpIsolation:
             pa=0x3000, size=4, mode_val=0, mstatus_val=0, pmpsplit=60, mdid=0
         )
         assert pmp.check(info), "host 总应能看到全部条目, 无视 pmpsplit"
-
-
-# ============================================================
-#  多飞地 mdid 隔离: TLB / L2 缓存
-# ============================================================
 
 
 class TestMultiEnclaveMdid:
@@ -859,11 +808,6 @@ class TestMultiEnclaveMdid:
         assert h.dtlb.lookup(0x100)[0], "host (mdid=0) TLB 条目不应被飞地刷掉"
         # 飞地 5 的条目应被刷掉
         assert not h.dtlb.lookup(0x200)[0], "飞地 (mdid=5) TLB 条目应被刷掉"
-
-
-# ============================================================
-#  pmpsplit + mdid 集成: PMP 条目隔离
-# ============================================================
 
 
 class TestPmpsplitMdidIntegration:

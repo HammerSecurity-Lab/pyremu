@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 #![allow(unused_imports)]
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 /// 主机上没有进程上下文, 页表根取 0。
 mod context {
@@ -60,7 +60,7 @@ mod mem {
 
 	/// 主机上两个类别的来源都不交付, 类别只用于选择来源, 故一律取数据类。
 	pub fn attr_of_pte_flags(_flags: u64) -> u64 {
-		crate::constants::ENCLAVE_MEM_ATTR_DATA
+		crate::consts::ENCLAVE_MEM_ATTR_DATA
 	}
 }
 
@@ -145,7 +145,7 @@ const PAYLOAD_REJECT_EXIT_CODE: u64 = 125;
 /// 以给定映像调用 load_elf, 返回其交付的退出码; load_elf 正常返回时返回 None。
 fn release_exit_code(image: &'static [u8]) -> Option<u64> {
 	mem::ALLOC_CALLS.store(0, Ordering::SeqCst);
-	let elf_pa = (image.as_ptr() as u64).wrapping_sub(constants::LINEAR_MAP_OFFSET);
+	let elf_pa = (image.as_ptr() as u64).wrapping_sub(consts::LINEAR_MAP_OFFSET);
 	let result = catch_unwind(AssertUnwindSafe(|| {
 		elf_src::load_elf(elf_pa, image.len() as u64);
 	}));
@@ -191,8 +191,8 @@ fn image_with_two_load_segments(
 	// e_ident: 魔数、ELFCLASS64、小端、EV_CURRENT, 其余字节为 0。
 	image.extend_from_slice(b"\x7fELF\x02\x01\x01");
 	image.resize(16, 0);
-	image.extend_from_slice(&constants::ET_EXEC.to_le_bytes());
-	image.extend_from_slice(&constants::EM_RISCV.to_le_bytes());
+	image.extend_from_slice(&consts::ET_EXEC.to_le_bytes());
+	image.extend_from_slice(&consts::EM_RISCV.to_le_bytes());
 	image.extend_from_slice(&(1u32).to_le_bytes()); // e_version
 	image.extend_from_slice(&first.vaddr.to_le_bytes()); // e_entry
 	image.extend_from_slice(&(64u64).to_le_bytes()); // e_phoff, 紧随文件头

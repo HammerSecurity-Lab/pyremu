@@ -35,15 +35,11 @@ from bsp.trig_proto.types import (
 from pyremu import configs_gen
 from pyremu.basic_types.exceptions import ElfFormatError, TimeoutError
 from pyremu.cli import setup_logger
-from pyremu.debug.cli.args import build_arg_parser
-from pyremu.debug.cli.boot import apply_entry, load_boot_images
+from pyremu.debug.cli.args import ArgParserBuilder
+from pyremu.debug.cli.boot import BootLoader
 from pyremu.debug.cli.context import BootContext
-from pyremu.debug.cli.images import load_kernel_image, prepare_firmware
-from pyremu.debug.cli.platform import (
-    platform_config,
-    prepare_peripherals,
-    prepare_platform,
-)
+from pyremu.debug.cli.images import ImageLoader
+from pyremu.debug.cli.platform import PlatformLoader
 from pyremu.debug.local.backend import LocalBackend
 from pyremu.debug.remote import DebugServer, DebugService
 from pyremu.emulator import Emulator, RunStopReason
@@ -54,6 +50,7 @@ from pyremu.proto_diff.protocols.ble.controller import MinimalController
 from pyremu.snapshot import SnapshotArchive, SnapshotError
 from pyremu.sock.net_link import NetLink, SocketNetLink
 from pyremu.sock.rdp.private.adapter import PrivateAdapter
+from pyremu.trace import BlockTracer
 
 
 def _prepare_emulator(
@@ -61,16 +58,18 @@ def _prepare_emulator(
     endpoint: EndpointConfig,
     result_image: Path | None = None,
 ) -> tuple[Emulator, BootContext]:
-    ns = build_arg_parser().parse_args(build_boot_args(image, result_image))
+    ns = ArgParserBuilder.build().parse_args(
+        build_boot_args(image, result_image)
+    )
     setup_logger(ns.log_level)
     ctx = BootContext(ns=ns)
-    prepare_platform(ctx)
-    prepare_firmware(ctx)
-    prepare_peripherals(ctx)
+    PlatformLoader.prepare_platform(ctx)
+    ImageLoader.prepare_firmware(ctx)
+    PlatformLoader.prepare_peripherals(ctx)
     configure_endpoint_peripherals(ctx.periph, endpoint)
     ctx.bootargs = image.bootargs
     ns.bootargs = image.bootargs
-    platform = platform_config(ctx)
+    platform = PlatformLoader.platform_config(ctx)
     emu = Emulator(platform, bootargs=ctx.bootargs)
     return emu, ctx
 
@@ -89,12 +88,11 @@ def _boot(
     )
     for hart in emu.harts:
         hart.pc = ctx.prog_cnt
-    load_boot_images(ctx, emu)
-    apply_entry(ctx, emu)
-    load_kernel_image(
+    BootLoader.load_boot_images(ctx, emu)
+    BootLoader.apply_entry(ctx, emu)
+    ImageLoader.load_kernel_image(
         emu,
         ns.kernel,
-        ns.kernel_addr,
         default_addr=ctx.platform.ram.base_addr
         + configs_gen.FW_RESERVED_MEM_SIZE,
     )
@@ -336,6 +334,18 @@ def _start_query_server(
     stack.callback(stop_query_service, service_pair)
 
 
+def _start_tracer(
+    emu: Emulator,
+    trace_path: Path | None,
+) -> BlockTracer | None:
+    """按需把基本块追踪器挂到端点上; 未指定导出路径时返回 None."""
+    if trace_path is None:
+        return None
+    tracer = BlockTracer()
+    tracer.attach(emu)
+    return tracer
+
+
 def run_endpoint(
     launch: EndpointLaunch,
     link: NetLink | None,
@@ -347,25 +357,30 @@ def run_endpoint(
         if link is not None:
             stack.callback(link.close)
         stack.callback(emu.close)
-        timeout = _prepare_endpoint_timeout(
-            emu,
-            launch,
-            target,
-            is_restored,
-        )
-        if timeout is None:
-            return
-        if link is not None:
-            protocol_link = attach_protocol_link(emu, link, launch)
-            if protocol_link is not None:
-                stack.callback(protocol_link.stop)
-        _start_query_server(emu, launch, stack)
-        # 端点为独立进程且只有一个 hart, 不需要让出处理器; 默认让出等待
-        # 会把每次设备队列通知的往返延后 yield_interval.
+        tracer = _start_tracer(emu, launch.trace_path)
         try:
-            emu.run(timeout=timeout, yield_every=0)
-        except TimeoutError:
-            print("endpoint: timeout", flush=True)
+            timeout = _prepare_endpoint_timeout(
+                emu,
+                launch,
+                target,
+                is_restored,
+            )
+            if timeout is None:
+                return
+            if link is not None:
+                protocol_link = attach_protocol_link(emu, link, launch)
+                if protocol_link is not None:
+                    stack.callback(protocol_link.stop)
+            _start_query_server(emu, launch, stack)
+            # 端点为独立进程且只有一个 hart, 不需要让出处理器; 默认让出等待
+            # 会把每次设备队列通知的往返延后 yield_interval.
+            try:
+                emu.run(timeout=timeout, yield_every=0)
+            except TimeoutError:
+                print("endpoint: timeout", flush=True)
+        finally:
+            if tracer is not None:
+                tracer.export(launch.trace_path)
 
 
 def main() -> int:

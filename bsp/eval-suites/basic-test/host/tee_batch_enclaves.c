@@ -376,7 +376,7 @@ static int submit_members(
 		errno = commit_errno;
 		die("BATCH_COMMIT");
 	}
-	printf("[info] %s: committed %d members\n", label, rc);
+	printf("%s: submitted %d members\n", label, rc);
 	return 0;
 }
 

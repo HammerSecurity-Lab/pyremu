@@ -6,12 +6,10 @@ from __future__ import annotations
 import lzma
 import zlib
 
+from pyremu.basic_types.exceptions import CodecError
+
 PAGE_SIZE = 65536
 CODECS = ("lzma", "zlib")
-
-
-class CodecError(RuntimeError):
-    """压缩格式非法、编解码失败或校验不匹配."""
 
 
 def make_compressor(codec: str):

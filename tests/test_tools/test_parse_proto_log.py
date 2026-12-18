@@ -12,7 +12,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from tools import parse_proto_log
+from tools.parse import parse_proto_log
 
 HEADER = {
     "type": "header",

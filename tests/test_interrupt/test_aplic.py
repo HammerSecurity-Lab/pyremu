@@ -63,11 +63,6 @@ def _configure(
     _w(a, APLIC_SETIENUM, src)
 
 
-# ============================================================
-#  MMIO 寄存器偏移 (AIA 规范)
-# ============================================================
-
-
 class TestAplicMMIO:
     """APLIC MMIO 寄存器读写: 偏移与 AIA 规范对齐."""
 
@@ -97,11 +92,6 @@ class TestAplicMMIO:
         _w(a, APLIC_SOURCECFG_BASE + 2 * 4, APLIC_SM_EDGE_RISE)  # source 3
         _w(a, APLIC_SETIP_BASE, 1 << 3)
         assert a._state[3] & 1, "source 3 pending bit should be set"
-
-
-# ============================================================
-#  MSI 投递路由
-# ============================================================
 
 
 class TestAplicRouting:
@@ -159,11 +149,6 @@ class TestAplicRouting:
         )
 
 
-# ============================================================
-#  setipnum / EOI retrigger
-# ============================================================
-
-
 class TestAplicSetipnum:
     """setipnum 单源置 pending: 供 EOI retrigger 使用."""
 
@@ -217,11 +202,6 @@ class TestAplicSetipnum:
         assert imsic.get_pending_mip(0) & (1 << 9), (
             "SEIP should remain asserted"
         )
-
-
-# ============================================================
-#  domaincfg IE 门控
-# ============================================================
 
 
 class TestAplicDomaincfg:

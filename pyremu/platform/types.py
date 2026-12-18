@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from enum import Enum
-from typing import Any
+from dataclasses import dataclass, field, replace
+from enum import Enum, StrEnum
 
 from pyremu import configs_gen
 from pyremu.basic_types import AddrRange
+from pyremu.check_configs import DevAddrAttrs
 from pyremu.peripheral.consts import (
     DEFAULT_VIRTIO_NET0_MAC,
     DEFAULT_VIRTIO_NET1_MAC,
@@ -19,6 +19,8 @@ from pyremu.peripheral.consts import (
     VIRTIO_MMIO_SIZE,
     WATCHDOG_IRQ,
 )
+from pyremu.peripheral.pci.consts import PCI_ECAM_BUS_STRIDE
+from pyremu.utils.cast import cast_int, cast_str
 
 
 def _options_to_raw(
@@ -29,6 +31,42 @@ def _options_to_raw(
         [key, list(value) if isinstance(value, bytes) else value]
         for key, value in options
     ]
+
+
+def _options_from_raw(
+    raw: object,
+    label: str,
+) -> tuple[tuple[str, object], ...]:
+    """把序列化后的选项表转成槽位使用的键值元组."""
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{label} 须为序列")
+    out: list[tuple[str, object]] = []
+    for entry in raw:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            raise ValueError(f"{label} 的每个选项须为二元组")
+        key, value = entry
+        if isinstance(value, list):
+            value = bytes(value)
+        out.append((cast_str(key), value))
+    return tuple(out)
+
+
+def _require_mapping(
+    raw: object,
+    label: str,
+) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} 须为映射")
+    return raw
+
+
+def _require_sequence(
+    raw: object,
+    label: str,
+) -> tuple[object, ...]:
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{label} 须为序列")
+    return tuple(raw)
 
 
 class InterruptMode(Enum):
@@ -53,72 +91,172 @@ class DeviceExposure(Enum):
     PRIVATE = "private"
 
 
-@dataclass(frozen=True)
+class DeviceKind(StrEnum):
+    """平台支持的设备种类标识."""
+
+    UART = "uart"
+    SPI = "spi"
+    I2C = "i2c"
+    GPIO = "gpio"
+    CRNG = "crng"
+    POWER = "power"
+    CLINT = "clint"
+    BOOT_ADDR = "boot_addr"
+    WATCHDOG = "watchdog"
+    VIRTIO_BLK = "virtio_blk"
+    PLIC = "plic"
+    IMSIC_M = "imsic_m"
+    IMSIC_S = "imsic_s"
+    APLIC_S = "aplic_s"
+    APLIC_M = "aplic_m"
+    VIRTIO_NET = "virtio_net"
+    SERIAL_PORT = "serial_port"
+    MODEL_DEVICE = "model_device"
+    PCI_HOST_BRIDGE = "pci_host_bridge"
+
+
+def _parse_irq_domain(value: object) -> IrqDomain:
+    if isinstance(value, IrqDomain):
+        return value
+    return IrqDomain(cast_str(value))
+
+
+def _parse_exposure(value: object) -> DeviceExposure:
+    if isinstance(value, DeviceExposure):
+        return value
+    return DeviceExposure(cast_str(value))
+
+
+@dataclass(frozen=True, slots=True)
 class MmioSlot:
     """一个 MMIO 设备实例的挂接点.
 
     设备种类与实例分离: 槽位给出实例放在哪个地址窗口、用哪条中断、中断进入
     哪个特权域, 以及是否进入设备树; 设备模型本身不感知这些属性.
-
-    字段:
-        name: 实例名, 也是设备集合中的键.
-        kind: 设备种类, 决定由哪个构造函数创建实例.
-        base: MMIO 窗口起始地址; 取 0 表示该实例不注册.
-        size: 窗口字节数.
-        irq: 中断源编号; 取 0 表示不投递中断.
-        irq_domain: 中断进入的特权域.
-        exposure: 设备树曝光方式.
-        align: 地址区间重新分配时的对齐字节数.
-        options: 设备种类自己的构造参数, 按名读取.
     """
 
     name: str
-    kind: str
+    kind: DeviceKind
     base: int
     size: int
     irq: int = 0
     irq_domain: IrqDomain = IrqDomain.SUPERVISOR
     exposure: DeviceExposure = DeviceExposure.GUEST
     align: int = 0x1000
+    attrs: DevAddrAttrs = field(default_factory=DevAddrAttrs)
     options: tuple[tuple[str, object], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, DeviceKind):
+            object.__setattr__(self, "kind", DeviceKind(self.kind))
 
     def to_dict(self) -> dict[str, object]:
         """转换为可 JSON 序列化的字典."""
         return {
             "name": self.name,
-            "kind": self.kind,
+            "kind": self.kind.value,
             "base": self.base,
             "size": self.size,
             "irq": self.irq,
             "irq_domain": self.irq_domain.value,
             "exposure": self.exposure.value,
             "align": self.align,
+            "attrs": self.attrs.to_dict(),
             "options": _options_to_raw(self.options),
         }
+
+    @classmethod
+    def from_dict(cls, raw: object) -> MmioSlot:
+        """从配置字典构造槽位."""
+        data = _require_mapping(raw, "槽位")
+        default = cls(
+            name="",
+            kind=DeviceKind.SERIAL_PORT,
+            base=0,
+            size=0,
+        )
+        raw_kind = data.get("kind")
+        if raw_kind is None:
+            raise ValueError("槽位缺少 kind")
+        return cls(
+            name=cast_str(data.get("name", default.name)),
+            kind=cast_str(raw_kind),
+            base=cast_int(data.get("base", default.base)),
+            size=cast_int(data.get("size", default.size)),
+            irq=cast_int(data.get("irq", default.irq)),
+            irq_domain=_parse_irq_domain(
+                data.get("irq_domain", default.irq_domain.value)
+            ),
+            exposure=_parse_exposure(
+                data.get("exposure", default.exposure.value)
+            ),
+            align=cast_int(data.get("align", default.align)),
+            attrs=(
+                default.attrs
+                if data.get("attrs") is None
+                else DevAddrAttrs.from_dict(data.get("attrs"))
+            ),
+            options=_options_from_raw(
+                data.get("options", default.options),
+                "槽位的 options",
+            ),
+        )
+
+    @property
+    def is_guest_visible(self) -> bool:
+        """是否应出现在提供给受调试程序的设备树中."""
+        return (
+            self.exposure is DeviceExposure.GUEST
+            and not self.attrs.is_firmware_only
+        )
 
     def option(
         self,
         key: str,
         default: object | None = None,
     ) -> object | None:
-        """按名读取构造参数; 未给出时返回 *default*."""
+        """按名读取构造参数; 未给出时返回 default."""
         for name, value in self.options:
             if name == key:
                 return value
         return default
 
+    def int_option(self, key: str, default: int = 0) -> int:
+        """读取整数选项; 未给出时返回 default."""
+        raw = self.option(key)
+        if raw is None:
+            return default
+        if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+            raise ValueError(f"槽位 {self.name} 的 {key} 须为整数")
+        return cast_int(raw)
 
-@dataclass(frozen=True)
+    def bytes_option(
+        self,
+        key: str,
+        length: int,
+        default: bytes | None = None,
+    ) -> bytes | None:
+        """读取定长字节选项; 未给出时返回 default."""
+        raw = self.option(key)
+        if raw is None:
+            return default
+        if not isinstance(raw, bytes) or len(raw) != length:
+            raise ValueError(f"槽位 {self.name} 的 {key} 须为 {length} 字节")
+        return raw
+
+    def str_option(self, key: str, default: str | None = None) -> str | None:
+        """读取字符串选项; 未给出时返回 default."""
+        raw = self.option(key)
+        if raw is None:
+            return default
+        if not isinstance(raw, str):
+            raise ValueError(f"槽位 {self.name} 的 {key} 须为字符串")
+        return raw
+
+
+@dataclass(frozen=True, slots=True)
 class SpiDevice:
-    """挂在 SPI 控制器片选上的从设备.
-
-    字段:
-        name: 设备树节点名.
-        compatible: 设备树 compatible, 也是构造函数的登记键.
-        cs: 片选编号.
-        irq: 中断源编号; 取 0 表示不投递中断.
-        options: 设备自己的构造参数, 按名读取.
-    """
+    """挂在 SPI 控制器片选上的从设备."""
 
     name: str
     compatible: str
@@ -136,77 +274,51 @@ class SpiDevice:
             "options": _options_to_raw(self.options),
         }
 
+    @classmethod
+    def from_dict(cls, raw: object) -> SpiDevice:
+        """从配置字典构造 SPI 从设备."""
+        data = _require_mapping(raw, "SPI 从设备")
+        default = cls("", "", 0)
+        return cls(
+            name=cast_str(data.get("name", default.name)),
+            compatible=cast_str(data.get("compatible", default.compatible)),
+            cs=cast_int(data.get("cs", default.cs)),
+            irq=cast_int(data.get("irq", default.irq)),
+            options=_options_from_raw(
+                data.get("options", default.options),
+                "SPI 从设备的 options",
+            ),
+        )
+
     def option(
         self,
         key: str,
         default: object | None = None,
     ) -> object | None:
-        """按名读取构造参数; 未给出时返回 *default*."""
+        """按名读取构造参数; 未给出时返回 default."""
         for name, value in self.options:
             if name == key:
                 return value
         return default
 
 
-def _slot_options(raw: object) -> tuple[tuple[str, object], ...]:
-    """把序列化后的选项表转成槽位使用的键值元组."""
-    if not isinstance(raw, (list, tuple)):
-        raise ValueError("槽位的 options 须为序列")
-    out: list[tuple[str, object]] = []
-    for entry in raw:
-        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
-            raise ValueError("槽位的每个选项须为二元组")
-        key, value = entry
-        if isinstance(value, list):
-            value = bytes(value)
-        out.append((str(key), value))
-    return tuple(out)
-
-
 def _slots_from_raw(raw: object) -> tuple[MmioSlot, ...]:
-    """把序列化后的槽位表转成 :class:`MmioSlot`."""
-    if not isinstance(raw, (list, tuple)):
-        raise ValueError("periph.slots 须为序列")
-    out: list[MmioSlot] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            raise ValueError("periph.slots 的每一项须为映射")
-        data = dict(item)
-        data["irq_domain"] = IrqDomain(
-            data.get("irq_domain", IrqDomain.SUPERVISOR.value)
-        )
-        data["exposure"] = DeviceExposure(
-            data.get("exposure", DeviceExposure.GUEST.value)
-        )
-        data["options"] = _slot_options(data.get("options", ()))
-        out.append(MmioSlot(**data))
-    return tuple(out)
+    return tuple(
+        MmioSlot.from_dict(item)
+        for item in _require_sequence(raw, "periph.slots")
+    )
 
 
 def _spi_devices_from_raw(raw: object) -> tuple[SpiDevice, ...]:
-    """把序列化后的 SPI 从设备表转成 :class:`SpiDevice`."""
-    if not isinstance(raw, (list, tuple)):
-        raise ValueError("periph.spi_devices 须为序列")
-    out: list[SpiDevice] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            raise ValueError("periph.spi_devices 的每一项须为映射")
-        data = dict(item)
-        data["options"] = _slot_options(data.get("options", ()))
-        out.append(SpiDevice(**data))
-    return tuple(out)
+    return tuple(
+        SpiDevice.from_dict(item)
+        for item in _require_sequence(raw, "periph.spi_devices")
+    )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReservedMemoryRequest:
-    """调用方声明的一段保留内存.
-
-    字段:
-        name: 区域名称, 用于区分同一次启动的多段保留内存.
-        base: 物理起始地址.
-        size: 字节数.
-        purpose: 保留该区域的原因.
-    """
+    """调用方声明的一段保留内存."""
 
     name: str
     base: int
@@ -214,7 +326,7 @@ class ReservedMemoryRequest:
     purpose: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PlatformParams:
     """装配平台所需的取值, 按命令行、芯片设备树、configs_gen 的顺序取得."""
 
@@ -223,12 +335,12 @@ class PlatformParams:
     rom: AddrRange
     timebase_freq: int
     pmp_entries: int
-    isa: str  # 平台声明的扩展集合; 芯片设备树声明了扩展时取树中的声明.
+    isa: str
     # 本次启动所需的保留内存; 取 None 时使用平台默认区间.
     reserved_memory: tuple[ReservedMemoryRequest, ...] | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UnsupportedDevice:
     """芯片设备树声明、但模拟器未提供模型的设备区间."""
 
@@ -246,8 +358,18 @@ class UnsupportedDevice:
             "size": self.size,
         }
 
+    @classmethod
+    def from_dict(cls, raw: object) -> UnsupportedDevice:
+        data = _require_mapping(raw, "未支持设备")
+        return cls(
+            path=cast_str(data.get("path", "")),
+            compatible=cast_str(data.get("compatible", "")),
+            base=cast_int(data.get("base", 0)),
+            size=cast_int(data.get("size", 0)),
+        )
 
-@dataclass
+
+@dataclass(slots=True)
 class PeripheralConfig:
     """外设 MMIO 基址与多实例设备的挂接点.
 
@@ -255,11 +377,9 @@ class PeripheralConfig:
     """
 
     uart_base: int = configs_gen.UART_BASE
-    uart_irq: int = UART_IRQ  # 串口的中断源编号
+    uart_irq: int = UART_IRQ
     spi_base: int = configs_gen.SPI_BASE
-    spi_irq: int = SPI_IRQ  # SPI 控制器的中断源编号
-    # SPI 控制器模型: "simple" 为简单镜像控制器, "fifo" 为带片选与收发 FIFO
-    # 的控制器, 后者可挂接从设备并进入设备树.
+    spi_irq: int = SPI_IRQ
     spi_model: str = "simple"
     spi_devices: tuple[SpiDevice, ...] = ()
     i2c_base: int = configs_gen.I2C_BASE
@@ -267,18 +387,11 @@ class PeripheralConfig:
     clint_base: int = configs_gen.CLINT_BASE
     plic_base: int = configs_gen.PLIC_BASE
     virtio_blk_base: int = configs_gen.VIRTIO_BLK_BASE
-    virtio_blk_irq: int = VIRTIO_BLK_IRQ  # 块设备的中断源编号
-    # 多实例设备的挂接点. 单实例外设仍使用各自的基址字段; 任何需要多实例、
-    # 指定中断域或不在设备树中出现的设备都经此登记.
-    #
-    # net1 的中断进入 M 域: 标准 S 模式 PLIC/APLIC S 路径无法把中断交给 M 模式,
-    # 而飞地运行时在 M 模式接管该设备的中断. 副作用: 需要独立中断源与 APLIC M
-    # 绑定; 不进入受调试程序的设备树; 固件 CONFIG_ENCLAVE_NET_BASE 指向该实例;
-    # PMP 只授予飞地域访问该区间.
+    virtio_blk_irq: int = VIRTIO_BLK_IRQ
     slots: tuple[MmioSlot, ...] = (
         MmioSlot(
             name="net0",
-            kind="virtio_net",
+            kind=DeviceKind.VIRTIO_NET,
             base=configs_gen.VIRTIO_NET0_BASE,
             size=VIRTIO_MMIO_SIZE,
             irq=configs_gen.VIRTIO_NET0_IRQ,
@@ -288,7 +401,7 @@ class PeripheralConfig:
         ),
         MmioSlot(
             name="net1",
-            kind="virtio_net",
+            kind=DeviceKind.VIRTIO_NET,
             base=configs_gen.VIRTIO_NET1_BASE,
             size=VIRTIO_MMIO_SIZE,
             irq=configs_gen.VIRTIO_NET1_IRQ,
@@ -299,29 +412,35 @@ class PeripheralConfig:
                 ("eiid", configs_gen.VIRTIO_NET1_EIID),
             ),
         ),
-        # 串行外设串口: 与宿主侧字节流对端交换字节, 不承担控制台.
         MmioSlot(
             name="serial",
-            kind="serial_port",
+            kind=DeviceKind.SERIAL_PORT,
             base=configs_gen.SERIAL_BASE,
             size=0x1000,
             irq=SERIAL_PORT_IRQ,
             irq_domain=IrqDomain.SUPERVISOR,
             exposure=DeviceExposure.GUEST,
         ),
+        MmioSlot(
+            name="pcie",
+            kind=DeviceKind.PCI_HOST_BRIDGE,
+            base=0,
+            size=PCI_ECAM_BUS_STRIDE,
+            align=PCI_ECAM_BUS_STRIDE,
+            options=(("bus_start", 0), ("bus_end", 0)),
+        ),
     )
     watchdog_base: int = configs_gen.WATCHDOG_BASE
-    watchdog_irq: int = WATCHDOG_IRQ  # 看门狗的中断源编号
+    watchdog_irq: int = WATCHDOG_IRQ
     crng_base: int = configs_gen.CRNG_BASE
-    power_base: int = configs_gen.POWER_BASE  # 关机与复位请求设备
+    power_base: int = configs_gen.POWER_BASE
     imsic_m_base: int = configs_gen.IMSIC_M_BASE
     imsic_s_base: int = configs_gen.IMSIC_S_BASE
+    imsic_geilen: int = 0
     aplic_s_base: int = configs_gen.APLIC_S_BASE
     aplic_m_base: int = configs_gen.APLIC_M_BASE
     boot_addr_base: int = configs_gen.BOOT_REGS_ADDR
     boot_addr_size: int = configs_gen.BOOT_REGS_SIZE
-    # 芯片设备树中声明、但本模拟器未提供模型的设备
-    # (节点路径, compatible, 基址, 字节数). 由芯片设备树定义.
     unsupported_devices: tuple[UnsupportedDevice, ...] = ()
 
     def slot_named(
@@ -338,7 +457,7 @@ class PeripheralConfig:
         self,
         slot: MmioSlot,
     ) -> None:
-        """以 *slot* 替换同名槽位."""
+        """以 slot 替换同名槽位."""
         if not any(item.name == slot.name for item in self.slots):
             raise KeyError(slot.name)
         self.slots = tuple(
@@ -352,6 +471,88 @@ class PeripheralConfig:
     ) -> None:
         """修改同名槽位的字段."""
         self.set_slot(replace(self.slot_named(name), **changes))
+
+    def device_base(self, name: str) -> int:
+        """按设备区间名读取单实例外设基址."""
+        bases = {
+            "uart": self.uart_base,
+            "spi": self.spi_base,
+            "i2c": self.i2c_base,
+            "gpio": self.gpio_base,
+            "clint": self.clint_base,
+            "plic": self.plic_base,
+            "virtio_blk": self.virtio_blk_base,
+            "watchdog": self.watchdog_base,
+            "crng": self.crng_base,
+            "power": self.power_base,
+            "imsic_m": self.imsic_m_base,
+            "imsic_s": self.imsic_s_base,
+            "aplic_s": self.aplic_s_base,
+            "aplic_m": self.aplic_m_base,
+            "boot_addr": self.boot_addr_base,
+        }
+        if name not in bases:
+            raise KeyError(name)
+        return bases[name]
+
+    def set_device_base(self, name: str, base: int) -> None:
+        """按设备区间名写入单实例外设基址."""
+        if self._set_io_device_base(name, base):
+            return
+        self._set_controller_device_base(name, base)
+
+    def _set_io_device_base(self, name: str, base: int) -> bool:
+        if name == "uart":
+            self.uart_base = base
+        elif name == "spi":
+            self.spi_base = base
+        elif name == "i2c":
+            self.i2c_base = base
+        elif name == "gpio":
+            self.gpio_base = base
+        elif name == "crng":
+            self.crng_base = base
+        elif name == "power":
+            self.power_base = base
+        else:
+            return False
+        return True
+
+    def _set_controller_device_base(self, name: str, base: int) -> None:
+        if name == "clint":
+            self.clint_base = base
+        elif name == "plic":
+            self.plic_base = base
+        elif name == "virtio_blk":
+            self.virtio_blk_base = base
+        elif name == "watchdog":
+            self.watchdog_base = base
+        elif name == "imsic_m":
+            self.imsic_m_base = base
+        elif name == "imsic_s":
+            self.imsic_s_base = base
+        elif name == "aplic_s":
+            self.aplic_s_base = base
+        elif name == "aplic_m":
+            self.aplic_m_base = base
+        elif name == "boot_addr":
+            self.boot_addr_base = base
+        else:
+            raise KeyError(name)
+
+    def set_device_irq(self, name: str, irq: int) -> None:
+        """按设备区间名写入单实例外设中断源编号."""
+        match name:
+            case "uart":
+                self.uart_irq = irq
+            case "spi":
+                self.spi_irq = irq
+            case "virtio_blk":
+                self.virtio_blk_irq = irq
+            case "watchdog":
+                self.watchdog_irq = irq
+            case _:
+                raise KeyError(name)
 
     def to_dict(self) -> dict[str, object]:
         """转换为可 JSON 序列化的嵌套字典."""
@@ -375,6 +576,7 @@ class PeripheralConfig:
             "power_base": self.power_base,
             "imsic_m_base": self.imsic_m_base,
             "imsic_s_base": self.imsic_s_base,
+            "imsic_geilen": self.imsic_geilen,
             "aplic_s_base": self.aplic_s_base,
             "aplic_m_base": self.aplic_m_base,
             "boot_addr_base": self.boot_addr_base,
@@ -403,14 +605,96 @@ class PeripheralConfig:
         )
         if self.spi_devices:
             assert self.spi_base, "SPI 从设备需要非零的 SPI 基址"
+        assert 0 <= self.imsic_geilen <= 63, (
+            f"imsic_geilen={self.imsic_geilen} 须在 0..63 范围内"
+        )
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> PeripheralConfig:
-        """从字典构造外设配置, 转换槽位与 SPI 从设备的嵌套结构."""
-        fields = set(cls.__dataclass_fields__)
-        kwargs = {key: value for key, value in raw.items() if key in fields}
-        if "slots" in kwargs:
-            kwargs["slots"] = _slots_from_raw(kwargs["slots"])
-        if "spi_devices" in kwargs:
-            kwargs["spi_devices"] = _spi_devices_from_raw(kwargs["spi_devices"])
-        return cls(**kwargs)
+    def from_dict(cls, raw: object) -> PeripheralConfig:
+        """从字典构造外设配置, 转换槽位、SPI 与未支持设备的嵌套结构."""
+        data = _require_mapping(raw, "periph")
+        default = cls()
+        raw_slots = data.get("slots")
+        slots = (
+            default.slots if raw_slots is None else _slots_from_raw(raw_slots)
+        )
+        raw_spi = data.get("spi_devices")
+        spi_devices = (
+            default.spi_devices
+            if raw_spi is None
+            else _spi_devices_from_raw(raw_spi)
+        )
+        raw_unsupported = data.get("unsupported_devices")
+        unsupported = (
+            default.unsupported_devices
+            if raw_unsupported is None
+            else tuple(
+                UnsupportedDevice.from_dict(item)
+                for item in _require_sequence(
+                    raw_unsupported, "periph.unsupported_devices"
+                )
+            )
+        )
+        return cls(
+            uart_base=cast_int(data.get("uart_base", default.uart_base)),
+            uart_irq=cast_int(data.get("uart_irq", default.uart_irq)),
+            spi_base=cast_int(data.get("spi_base", default.spi_base)),
+            spi_irq=cast_int(data.get("spi_irq", default.spi_irq)),
+            spi_model=cast_str(data.get("spi_model", default.spi_model)),
+            spi_devices=spi_devices,
+            i2c_base=cast_int(data.get("i2c_base", default.i2c_base)),
+            gpio_base=cast_int(data.get("gpio_base", default.gpio_base)),
+            clint_base=cast_int(data.get("clint_base", default.clint_base)),
+            plic_base=cast_int(data.get("plic_base", default.plic_base)),
+            virtio_blk_base=cast_int(
+                data.get("virtio_blk_base", default.virtio_blk_base)
+            ),
+            virtio_blk_irq=cast_int(
+                data.get("virtio_blk_irq", default.virtio_blk_irq)
+            ),
+            slots=slots,
+            watchdog_base=cast_int(
+                data.get("watchdog_base", default.watchdog_base)
+            ),
+            watchdog_irq=cast_int(
+                data.get("watchdog_irq", default.watchdog_irq)
+            ),
+            crng_base=cast_int(data.get("crng_base", default.crng_base)),
+            power_base=cast_int(data.get("power_base", default.power_base)),
+            imsic_m_base=cast_int(
+                data.get("imsic_m_base", default.imsic_m_base)
+            ),
+            imsic_s_base=cast_int(
+                data.get("imsic_s_base", default.imsic_s_base)
+            ),
+            imsic_geilen=cast_int(
+                data.get("imsic_geilen", default.imsic_geilen)
+            ),
+            aplic_s_base=cast_int(
+                data.get("aplic_s_base", default.aplic_s_base)
+            ),
+            aplic_m_base=cast_int(
+                data.get("aplic_m_base", default.aplic_m_base)
+            ),
+            boot_addr_base=cast_int(
+                data.get("boot_addr_base", default.boot_addr_base)
+            ),
+            boot_addr_size=cast_int(
+                data.get("boot_addr_size", default.boot_addr_size)
+            ),
+            unsupported_devices=unsupported,
+        )
+
+
+__all__ = [
+    "DeviceExposure",
+    "DeviceKind",
+    "InterruptMode",
+    "IrqDomain",
+    "MmioSlot",
+    "PeripheralConfig",
+    "PlatformParams",
+    "ReservedMemoryRequest",
+    "SpiDevice",
+    "UnsupportedDevice",
+]

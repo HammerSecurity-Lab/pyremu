@@ -54,14 +54,14 @@ PROTO_RUN_ARGS = \
 		$(proto_schedule_arg) $(proto_policy_arg)
 
 test-proto: __pyenv-check build-native test-proto-prepare
-	@PROTO_JOBS="$(PROTO_JOBS)" tools/run_proto_cases.sh test \
+	@PROTO_JOBS="$(PROTO_JOBS)" tools/run/run_proto_cases.sh test \
 		"$(PROTO_RUN_SIZES)" "$(PROTO_CHUNK_SIZES)" \
 		"$(PROTO_OUTPUT)" "$(if $(PROTO_SIZES),1,0)"
 phony += test-proto
 
 # 构建全部待运行载荷并建立内核启动到装载器入口的启动快照.
 test-proto-prepare: __pyenv-check build-fw-jump
-	@tools/run_proto_cases.sh prepare \
+	@tools/run/run_proto_cases.sh prepare \
 		"$(PROTO_RUN_SIZES)" "$(PROTO_CHUNK_SIZES)" \
 		"$(PROTO_OUTPUT)" "$(if $(PROTO_SIZES),1,0)"
 phony += test-proto-prepare
@@ -80,3 +80,9 @@ else
 endif
 phony += test-proto-one
 
+
+# 可选的 riscv-tests 功能评测: 产物编译到 tests/build/riscv-tests, 同时跑
+# 纯 Python 与加速执行库两条路径; vendor/riscv-tests 或交叉编译器缺失时跳过.
+test-riscv-tests: __pyenv-check build-native
+	@PYTHON_GIL=0 uv run python -m tools.run.riscv_tests run --build --mode both
+phony += test-riscv-tests

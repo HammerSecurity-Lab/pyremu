@@ -5,7 +5,7 @@
 //!         getpid(172), getppid(173), getuid(174), geteuid(175),
 //!         getgid(176), getegid(177)。
 
-use crate::constants::{TIMER_FREQ, TIMER_FREQ_NONZERO};
+use crate::consts::{TIMER_FREQ, TIMER_FREQ_NONZERO};
 use crate::prim::arith;
 
 use super::types::{Rlimit, Rusage, Sysinfo, Timespec, Timeval, Tms, Utsname};
@@ -91,8 +91,8 @@ pub fn sysinfo_handler(info: *mut Sysinfo) -> u64 {
 	// 空闲内存因此与飞地池一致, 不再是固定常数.
 	let (free_total, _max_contiguous, total) =
 		crate::ecall_aux::enclave_call_get_available_mem();
-	let freeram = free_total.saturating_mul(crate::constants::CHUNK_2M_SIZE);
-	let totalram = total.saturating_mul(crate::constants::CHUNK_2M_SIZE);
+	let freeram = free_total.saturating_mul(crate::consts::CHUNK_2M_SIZE);
+	let totalram = total.saturating_mul(crate::consts::CHUNK_2M_SIZE);
 
 	unsafe {
 		(*info).uptime = (read_time() / TIMER_FREQ) as i64;

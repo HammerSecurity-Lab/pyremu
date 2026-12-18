@@ -20,7 +20,7 @@
 import libfdt
 
 from pyremu import configs_gen
-from pyremu.platform import periph_from_chip
+from pyremu.platform import ChipPeripheralConfig
 from pyremu.utils import dev_tree
 from pyremu.utils.dev_tree import fdt_node
 
@@ -266,11 +266,6 @@ def _has_node(blob: bytes, path: str) -> bool:
     return True
 
 
-# ============================================================
-#  fdt_node 的节点读写与单元格编解码
-# ============================================================
-
-
 class TestFdtNode:
     def test_encode_decode_cells_roundtrip(self):
         assert fdt_node.encode_cells(0x1_2345_6789, 2) == [0x1, 0x2345_6789]
@@ -323,11 +318,6 @@ class TestFdtNode:
             root, fdt_node.FdtPropertyStrings("status", ["okay"])
         )
         assert fdt_node.is_enabled_node(root)
-
-
-# ============================================================
-#  芯片 DTS 的读取入口
-# ============================================================
 
 
 class TestChipDtsRead:
@@ -396,7 +386,7 @@ class TestChipNetSlots:
     def test_regions_and_sources_follow_tree_order(self):
         chip = dev_tree.parse_chip_dts_text(TREE_IRQS)
 
-        periph = periph_from_chip(chip)
+        periph = ChipPeripheralConfig.from_chip(chip)
 
         net0 = periph.slot_named("net0")
         net1 = periph.slot_named("net1")
@@ -435,11 +425,6 @@ class TestPerHartAttrs:
         chip = dev_tree.parse_chip_dts_text(_cpus_dts(32, 32))
 
         assert chip.differing_attrs() == {}
-
-
-# ============================================================
-#  处理器编号与中断控制器的 hart 列表
-# ============================================================
 
 
 class TestCpus:
@@ -592,11 +577,6 @@ class TestCpus:
         raise AssertionError("处理器节点少于装配的 hart 数时必须报告原因")
 
 
-# ============================================================
-#  /memory 与根节点的单元格数
-# ============================================================
-
-
 class TestMemory:
     def test_memory_window_replaces_tree_reg(self):
         blob = _blob(ram=dev_tree.DtRegion(RAM_BASE, RAM_6GIB))
@@ -669,11 +649,6 @@ class TestMemory:
 
         assert _reg_of(blob, "/memory@8000000", 1, 2) == (0x800_0000, 0x1_0000)
         assert _reg_of(blob, "/memory@80000000", 1, 2) == (RAM_BASE, RAM_6GIB)
-
-
-# ============================================================
-#  /reserved-memory 与 /chosen
-# ============================================================
 
 
 class TestReservedAndChosen:
@@ -754,11 +729,6 @@ class TestReservedAndChosen:
             _prop(blob, "/chosen", "linux,initrd-end").as_uint64()
             == 0x1_0100_0000
         )
-
-
-# ============================================================
-#  补充设备节点的位置
-# ============================================================
 
 
 class TestPlaceDevice:

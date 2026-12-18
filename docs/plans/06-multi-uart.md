@@ -10,7 +10,7 @@
 - `PeripheralConfig` 只有单个 `uart_base` 与 `uart_irq`;
 - `ChipPeriph.uart` / `ChipIrq.uart` 只取树中第一个串口节点;
 - `SetupOps._setup_peripherals` 只创建一个 UART 并注册到设备表;
-- `generic_ops` 的 `RunConfig.uart` 与 Rust 侧 `FfiUartCtx` 各只有一个串口上下文,
+- `nexus` 的 `DeviceRunConfig.uart` 与 Rust 侧 `FfiUartCtx` 各只有一个串口上下文,
   加速执行引擎只为该串口保留内联读写路径, 其余串口地址按设备区间退出到 Python;
 - 设备树生成只为第一个串口写 `serial@` 节点与 `serial0` 别名;
 - 终端桥接 (termio) 与 hart 日志都绑定到 `peripherals.get("uart")` 取得的串口.

@@ -888,11 +888,6 @@ class TestRxRoomRefill(_RxRingHarness):
         assert uart._on_rx_room is None
 
 
-# ============================================================
-#  TX watermark 电平中断: 回归
-# ============================================================
-
-
 class TestTxWatermarkInterrupt:
     """TX watermark 电平中断: txcnt>0 时 IP.txwm 恒置位.
 
@@ -1066,11 +1061,6 @@ class TestUartNativeRegsPublish:
         uart.read(0x04, 1)
         uart.clear_rx()
         assert uart._ffi_ctx is None
-
-
-# ============================================================
-#  经执行流水线写 UART TXDATA
-# ============================================================
 
 
 class TestUartFlush:

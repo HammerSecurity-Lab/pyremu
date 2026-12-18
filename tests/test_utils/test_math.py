@@ -9,9 +9,11 @@ import pytest
 
 from pyremu.utils.math import (
     normalize_weights,
+    quantile,
     sample_weighted,
     walk_weights,
 )
+from pyremu.utils.math.algo import pairwise_combinations
 
 
 def test_normalize_weights_scales_to_unit_sum() -> None:
@@ -62,3 +64,33 @@ def test_walk_weights_clamps_negative_values() -> None:
     assert all(weight >= 0.0 for weight in stepped)
     expected = walk_weights((0.0, 1.0, 2.0), 5.0, random.Random(1))
     assert stepped == expected
+
+
+def test_quantile_uses_nearest_rank() -> None:
+    assert quantile([], 0.5) == 0
+    assert quantile([1, 2, 3, 4], 0.5) == 2
+    assert quantile([1, 2, 3, 4], 0.95) == 4
+    assert quantile([1, 2, 3], 0.0) == 1
+
+
+def test_pairwise_combinations_covers_binary_factor_pairs() -> None:
+    factors = {f"f{i}": (False, True) for i in range(4)}
+    rows = pairwise_combinations(factors)
+    assert 0 < len(rows) < 2 ** len(factors)
+    for left in factors:
+        for right in factors:
+            if left >= right:
+                continue
+            pairs = {(row[left], row[right]) for row in rows}
+            assert pairs == {
+                (False, False),
+                (False, True),
+                (True, False),
+                (True, True),
+            }
+
+
+def test_pairwise_combinations_handles_empty_and_single_factor() -> None:
+    assert pairwise_combinations({}) == ()
+    rows = pairwise_combinations({"mode": ("a", "b")})
+    assert rows == ({"mode": "a"}, {"mode": "b"})

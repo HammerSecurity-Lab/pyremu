@@ -8,7 +8,7 @@ from pyremu.proto_diff.protocols.eth.fields import (
     register_transport_header,
     transport_offset,
 )
-from pyremu.proto_diff.protocols.tcp.constants import (
+from pyremu.proto_diff.protocols.tcp.consts import (
     TCP_DATA_OFFSET_OFFSET,
     TCP_HEADER_LEN,
     TCP_PROTOCOL,

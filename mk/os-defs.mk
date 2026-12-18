@@ -99,6 +99,6 @@ FREEBSD_MACHINE_OBJ = $(FREEBSD_OBJ)$(abspath $(freebsd_dir))/riscv.riscv64
 FREEBSD_SYM_KERNEL = $(FREEBSD_MACHINE_OBJ)/sys/GENERIC/kernel.full
 # FreeBSD 不使用飞地内存池, 只保留固件映像区.
 FREEBSD_RESERVED_MEM ?= $(FW_RESERVED_MEM_BASE):$(FW_RESERVED_MEM_SIZE):firmware:firmware
-FREEBSD_BOOT_CHECK ?= tools/check-freebsd-boot.sh
+FREEBSD_BOOT_CHECK ?= tools/run/check-freebsd-boot.sh
 FREEBSD_BUILD_SCRIPT ?= bsp/build-freebsd.sh
 FREEBSD_BUILD_JOBS ?= 8

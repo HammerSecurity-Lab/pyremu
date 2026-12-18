@@ -44,7 +44,7 @@ class TestMretSret:
         hart.pc = 0x1000
         hart.mode = RiscvMode.M
         hart.mstatus_val = MSTATUS_MIE  # 初始 MIE=1
-        hart.deliver_trap(TrapType.IllInstr, is_interrupt=False)
+        hart.deliver_trap(TrapType.IllInstr)
         # 现在 hart 在 trap handler 中, MPP=M, MPIE=1, MIE=0
         return hart
 
@@ -79,7 +79,7 @@ class TestMretSret:
         hart.mstatus_val = MSTATUS_SIE  # SIE=1 before trap
         # 委派 S 模式 ecall: medeleg[9]=1 -> trap 留在 S 模式
         hart.csrs["medeleg"].val = 1 << 9
-        hart.deliver_trap(TrapType.EcallFromSmode, tval=0, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromSmode, tval=0)
         return hart
 
     def test_sret_restores_pc_and_mode(self, hart_after_s_trap):
@@ -150,8 +150,6 @@ class TestUmodePrivilegedInstructionTraps:
         hart.mstatus_val = MSTATUS_MIE
         return hart
 
-    # -- helpers --
-
     @staticmethod
     def _ecall() -> int:
         return 0x73  # ecall
@@ -163,8 +161,6 @@ class TestUmodePrivilegedInstructionTraps:
     @staticmethod
     def _wfi() -> int:
         return 0x10500073
-
-    # -- U -> S delegation of ECALL --
 
     def test_u_ecall_delegated_to_s(self, h):
         """U 模式 ecall -> medeleg 委派 -> S 模式 trap."""
@@ -181,8 +177,6 @@ class TestUmodePrivilegedInstructionTraps:
         h.exec_instr(self._ecall())
         assert h.mode == RiscvMode.M
         assert h.pc == 0x80001000
-
-    # -- U -> S delegation of CSR access --
 
     def test_u_csr_read_mstatus_traps(self, h):
         """U 模式读 mstatus (M-mode CSR) -> IllInstr -> 委派到 S."""
@@ -202,8 +196,6 @@ class TestUmodePrivilegedInstructionTraps:
         assert h.scause_val == 2
         assert h.mode == RiscvMode.S
 
-    # -- U -> S delegation of WFI (mstatus.TW) --
-
     def test_u_wfi_with_tw_traps(self, h):
         """mstatus.TW=1 + U 模式 WFI -> IllInstr -> 委派到 S."""
         h.csrs["medeleg"].val = 1 << 2
@@ -213,8 +205,6 @@ class TestUmodePrivilegedInstructionTraps:
         assert h.scause_val == 2
         assert h.mode == RiscvMode.S
 
-    # -- U -> S delegation of MRET --
-
     def test_u_mret_traps(self, h):
         """U 模式 mret -> IllInstr (U 模式不可执行 mret)."""
         h.csrs["medeleg"].val = 1 << 2
@@ -222,8 +212,6 @@ class TestUmodePrivilegedInstructionTraps:
         h.exec_instr(0x30200073)  # mret
         assert h.scause_val == 2, f"应为 IllInstr, scause={h.scause_val:#x}"
         assert h.mode == RiscvMode.S
-
-    # -- 未委派时进入 M 模式 --
 
     def test_u_ill_instr_no_delegation_stays_m(self, h):
         """medeleg=0: U 模式 mret -> M 模式 trap."""
@@ -336,8 +324,6 @@ class TestCsrPrivilege:
         hart.pc = 0x1000
         return hart
 
-    # ---- 辅助: 构建 CSR 指令编码 ----
-
     @staticmethod
     def _csrrw(rd: int, rs1: int, csr: int) -> int:
         """CSRRW rd, csr, rs1."""
@@ -359,8 +345,6 @@ class TestCsrPrivilege:
     def _csrrc(rd: int, rs1: int, csr: int) -> int:
         """CSRRC rd, csr, rs1."""
         return (csr << 20) | (rs1 << 15) | (3 << 12) | (rd << 7) | Opc.sys.value
-
-    # ---- U 模式访问高特权 CSR ----
 
     def test_umode_read_mstatus_traps(self, hart):
         """U 模式 CSRRW 读取 mstatus -> IllInstr."""
@@ -395,8 +379,6 @@ class TestCsrPrivilege:
         hart.exec_instr(instr)
         assert hart.mcause_val == 2
 
-    # ---- S 模式访问 M 模式 CSR ----
-
     def test_smode_read_mstatus_traps(self, hart):
         """S 模式访问 M-only CSR -> IllInstr."""
         hart.mode = RiscvMode.S
@@ -422,8 +404,6 @@ class TestCsrPrivilege:
         assert advance == 4, "合法 CSR 应正常推进 PC"
         assert hart.gprs[5] == 0xABCD0000
 
-    # ---- 写入只读 CSR ----
-
     def test_umode_write_readonly_csr_traps(self, hart):
         """U 模式写入只读 CSR (cycle) -> IllInstr."""
         hart.mode = RiscvMode.U
@@ -440,8 +420,6 @@ class TestCsrPrivilege:
         hart.gprs[10] = 99
         hart.exec_instr(instr)
         assert hart.mcause_val == 2
-
-    # ---- CSRRW rs1=x0 写只读 CSR (CSRRW 始终为写操作, 即使 rs1=x0) ----
 
     def test_csrrw_rs1_zero_to_readonly_traps(self, hart):
         """CSRRW x0, cycle, x0: rs1=x0 仍写入 CSR -> IllInstr.
@@ -462,8 +440,6 @@ class TestCsrPrivilege:
         hart.exec_instr(instr)
         assert hart.mcause_val == 2
 
-    # ---- CSRRWI 写只读 CSR ----
-
     def test_csrrwi_to_readonly_cycle_traps(self, hart):
         """CSRRWI x0, cycle, 7: 立即数形式写入只读 CSR -> IllInstr."""
         hart.mode = RiscvMode.M
@@ -479,8 +455,6 @@ class TestCsrPrivilege:
         instr = self._csrrwi(rd=0, uimm=0, csr=0xC00)  # cycle (u_ro)
         hart.exec_instr(instr)
         assert hart.mcause_val == 2
-
-    # ---- CSRRS/CSRRC rs1≠0 写只读 CSR ----
 
     def test_csrrs_write_to_readonly_traps(self, hart):
         """CSRRS x0, cycle, x10: rs1≠0 时 SET 位是写操作 -> IllInstr."""
@@ -498,8 +472,6 @@ class TestCsrPrivilege:
         hart.exec_instr(instr)
         assert hart.mcause_val == 2
 
-    # ---- CSRRSI/CSRRCI uimm≠0 写只读 CSR ----
-
     def test_csrrsi_to_readonly_traps(self, hart):
         """CSRRSI x0, cycle, 3: uimm≠0 的 SET 为写操作 -> IllInstr."""
         hart.mode = RiscvMode.M
@@ -515,8 +487,6 @@ class TestCsrPrivilege:
         instr = (0xC00 << 20) | (3 << 15) | (7 << 12) | (0 << 7) | Opc.sys.value
         hart.exec_instr(instr)
         assert hart.mcause_val == 2
-
-    # ---- 合法访问不受影响 ----
 
     def test_umode_can_read_umode_csr(self, hart):
         """U 模式在 mcounteren 与 scounteren 使能后可以读取 cycle."""
@@ -559,8 +529,6 @@ class TestCsrPrivilege:
         assert advance == 4
         assert hart.mstatus_val == 0xB0000000
 
-    # ---- 机器信息只读寄存器 (mvendorid/marchid/mimpid/mhartid) ----
-
     def test_write_mvendorid_traps(self, hart):
         """写入只读 mvendorid -> IllInstr."""
         hart.mode = RiscvMode.M
@@ -601,8 +569,6 @@ class TestCsrPrivilege:
         assert advance == 4
         assert hart.gprs[5] == hart.csrs["mvendorid"].val
 
-    # ---- 非法 CSR 地址 ----
-
     def test_unknown_csr_traps(self, hart):
         """访问不存在的 CSR 地址 -> IllInstr."""
         hart.mode = RiscvMode.M
@@ -623,8 +589,6 @@ class TestSstatusMstatusLinkage:
         hart.pc = 0x1000
         hart.mode = RiscvMode.S
         return hart
-
-    # ---- SPP 位联动 ----
 
     def test_sstatus_read_spp_reflects_mstatus(self, hart):
         """读 sstatus.SPP 应返回 mstatus.SPP 的值."""
@@ -685,8 +649,6 @@ class TestSstatusMstatusLinkage:
         assert (sstatus_val & MSTATUS_SPP) != 0, "sstatus 应包含 SPP"
         assert (sstatus_val & MSTATUS_SIE) != 0, "sstatus 应包含 SIE"
 
-    # ---- 与 trap handler 集成 ----
-
     def test_spp_set_after_smode_trap(self, hart):
         """S 模式触发 ebreak -> sstatus.SPP 应 = 1 (来自 S 模式)."""
         hart.mode = RiscvMode.S
@@ -695,7 +657,7 @@ class TestSstatusMstatusLinkage:
         hart.pc = 0x2000
         hart.mstatus_val = 0  # 清零 mstatus
 
-        hart.deliver_trap(TrapType.Breakpoint, hart.pc, is_interrupt=False)
+        hart.deliver_trap(TrapType.Breakpoint, hart.pc)
 
         # 陷阱后 mstatus.SPP 应为 1 (来自 S 模式)
         assert hart.mstatus_val & MSTATUS_SPP, (
@@ -756,6 +718,18 @@ class TestCsrWarl:
         old = hart.read_csr(0x301)
         hart.write_csr(0x301, 0)
         assert hart.read_csr(0x301) == old
+
+    @pytest.mark.parametrize("csr", [0x7A0, 0x7A1, 0x7A2, 0x7A5])
+    def test_trigger_csr_reads_zero_and_ignores_write(self, hart, csr):
+        """未实现的触发 CSR 在 M 模式可访问, 读出 0, 写入被忽略."""
+        hart.mode = RiscvMode.M
+        hart.csrs["mtvec"].val = MTVEC
+        hart.gprs[10] = 0x1234
+        instr = (csr << 20) | (10 << 15) | (1 << 12) | (5 << 7) | Opc.sys.value
+        assert hart.exec_instr(instr) == 4
+        assert hart.mcause_val == 0
+        assert hart.gprs[5] == 0
+        assert hart.read_csr(csr) == 0
 
 
 class TestTvmTsrAndMprv:
@@ -823,6 +797,15 @@ class TestTvmTsrAndMprv:
         hart.mstatus_val = MSTATUS_MPRV | MSTATUS_MPP
         hart.mepc_val = 0x8000_5000
         hart.trap_mret()
+        assert hart.mode == RiscvMode.M
+        assert hart.mstatus_val & MSTATUS_MPRV
+
+    def test_trap_entry_preserves_mprv(self, hart):
+        """进入 M 模式陷态不修改 MPRV."""
+        hart.mode = RiscvMode.M
+        hart.csrs["mtvec"].val = MTVEC
+        hart.mstatus_val = MSTATUS_MPRV | MSTATUS_MPP
+        hart.deliver_trap(TrapType.IllInstr, tval=0)
         assert hart.mode == RiscvMode.M
         assert hart.mstatus_val & MSTATUS_MPRV
 

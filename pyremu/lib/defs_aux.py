@@ -38,6 +38,11 @@ CRATES: dict[str, tuple[str, str]] = {
     "termio": ("pyremu-termio", "termio"),
 }
 
+# 需在收集 IR 时额外启用的 Cargo 特性; 保证可选结构体也进入 ctypes 定义.
+CRATE_FEATURES: dict[str, tuple[str, ...]] = {
+    "cpu": ("--features", "trace"),
+}
+
 # 设备上下文结构体: 引擎按设备登记项的类别解释上下文指针, 故它们不出现在任何
 # 导出函数签名或结构体字段中, 生成器无从按引用找到. Python 侧仍要按同一定义
 # 构造这些上下文, 在此显式登记.
@@ -48,6 +53,10 @@ EXTRA_STRUCT_ROOTS: tuple[str, ...] = (
     "FfiVirtIoCtx",
     "FfiPlicCtx",
     "FfiWatchdogCtx",
+    "FfiPciEcamCtx",
+    "FfiPciFunctionCtx",
+    "FfiTraceCtx",
+    "TraceRecord",
 )
 
 # 标量类型到 ctypes 的映射.
@@ -345,6 +354,7 @@ def collect_library(
                 "rustc",
                 "-p",
                 package,
+                *CRATE_FEATURES.get(lib_name, ()),
                 "--release",
                 "--",
                 f"--emit=llvm-ir={ir_path}",

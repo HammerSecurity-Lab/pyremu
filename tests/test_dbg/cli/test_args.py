@@ -10,6 +10,7 @@ import pytest
 from pyremu import configs_gen
 from pyremu.cli import setup_logger
 from pyremu.debug.cli import args, images
+from pyremu.debug.cli.images import ImageLoader
 from pyremu.platform import (
     ReservedMemoryRequest,
 )
@@ -141,14 +142,9 @@ CHIP_DTS_WITH_CLINT = CHIP_DTS.replace(
 )
 
 
-# ============================================================
-#  参数解析
-# ============================================================
-
-
 class TestBuildArgParser:
     def test_defaults(self):
-        ns = args.build_arg_parser().parse_args(["fw.bin"])
+        ns = args.ArgParserBuilder.build().parse_args(["fw.bin"])
         assert ns.firmware == "fw.bin"
         assert ns.base_addr == RAM_BASE and ns.prog_cnt is None
         assert ns.ram_base is None and ns.fdt_addr == -1
@@ -157,11 +153,12 @@ class TestBuildArgParser:
         assert ns.log_level == "INFO"
         assert ns.preload == [] and ns.sym_dir is None
         assert ns.need_reserved_memory is None
-        assert ns.kernel is None and ns.disk is None
+        assert ns.kernel is None and ns.initrd is None
+        assert ns.disk is None
         assert ns.hart_logs is None
 
     def test_numeric_options_accept_hex(self):
-        ns = args.build_arg_parser().parse_args(
+        ns = args.ArgParserBuilder.build().parse_args(
             [
                 "fw.bin",
                 "--base-addr",
@@ -170,20 +167,20 @@ class TestBuildArgParser:
                 "0x1000",
                 "--ram-base",
                 "0x90000000",
-                "--kernel-addr",
-                "0x1000",
-                "--initrd-addr",
-                "0x2000",
+                "--kernel",
+                "Image:0x1000",
+                "--initrd",
+                "initrd:0x2000",
             ]
         )
         assert ns.base_addr == 0x8000_0000
         assert ns.prog_cnt == 0x1000
         assert ns.ram_base == 0x9000_0000
-        assert ns.kernel_addr == 0x1000
-        assert ns.initrd_addr == 0x2000
+        assert ns.kernel == args.LoadImageSpec("Image", 0x1000)
+        assert ns.initrd == args.LoadImageSpec("initrd", 0x2000)
 
     def test_numeric_options_accept_decimal(self):
-        ns = args.build_arg_parser().parse_args(
+        ns = args.ArgParserBuilder.build().parse_args(
             [
                 "fw.bin",
                 "--ram-base",
@@ -198,28 +195,47 @@ class TestBuildArgParser:
         assert ns.rom_base == 0x4000_0000
         assert ns.rom_size == 0x20000
 
+    @pytest.mark.parametrize(
+        "value",
+        ["Image:not-an-address", ":0x1000", "Image:-1", ""],
+    )
+    def test_kernel_and_initrd_reject_bad_item(self, value: str):
+        for option in ("--kernel", "--initrd"):
+            with pytest.raises(SystemExit):
+                args.ArgParserBuilder.build().parse_args(
+                    ["fw.bin", option, value]
+                )
+
+    def test_kernel_and_initrd_are_single_items(self):
+        with pytest.raises(SystemExit):
+            args.ArgParserBuilder.build().parse_args(
+                ["fw.bin", "--kernel", "a:0x1000,b:0x2000"]
+            )
+
     def test_fdt_flag_without_value_is_minus_one(self):
-        ns = args.build_arg_parser().parse_args(["fw.bin", "--fdt-addr"])
+        ns = args.ArgParserBuilder.build().parse_args(["fw.bin", "--fdt-addr"])
         assert ns.fdt_addr == -1
 
     def test_fdt_flag_with_value_is_parsed(self):
-        ns = args.build_arg_parser().parse_args(
+        ns = args.ArgParserBuilder.build().parse_args(
             ["fw.bin", "--fdt-addr", "0x1000"]
         )
         assert ns.fdt_addr == 0x1000
 
     def test_fdt_flag_with_empty_value_is_none(self):
-        ns = args.build_arg_parser().parse_args(["fw.bin", "--fdt-addr", ""])
+        ns = args.ArgParserBuilder.build().parse_args(
+            ["fw.bin", "--fdt-addr", ""]
+        )
         assert ns.fdt_addr is None
 
     def test_fdt_file_keeps_path_and_address(self):
-        ns = args.build_arg_parser().parse_args(
+        ns = args.ArgParserBuilder.build().parse_args(
             ["fw.bin", "--fdt-file", "/tmp/a.dtb:0x40"]
         )
         assert ns.fdt_file == "/tmp/a.dtb:0x40"
 
     def test_accepts_multiple_specs_for_nrm(self):
-        ns = args.build_arg_parser().parse_args(
+        ns = args.ArgParserBuilder.build().parse_args(
             [
                 "fw.bin",
                 "--need-reserved-memory",
@@ -246,21 +262,21 @@ class TestBuildArgParser:
         ]
 
     def test_need_reserved_memory_help_uses_grammar(self):
-        text = args.build_arg_parser().format_help()
+        text = args.ArgParserBuilder.build().format_help()
         normalized = " ".join(text.split())
-        grammar = " ".join(args.RESERVED_MEM_GRAMMAR.split())
+        grammar = " ".join(args.ArgParserBuilder.RESERVED_MEM_GRAMMAR.split())
         assert grammar in normalized
         assert "BASE:SIZE[:NAME[:PURPOSE]]" not in text
 
     @pytest.mark.parametrize("wrong_inp", ["0x80000000", "0x80000000:0"])
     def test_wrong_args_in_need_reserved_memory(self, wrong_inp: str):
         with pytest.raises(SystemExit):
-            args.build_arg_parser().parse_args(
+            args.ArgParserBuilder.build().parse_args(
                 ["fw.bin", "--need-reserved-memory", wrong_inp]
             )
 
     def test_preload_accepts_multiple_specs(self):
-        ns = args.build_arg_parser().parse_args(
+        ns = args.ArgParserBuilder.build().parse_args(
             [
                 "fw.bin",
                 "--preload",
@@ -277,16 +293,18 @@ class TestBuildArgParser:
 
     def test_preload_rejects_missing_address(self):
         with pytest.raises(SystemExit):
-            args.build_arg_parser().parse_args(["fw.bin", "--preload", "a.bin"])
+            args.ArgParserBuilder.build().parse_args(
+                ["fw.bin", "--preload", "a.bin"]
+            )
 
     def test_fdt_file_rejects_bad_address(self):
         with pytest.raises(SystemExit):
-            args.build_arg_parser().parse_args(
+            args.ArgParserBuilder.build().parse_args(
                 ["fw.bin", "--fdt-file", "/tmp/a.dtb:not-an-address"]
             )
 
     def test_boolean_and_text_options(self):
-        ns = args.build_arg_parser().parse_args(
+        ns = args.ArgParserBuilder.build().parse_args(
             [
                 "fw.bin",
                 "--no-fdt",
@@ -318,15 +336,15 @@ class TestBuildArgParser:
         assert ns.preload == [PreloadSpec("p.bin", 0x1000)]
         assert ns.entry_symbol == "main"
         assert ns.sym_dir == "/tmp/symbols"
-        assert ns.kernel == "Image"
+        assert ns.kernel == args.LoadImageSpec("Image")
         assert ns.bootargs == "console=ttySIF0"
-        assert ns.initrd == "initrd.cpio"
+        assert ns.initrd == args.LoadImageSpec("initrd.cpio")
         assert ns.disk == "root.img"
         assert ns.hart_logs == "logs"
 
     def test_unknown_log_level_is_rejected(self, capsys):
         with pytest.raises(SystemExit) as exc_info:
-            args.build_arg_parser().parse_args(
+            args.ArgParserBuilder.build().parse_args(
                 ["fw.bin", "--log-level", "VERBOSE"]
             )
         assert exc_info.value.code == 2
@@ -354,19 +372,21 @@ class TestSetupLogger:
 class TestLoadFirmwareImage:
     def test_missing_file_exits(self, tmp_path):
         with pytest.raises(SystemExit) as exc_info:
-            images.load_firmware_image(str(tmp_path / "none.bin"), 0, RAM_BASE)
+            ImageLoader.load_firmware_image(
+                str(tmp_path / "none.bin"), 0, RAM_BASE
+            )
         assert exc_info.value.code == 1
 
     def test_unparsable_file_exits(self, tmp_path, monkeypatch):
         path = _raw_firmware(tmp_path)
         monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: None)
         with pytest.raises(SystemExit) as exc_info:
-            images.load_firmware_image(path, 0, RAM_BASE)
+            ImageLoader.load_firmware_image(path, 0, RAM_BASE)
         assert exc_info.value.code == 1
 
     def test_raw_binary_keeps_zero_offset(self, tmp_path):
         path = _raw_firmware(tmp_path, b"\x13\x00\x00\x00")
-        image, load_offset = images.load_firmware_image(
+        image, load_offset = ImageLoader.load_firmware_image(
             path, RAM_BASE, RAM_BASE
         )
         assert image.format == "raw"
@@ -383,7 +403,7 @@ class TestLoadFirmwareImage:
             format="elf",
         )
         monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: image)
-        _, load_offset = images.load_firmware_image(path, 0, RAM_BASE)
+        _, load_offset = ImageLoader.load_firmware_image(path, 0, RAM_BASE)
         assert load_offset == 0
 
     def test_elf_below_ram_base_shifts_by_ram_base(self, tmp_path, monkeypatch):
@@ -398,7 +418,7 @@ class TestLoadFirmwareImage:
             format="elf",
         )
         monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: image)
-        _, load_offset = images.load_firmware_image(path, 0, RAM_BASE)
+        _, load_offset = ImageLoader.load_firmware_image(path, 0, RAM_BASE)
         assert load_offset == RAM_BASE
 
     def test_pe_format_keeps_zero_offset(self, tmp_path, monkeypatch):
@@ -409,5 +429,5 @@ class TestLoadFirmwareImage:
             format="pe",
         )
         monkeypatch.setattr(images, "parse_firmware", lambda *a, **k: image)
-        _, load_offset = images.load_firmware_image(path, 0, RAM_BASE)
+        _, load_offset = ImageLoader.load_firmware_image(path, 0, RAM_BASE)
         assert load_offset == 0

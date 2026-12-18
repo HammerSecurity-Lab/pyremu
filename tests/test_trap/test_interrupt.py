@@ -74,8 +74,6 @@ class TestTimerInterrupt:
         """mcause 表示 MTI (code=7, bit63=1 -> 0x8000000000000007)."""
         return mcause == 0x8000_0000_0000_0007
 
-    # ---- M-mode 定时器中断 ----
-
     def test_mti_taken_mmode(self, hart):
         """mtime >= mtimecmp -> MTI 投递到 M 模式."""
         self._set_mtimecmp(0, 50)
@@ -129,8 +127,6 @@ class TestTimerInterrupt:
         taken = hart.check_pending_interrupts()
         assert not taken
 
-    # ---- 委派到 S-mode ----
-
     def test_mti_delegated_to_smode(self, hart):
         """mideleg[7]=1, U 模式: MTI 委派到 S 模式."""
         self._set_mtimecmp(0, 50)
@@ -162,8 +158,6 @@ class TestTimerInterrupt:
         taken = hart.check_pending_interrupts()
         assert not taken
 
-    # ---- 优先级 ----
-
     def test_msi_higher_priority_than_mti(self, hart):
         """MSI 优先级高于 MTI: 同时挂起时先响应 MSI."""
         self._set_mtimecmp(0, 50)
@@ -179,8 +173,6 @@ class TestTimerInterrupt:
             f"MSI 优先于 MTI, 应为 MSI (0x8000000000000003), "
             f"实际 {hart.mcause_val:#018x}"
         )
-
-    # ---- 连续触发 ----
 
     def test_mti_fires_after_clearing_mip(self, hart):
         """清除 mip 后再次 tick -> MTI 再次触发."""
@@ -238,8 +230,6 @@ class TestStimecmpSTI:
         """mcause bit63=1, code=5 (STI)."""
         return mcause == 0x8000_0000_0000_0005
 
-    # ---- S-mode 直接触发 ----
-
     def test_sti_taken_smode(self, hart):
         """mtime >= stimecmp > 0 -> STI 投递到 S 模式."""
         hart.csrs["stimecmp"].val = 50
@@ -293,8 +283,6 @@ class TestStimecmpSTI:
 
         taken = hart.check_pending_interrupts()
         assert not taken
-
-    # ---- 委派到 S-mode (来自 M/U 模式) ----
 
     def test_sti_delegated_from_umode(self, hart):
         """U 模式: mideleg[5]=1 -> STI 委派到 S 模式."""

@@ -50,6 +50,7 @@ from pyremu.nexus.engine import (
 )
 from pyremu.nexus.ext_isa import check_ext_isa
 from pyremu.nexus.hart_ffi import HartFfiOps
+from pyremu.nexus.hook import FFI_HOOK_KIND_TRACE, HookContextBuilder
 from pyremu.nexus.instr import (
     alu,
     compressed,
@@ -84,6 +85,7 @@ from pyremu.nexus.mem import (
     TlbFlushCounter,
 )
 from pyremu.nexus.peripheral import (
+    PciEcamInfo,
     SerialPortInfo,
     SpiMasterInfo,
     UartInfo,
@@ -115,17 +117,20 @@ __all__ = [
     "ext_isa",
     "FfiExtIrqCtx",
     "FfiUartCtx",
+    "FFI_HOOK_KIND_TRACE",
     "fp_exec_fma",
     "fp_exec_op",
     "fpu",
     "HartFfiOps",
     "HartState",
+    "HookContextBuilder",
     "instr",
     "InstrToBeExec",
     "mem",
     "mmu",
     "native_available",
     "pmp",
+    "PciEcamInfo",
     "PmpInfo",
     "pte_assemble_pa",
     "PteFields",

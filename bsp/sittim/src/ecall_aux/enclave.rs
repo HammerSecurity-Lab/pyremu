@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 
-use crate::constants::*;
+use crate::consts::*;
 use crate::trap::hang::park;
 
 use super::common::ecall_3;

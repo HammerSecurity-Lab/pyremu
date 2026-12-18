@@ -8,6 +8,7 @@
 import pytest
 
 from pyremu.core.hart import HartWithRegs, RiscvMode
+from pyremu.core.trap_def import TrapType
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.interrupt.clint import CLINT
@@ -17,6 +18,7 @@ from pyremu.memory.consts import (
     PTE_A,
     PTE_D,
     PTE_R,
+    PTE_U,
     PTE_V,
     PTE_W,
     PTE_X,
@@ -29,17 +31,16 @@ from pyremu.memory.mmu import (
     PTE,
     reject_ad_update,
     sv39_decompose_va,
+    sv39_two_stage_translate,
     sv39_vpn,
     sv39_walk,
     translate_va,
+    TwoStageRoots,
 )
+from pyremu.memory.tlb import TlbAttrs
 from pyremu.platform import PlatformConfig
 from tests.conftest import make_test_ram
 from tests.hart_helpers import make_hart, make_pmp
-
-# ============================================================
-#  PTE 字段读写
-# ============================================================
 
 
 class TestPTEFlags:
@@ -254,11 +255,6 @@ class TestPTECheckPerm:
         )
 
 
-# ============================================================
-#  VPN 分解
-# ============================================================
-
-
 class TestVpnDecomposition:
     """虚拟地址 VPN 分解."""
 
@@ -311,11 +307,6 @@ class TestVpnDecomposition:
         assert (own2, own1, own0) == (vpn2, vpn1, vpn0)
         # 页内偏移只由本模块的版本返回, 加速执行库的版本不返回它
         assert offset == 0x678
-
-
-# ============================================================
-#  Sv39 页表遍历
-# ============================================================
 
 
 class TestSv39Walk:
@@ -533,11 +524,6 @@ class TestSv39Walk:
         assert not ok
 
 
-# ============================================================
-#  A 位与 D 位置位
-# ============================================================
-
-
 class TestSv39AccessedDirty:
     """页表遍历按访问类型置位 A 位与 D 位.
 
@@ -699,22 +685,12 @@ class TestSv39AccessedDirty:
         assert raw & PTE_A and raw & PTE_D
 
 
-# ============================================================
-#  MemAccessMode 枚举
-# ============================================================
-
-
 class TestMemAccessMode:
     def test_enum_values(self):
         modes = list(MemAccessMode)
         assert len(modes) == 4
         names = {m.name for m in modes}
         assert names == {"None", "SV32", "SV39", "SV48"}
-
-
-# ============================================================
-#  Hart 级 MMU 集成: satp 使能后内存读写
-# ============================================================
 
 
 class TestHartMMUIntegration:
@@ -741,8 +717,6 @@ class TestHartMMUIntegration:
         h.csrs["pmpcfg0"].val = 0x1F
         h.csrs["pmpaddr0"].val = 0x003F_FFFF_FFFF_FFFF
         return h
-
-    # ---- 辅助: 构建页表 ----
 
     @staticmethod
     def _encode_ppn(ppn: int) -> int:
@@ -785,8 +759,6 @@ class TestHartMMUIntegration:
         assert hart.mem_write_phy is not None
         hart.mem_write_phy(pa, value.to_bytes(8, "little"))
 
-    # ---- 4 KiB 普通页: patp 经二级页表到三级页表的遍历 ----
-
     def test_identity_4kib_read_after_satp(self, hart):
         """satp 使能后, 4 KiB identity 映射 VA 能读到预期数据."""
         root_pa = self.RAM_BASE + 0x1000
@@ -817,16 +789,13 @@ class TestHartMMUIntegration:
         hart.satp_val = (SATP_MODE_SV39 << 60) | root_ppn
         assert hart.mmu_mode == SATP_MODE_SV39
 
-        # ---- translate_addr ----
         ok, pa = hart.translate_addr(self.RAM_BASE)
         assert ok, "identity 4 KiB 页应翻译成功"
         assert pa == self.RAM_BASE, f"PA=0x{pa:x}, 期望=0x{self.RAM_BASE:x}"
 
-        # ---- TLB 命中: 第二次访问应走 TLB 快捷路径 ----
         ok2, pa2 = hart.translate_addr(self.RAM_BASE)
         assert ok2 and pa2 == self.RAM_BASE
 
-        # ---- 读取数据 ----
         data = hart.mem_read_phy(pa, 8)
         assert data == magic, f"读到 0x{data.hex()}, 期望 0x{magic.hex()}"
 
@@ -853,8 +822,6 @@ class TestHartMMUIntegration:
         ok, pa = hart.translate_addr(0x0)
         assert ok, "translate_addr 应成功"
         assert pa == 0x80000000, f"PA=0x{pa:x}"
-
-    # ---- 2 MiB 大页: 二级命中 ----
 
     def test_identity_2mib_megapage_translate(self, hart):
         """2 MiB 大页 identity 映射: root[2] 指向二级页表[0] 的大页."""
@@ -903,8 +870,6 @@ class TestHartMMUIntegration:
         ok, pa = hart.translate_addr(0x1A000)
         assert ok
         assert pa == 0x201_A000, f"PA=0x{pa:x} (大页内偏移应保留)"
-
-    # ---- TLB 行为 ----
 
     def test_tlb_miss_then_hit(self, hart):
         """首次翻译 TLB miss 时执行 sv39_walk 并插入 TLB; 再次命中."""
@@ -959,8 +924,6 @@ class TestHartMMUIntegration:
         assert len(hart.dtlb) == 0
         assert len(hart.itlb) == 0
 
-    # ---- Bare 模式/M 模式直通 ----
-
     def test_bare_mode_passthrough(self, hart):
         """Bare 模式 (satp.mode=0): VA 即 PA, 不走页表."""
         hart.satp_val = SATP_MODE_BARE << 60
@@ -986,8 +949,6 @@ class TestHartMMUIntegration:
         ok, pa = hart.translate_addr(0x80001000)
         assert ok
         assert pa == 0x80001000, "M 模式应绕过 MMU"
-
-    # ---- 错误路径 ----
 
     def test_invalid_pte_causes_translation_failure(self, hart):
         """无效 PTE (V=0) 导致 translate_addr 失败."""
@@ -1018,8 +979,6 @@ class TestHartMMUIntegration:
         ok, pa = hart.translate_addr(0x0)
         assert not ok, "中间表 V=0 应导致失败"
 
-    # ---- 非零 ASID 不影响翻译 ----
-
     def test_asid_ignored_in_sv39_walk(self, hart):
         """ASID 非零不影响地址翻译, ASID 仅用于 TLB 标记匹配."""
         root_pa = self.RAM_BASE
@@ -1041,11 +1000,6 @@ class TestHartMMUIntegration:
         # VA=0x0 -> vpn[0]=0, mega PPN[9:0]=0 -> PA=0x800000
         ok, pa = hart.translate_addr(0x0)
         assert ok and pa == 0x800000, f"PA=0x{pa:x}, ASID 不影响页表遍历"
-
-
-# ============================================================
-#  SFENCE.VMA 跨 hart 广播
-# ============================================================
 
 
 def _sfence_vma(rs1: int, rs2: int = 0) -> int:
@@ -1095,11 +1049,6 @@ class TestSfenceBroadcast:
             assert not h.dtlb.lookup(2)[0]
             assert h.itlb.lookup(3)[0]
             assert h.dtlb.lookup(3)[0]
-
-
-# ============================================================
-#  satp.ASID 硬连线为 0 (WARL): 回归
-# ============================================================
 
 
 class TestSatpAsidHardwiredZero:
@@ -1181,3 +1130,312 @@ class TestSatpIsolation:
 
         h0.satp_val = 0  # 改回 Bare
         assert h1._mmu_mode == 0, "H1 _mmu_mode 被 H0 修改污染了"
+
+
+class TestSv39TwoStage:
+    """Sv39 两阶段翻译: VS-stage 与 G-stage 组合."""
+
+    def _write(self, write_fn, addr: int, pte: PTE) -> None:
+        write_fn(addr, pte.to_int().to_bytes(8, "little"))
+
+    def _pointer(self, write_fn, addr: int, ppn: int) -> None:
+        pte = PTE()
+        pte.v = True
+        pte.ppn = ppn
+        self._write(write_fn, addr, pte)
+
+    def _leaf(
+        self,
+        write_fn,
+        addr: int,
+        ppn: int,
+        flags: tuple[bool, bool, bool],
+    ) -> None:
+        r, w, x = flags
+        pte = PTE()
+        pte.v = True
+        pte.r = r
+        pte.w = w
+        pte.x = x
+        pte.a = True
+        pte.d = True
+        pte.ppn = ppn
+        self._write(write_fn, addr, pte)
+
+    def _build(self, write_fn) -> None:
+        # VS-stage 页表位于 GPA 0x1000/0x2000/0x3000, 物理页为 0x4000/
+        # 0x5000/0x6000; VA 0x1ABC 映射到 GPA 0x80ABC (PPN 0x80).
+        self._pointer(write_fn, 0x4000, 2)
+        self._pointer(write_fn, 0x5000, 3)
+        self._leaf(write_fn, 0x6000 + 1 * 8, 0x80, (True, True, True))
+        # G-stage: 根 0x10000 -> L2 0x11000 -> L3 0x12000.
+        self._pointer(write_fn, 0x10000, 0x11)
+        self._pointer(write_fn, 0x11000, 0x12)
+        # VS 页表页 0x1000/0x2000/0x3000 -> 物理页 0x4000/0x5000/0x6000.
+        self._leaf(write_fn, 0x12000 + 1 * 8, 4, (True, False, False))
+        self._leaf(write_fn, 0x12000 + 2 * 8, 5, (True, False, False))
+        self._leaf(write_fn, 0x12000 + 3 * 8, 6, (True, False, False))
+        # 目标 GPA 0x80ABC -> PA 0x180ABC (PPN 0x180).
+        self._leaf(write_fn, 0x12000 + 0x80 * 8, 0x180, (True, False, True))
+
+    def test_two_stage_combines_permissions_and_pa(self) -> None:
+        _, read_fn, write_fn = make_test_ram()
+        self._build(write_fn)
+        result = sv39_two_stage_translate(
+            TwoStageRoots(vs_root_ppn=1, g_root_ppn=0x10),
+            0x1ABC,
+            read_fn,
+        )
+        assert result.is_success
+        assert result.pa == 0x180ABC
+        assert result.page_size == 0x1000
+        assert result.vs_perm & PTE_R and result.vs_perm & PTE_W
+        assert result.g_perm & PTE_X and not result.g_perm & PTE_W
+        assert result.perm & PTE_R and result.perm & PTE_X
+        assert not result.perm & PTE_W
+
+    def test_two_stage_fails_when_g_stage_leaf_is_invalid(self) -> None:
+        _, read_fn, write_fn = make_test_ram()
+        self._build(write_fn)
+        write_fn(0x12000 + 0x80 * 8, b"\x00" * 8)
+        result = sv39_two_stage_translate(
+            TwoStageRoots(vs_root_ppn=1, g_root_ppn=0x10),
+            0x1ABC,
+            read_fn,
+        )
+        assert not result.is_success
+        assert result.is_g_stage_fault
+        assert not result.is_implicit_fault
+        assert result.gpa == 0x80ABC
+
+    def test_implicit_g_stage_fault_on_vs_pte_load(self) -> None:
+        """VS-stage 页表页的 G-stage 映射缺失时记录故障页表项 GPA."""
+        _, read_fn, write_fn = make_test_ram()
+        self._build(write_fn)
+        # 清除 VS 根页表页 (GPA 0x1000) 的 G-stage 映射.
+        write_fn(0x12000 + 1 * 8, b"\x00" * 8)
+        result = sv39_two_stage_translate(
+            TwoStageRoots(vs_root_ppn=1, g_root_ppn=0x10),
+            0x1ABC,
+            read_fn,
+        )
+        assert not result.is_success
+        assert result.is_g_stage_fault
+        assert result.is_implicit_fault
+        assert result.gpa == 0x1000
+
+
+class TestHartTwoStageTranslation:
+    """hart 集成: vsatp/hgatp 两阶段翻译、TLB 标记与故障阶段区分."""
+
+    RAM_BASE = 0x80000000
+    RAM_SIZE = 4 * 1024 * 1024
+    VA = 0x1000
+    GPA = 0x8000_0000
+    PA = 0x8002_0000
+
+    @pytest.fixture
+    def hart(self) -> HartWithRegs:
+        h = HartWithRegs(id=0)
+        bus = Bus(ram_size=self.RAM_SIZE, ram_base=self.RAM_BASE)
+        h.mem_read_phy = bus.read
+        h.mem_write_phy = bus.write
+        h.bus = bus
+        h.pc = self.RAM_BASE
+        h.mode = RiscvMode.S
+        h.csrs["pmpcfg0"].val = 0x1F
+        h.csrs["pmpaddr0"].val = 0x003F_FFFF_FFFF_FFFF
+        return h
+
+    @staticmethod
+    def _encode_ppn(ppn: int) -> int:
+        return (
+            (ppn & 0x3FF) << 10
+            | (((ppn >> 10) & 0x1FF) << 20)
+            | (((ppn >> 19) & 0x1FFFFFFF) << 29)
+        )
+
+    def _write_pte(self, hart: HartWithRegs, pa: int, value: int) -> None:
+        assert hart.mem_write_phy is not None
+        hart.mem_write_phy(pa, value.to_bytes(8, "little"))
+
+    def _pointer(self, hart: HartWithRegs, pa: int, ppn: int) -> None:
+        self._write_pte(hart, pa, PTE_V | self._encode_ppn(ppn))
+
+    def _leaf(
+        self,
+        hart: HartWithRegs,
+        pa: int,
+        ppn: int,
+        flags: int,
+    ) -> None:
+        self._write_pte(
+            hart,
+            pa,
+            PTE_V | PTE_A | PTE_D | flags | self._encode_ppn(ppn),
+        )
+
+    def _build_tables(self, hart: HartWithRegs) -> None:
+        self._pointer(hart, 0x8000_1000, 0x80002)
+        self._pointer(hart, 0x8000_2000, 0x80003)
+        self._leaf(
+            hart,
+            0x8000_3000 + 1 * 8,
+            0x80000,
+            PTE_R | PTE_W | PTE_X | PTE_U,
+        )
+        self._pointer(hart, 0x8000_4000 + 2 * 8, 0x80005)
+        self._pointer(hart, 0x8000_5000, 0x80006)
+        # G-stage 把 VS 页表页 GPA 0x80001000/2000/3000 恒等映射.
+        for idx, ppn in ((1, 0x80001), (2, 0x80002), (3, 0x80003)):
+            self._leaf(
+                hart,
+                0x8000_6000 + idx * 8,
+                ppn,
+                PTE_R | PTE_W | PTE_X,
+            )
+        self._leaf(
+            hart,
+            0x8000_6000,
+            0x80020,
+            PTE_R | PTE_W | PTE_X,
+        )
+
+    def _enable(self, hart: HartWithRegs) -> None:
+        self._build_tables(hart)
+        hart.vsatp_val = (SATP_MODE_SV39 << 60) | 0x80001
+        hart.hgatp_val = (SATP_MODE_SV39 << 60) | (3 << 44) | 0x80004
+        hart.csrs["vsstatus"].val = 1 << 18  # vsstatus.SUM
+        hart.is_virtual = True
+
+    def test_virtual_translation_maps_and_inserts_tagged_tlb(
+        self, hart: HartWithRegs
+    ) -> None:
+        self._enable(hart)
+        ok, pa = hart.translate_addr(self.VA)
+        assert ok and pa == self.PA
+        assert len(hart.dtlb) == 1
+        entry = hart.dtlb.entries[0]
+        assert entry.is_virtual
+        assert entry.vmid == 3
+        ok2, pa2 = hart.translate_addr(self.VA)
+        assert ok2 and pa2 == self.PA
+        assert len(hart.dtlb) == 1
+
+    def test_tlb_separates_host_and_virtual_entries(
+        self, hart: HartWithRegs
+    ) -> None:
+        hart.dtlb.insert(
+            0x1,
+            0x80020,
+            0x7,
+            TlbAttrs(vmid=3, is_virtual=True),
+        )
+        hart.dtlb.insert(
+            0x1,
+            0x80021,
+            0x7,
+            TlbAttrs(vmid=0, is_virtual=False),
+        )
+        hit_v, ppn_v, _ = hart.dtlb.lookup(1, vmid=3, is_virtual=True)
+        hit_h, ppn_h, _ = hart.dtlb.lookup(1, vmid=0, is_virtual=False)
+        assert hit_v and ppn_v == 0x80020
+        assert hit_h and ppn_h == 0x80021
+        hart.dtlb.flush(
+            1,
+            vmid=3,
+            is_virtual=True,
+        )
+        assert not hart.dtlb.lookup(1, vmid=3, is_virtual=True)[0]
+        assert hart.dtlb.lookup(1, vmid=0, is_virtual=False)[0]
+
+    def test_g_stage_fault_is_reported_as_guest_page_fault(
+        self, hart: HartWithRegs
+    ) -> None:
+        self._enable(hart)
+        # 清除 G-stage 叶子页表项.
+        self._write_pte(hart, 0x8000_6000, 0)
+        ok, _pa = hart.translate_addr(self.VA)
+        assert not ok
+        assert hart._last_translation_fault is TrapType.LdGuestPageFault
+        assert hart._last_guest_fault_gpa == self.GPA
+
+    def test_vs_stage_fault_is_reported_as_page_fault(
+        self, hart: HartWithRegs
+    ) -> None:
+        self._enable(hart)
+        self._write_pte(hart, 0x8000_3000 + 8, 0)
+        ok, _pa = hart.translate_addr(self.VA)
+        assert not ok
+        assert hart._last_translation_fault is TrapType.LdPageFault
+
+    def test_implicit_g_stage_fault_records_pte_gpa_and_tinst(
+        self, hart: HartWithRegs
+    ) -> None:
+        self._enable(hart)
+        # 清除 VS 根页表页 GPA 0x80001000 的 G-stage 映射.
+        self._write_pte(hart, 0x8000_6000 + 1 * 8, 0)
+        ok, _pa = hart.translate_addr(self.VA)
+        assert not ok
+        assert hart._last_translation_fault is TrapType.LdGuestPageFault
+        assert hart._last_guest_fault_gpa == 0x8000_1000
+        assert hart._last_guest_fault_tinst != 0
+        assert hart._last_translation_is_gva
+
+    def test_vu_mode_ignores_g_stage_u_bit(self, hart: HartWithRegs) -> None:
+        self._enable(hart)
+        hart.mode = RiscvMode.U
+        hart.csrs["vsstatus"].val = 0
+        ok, pa = hart.translate_addr(self.VA)
+        assert ok and pa == self.PA
+
+    def test_virtual_entry_retained_across_mode_switch(
+        self, hart: HartWithRegs
+    ) -> None:
+        self._enable(hart)
+        hart.translate_addr(self.VA)
+        hart.is_virtual = False
+        assert len(hart.dtlb) == 1
+        assert hart.dtlb.entries[0].is_virtual
+        # satp 改写按既有语义刷新 TLB, 随后建立的单阶段条目不再带虚拟标记.
+        root_pa = 0x8000_7000
+        self._pointer(hart, root_pa, 0x80008)
+        self._pointer(hart, 0x8000_8000, 0x80009)
+        self._leaf(hart, 0x8000_9000 + 8, 0x80021, PTE_R | PTE_W)
+        hart.satp_val = (SATP_MODE_SV39 << 60) | (root_pa >> 12)
+        ok, pa = hart.translate_addr(self.VA)
+        assert ok and pa == 0x8002_1000
+        valid = [e for e in hart.dtlb.entries if e.valid]
+        assert len(valid) == 1
+        assert not valid[0].is_virtual
+
+    def test_vsatp_write_flushes_virtual_tlb_entries(
+        self, hart: HartWithRegs
+    ) -> None:
+        self._enable(hart)
+        hart.translate_addr(self.VA)
+        assert len(hart.dtlb) == 1
+        hart.vsatp_val = (SATP_MODE_SV39 << 60) | 0x80001
+        assert len(hart.dtlb) == 0
+
+    def test_virtual_mem_read_uses_two_stage_translation(
+        self, hart: HartWithRegs
+    ) -> None:
+        self._enable(hart)
+        assert hart.mem_write_phy is not None
+        hart.mem_write_phy(self.PA, b"VMLD")
+        assert hart.mem_read(self.VA, 4) == b"VMLD"
+        assert len(hart.dtlb) == 1
+        assert hart.dtlb.entries[0].is_virtual
+
+    def test_virtual_instruction_fetch_uses_tagged_itlb(
+        self, hart: HartWithRegs
+    ) -> None:
+        self._enable(hart)
+        hart.mode = RiscvMode.U
+        hart.csrs["vsstatus"].val = 0
+        ok, pa = hart.check_instruction_fetch(self.VA)
+        assert ok and pa == self.PA
+        valid = [e for e in hart.itlb.entries if e.valid]
+        assert len(valid) == 1
+        assert valid[0].is_virtual and valid[0].vmid == 3

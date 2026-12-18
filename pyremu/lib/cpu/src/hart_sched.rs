@@ -4,6 +4,8 @@ use std::sync::atomic::Ordering;
 
 use crate::concurrent::HartRun;
 use crate::consts::exit_reason;
+#[cfg(feature = "trace")]
+use crate::hook::ExecHooks;
 use crate::instr::check_ext_isa;
 use crate::instr::decode::decode_fields;
 use crate::instr::exec::{
@@ -31,12 +33,16 @@ pub(crate) fn hart_worker(state: &mut HartState, run: &HartRun) {
 	let ext_irq = run.ext_irq;
 	let contexts =
 		WorkerContexts::new(run.mem, run.pmp, run.dev, clint, module, ext_irq);
+	#[cfg(feature = "trace")]
+	let hooks = module.hook.map(|hook| ExecHooks::new(hook, hart_id));
 	let exec = ExecCtx {
 		walk: &contexts.walk,
 		pmp: &contexts.pmp,
 		bus: &contexts.bus,
 		module,
 		hart_id,
+		#[cfg(feature = "trace")]
+		hooks: hooks.as_ref(),
 	};
 
 	if !module.is_flush_cnt_persistent {

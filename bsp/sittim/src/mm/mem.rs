@@ -6,7 +6,7 @@
 //! - U 模式的物理内存不出自页池: argv 与 U 模式栈落在 M 模式随载荷一并授予的分区内,
 //!   堆与 mmap 区经 `enclave_call_mem_alloc` 逐个分区申请。
 
-use crate::constants::*;
+use crate::consts::*;
 use crate::context::{self, PoolDesc};
 use crate::ecall_aux;
 use crate::paging;

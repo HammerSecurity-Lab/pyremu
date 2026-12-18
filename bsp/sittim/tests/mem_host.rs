@@ -20,8 +20,8 @@
 use std::sync::Once;
 use std::sync::atomic::Ordering;
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 #[path = "../src/prim/mod.rs"]
 mod prim;
@@ -33,7 +33,7 @@ mod prim;
 mod paging {
 	use core::sync::atomic::{AtomicU64, Ordering};
 
-	use crate::constants::{PTE_R, PTE_W};
+	use crate::consts::{PTE_R, PTE_W};
 
 	/// 页表项。`context` 以它声明 4 KiB 对齐的页表根。
 	#[derive(Clone, Copy)]
@@ -155,7 +155,7 @@ mod context;
 #[path = "../src/mm/mem.rs"]
 mod mem;
 
-use constants::*;
+use consts::*;
 use prim::arith::align_up;
 
 //  平台布局

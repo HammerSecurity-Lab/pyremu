@@ -5,8 +5,9 @@
 //! ecall, 故主机目标上的用例可以用本接口的实现代替它; 目标侧的实现
 
 #[cfg(target_arch = "riscv64")]
-use crate::constants::{
-	ENCLAVE_MODULE_STATUS_OK, ENCLAVE_SUSPEND_MODULE_LOAD, ENCLAVE_SUSPEND_MODULE_SIZE,
+use crate::consts::{
+	ENCLAVE_MODULE_STATUS_OK, ENCLAVE_SUSPEND_MODULE_LOAD,
+	ENCLAVE_SUSPEND_MODULE_SIZE,
 };
 #[cfg(target_arch = "riscv64")]
 use crate::ecall_aux;
@@ -67,7 +68,8 @@ impl Transport for EcallTransport {
 	}
 
 	fn fetch(&self, module_id: u32, _size: u64) -> Option<u64> {
-		let (status, _, _, written) = exchange(ENCLAVE_SUSPEND_MODULE_LOAD, module_id);
+		let (status, _, _, written) =
+			exchange(ENCLAVE_SUSPEND_MODULE_LOAD, module_id);
 		if status != ENCLAVE_MODULE_STATUS_OK {
 			return None;
 		}

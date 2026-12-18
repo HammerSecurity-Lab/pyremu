@@ -81,8 +81,6 @@ class HartWatchdog(Device):
         self._rearm_event = threading.Event()
         self._is_atexit_registered = False
 
-    # ---- Device interface ----
-
     @property
     def size(self) -> int:
         return self._harts_num * WATCHDOG_STRIDE
@@ -166,8 +164,6 @@ class HartWatchdog(Device):
         self._count[hart] = self._timeout_val[hart] if is_enabled else 0
         self._is_expired[hart] = False
 
-    # ---- 计数与中断 ----
-
     def tick(self, now_ns: int) -> None:
         """按 ``now_ns`` 与上次推进时刻之差递减各使能 hart 的计数.
 
@@ -229,8 +225,6 @@ class HartWatchdog(Device):
         if not deadlines:
             return None
         return max(0, min(deadlines) - now_ns) / 1_000_000_000
-
-    # ---- 线程 ----
 
     @property
     def is_running(self) -> bool:

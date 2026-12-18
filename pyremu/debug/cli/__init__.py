@@ -19,19 +19,11 @@ from loguru import logger
 from pyremu import configs_gen
 from pyremu.cli import setup_logger
 from pyremu.debug import Debugger
-from pyremu.debug.cli.args import build_arg_parser
-from pyremu.debug.cli.boot import (
-    apply_entry,
-    load_boot_images,
-    validate_rootfs_mount,
-)
+from pyremu.debug.cli.args import ArgParserBuilder
+from pyremu.debug.cli.boot import BootLoader
 from pyremu.debug.cli.context import BootContext
-from pyremu.debug.cli.images import load_kernel_image, prepare_firmware
-from pyremu.debug.cli.platform import (
-    platform_config,
-    prepare_peripherals,
-    prepare_platform,
-)
+from pyremu.debug.cli.images import ImageLoader
+from pyremu.debug.cli.platform import PlatformLoader
 from pyremu.debug.local.backend import LocalBackend
 from pyremu.emulator import Emulator
 
@@ -42,16 +34,16 @@ def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
     Returns:
         (调试器, 已载入固件与引导映像的模拟器).
     """
-    ns = build_arg_parser().parse_args(args)
+    ns = ArgParserBuilder.build().parse_args(args)
     setup_logger(ns.log_level)
 
     ctx = BootContext(ns=ns)
-    prepare_platform(ctx)
-    prepare_firmware(ctx)
-    prepare_peripherals(ctx)
+    PlatformLoader.prepare_platform(ctx)
+    ImageLoader.prepare_firmware(ctx)
+    PlatformLoader.prepare_peripherals(ctx)
 
-    emu = Emulator(platform_config(ctx), bootargs=ctx.bootargs)
-    validate_rootfs_mount(emu)
+    emu = Emulator(PlatformLoader.platform_config(ctx), bootargs=ctx.bootargs)
+    BootLoader.validate_rootfs_mount(emu)
     try:
         emu.load_firmware(
             ctx.image, load_offset=ctx.load_offset, source=ns.firmware
@@ -65,8 +57,8 @@ def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
     for h in emu.harts:
         h.pc = ctx.prog_cnt
 
-    load_boot_images(ctx, emu)
-    apply_entry(ctx, emu)
+    BootLoader.load_boot_images(ctx, emu)
+    BootLoader.apply_entry(ctx, emu)
 
     dbg = Debugger(
         emulator=emu,
@@ -77,10 +69,9 @@ def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
     dbg._fdt_addr = ctx.fdt_addr
     dbg._load_offset = ctx.load_offset
 
-    load_kernel_image(
+    ImageLoader.load_kernel_image(
         emu,
         ns.kernel,
-        ns.kernel_addr,
         default_addr=ctx.platform.ram.base_addr
         + configs_gen.FW_RESERVED_MEM_SIZE,
     )

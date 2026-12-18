@@ -6,7 +6,7 @@ from __future__ import annotations
 import ast
 from typing import Any
 
-from pyremu.proto_diff.protocols.schema.specs import SchemaError
+from pyremu.basic_types.exceptions import SchemaError
 from pyremu.utils.wrapper import raise_as
 
 _BINARY_OPS = {

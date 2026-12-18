@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import struct
 
-from pyremu.snapshot.errors import SnapshotError
+from pyremu.basic_types.exceptions import SnapshotError
 
 MAGIC = b"PYRMUSNP"
 VERSION = 1
@@ -16,7 +16,7 @@ HEADER_SIZE = HEADER.size
 MAX_METADATA_BYTES = 64 << 20
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SnapshotHeader:
     """快照文件头."""
 

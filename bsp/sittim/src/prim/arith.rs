@@ -38,7 +38,7 @@ pub fn ticks_to_sec_nsec(ticks: u64, per_sec: NonZeroU64) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::constants::{CHUNK_2M_SIZE, PAGE_SIZE};
+	use crate::consts::{CHUNK_2M_SIZE, PAGE_SIZE};
 
 	fn per_sec(value: u64) -> NonZeroU64 {
 		NonZeroU64::new(value).expect("non zero value")

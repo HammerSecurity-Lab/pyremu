@@ -17,6 +17,7 @@
 - GPIO  : 双向通用 I/O 控制器
 - VirtIOBlock : virtio-blk 块设备
 - VirtIONet   : virtio-net 网络设备
+- PciHostBridge : PCIe ECAM 主机桥
 - PowerCtrl   : 关机与复位请求设备
 """
 
@@ -25,6 +26,11 @@ from pyremu.peripheral.crng import CRNG
 from pyremu.peripheral.gpio import GPIO
 from pyremu.peripheral.i2c import I2C
 from pyremu.peripheral.link import LinkClientBackend
+from pyremu.peripheral.pci import (
+    PciBdf,
+    PciBridgeConfig,
+    PciHostBridge,
+)
 from pyremu.peripheral.power_ctrl import PowerCtrl, PowerRequest
 from pyremu.peripheral.spi import SPI, SpiMaster, SpiSlave
 from pyremu.peripheral.spi.at86rf230 import At86rf230
@@ -43,6 +49,9 @@ __all__ = [
     "GPIO",
     "VirtIOBlock",
     "VirtIONet",
+    "PciBdf",
+    "PciBridgeConfig",
+    "PciHostBridge",
     "CRNG",
     "BootAddrReg",
     "PowerCtrl",

@@ -68,6 +68,15 @@ _ENDPOINT_MUTATION_PROTOCOLS: dict[str, tuple[str, ...]] = {
     "ieee802154": ("ieee802154",),
 }
 
+# 以太网各端点协议默认参与变异的协议层; 覆盖端到端路径上的全部首部字段.
+_ETH_PROTOCOL_LAYERS: dict[str, tuple[str, ...]] = {
+    "eth": ("eth",),
+    "ipv4": ("eth", "ipv4", "icmp"),
+    "ipv6": ("eth", "ipv6", "udp", "icmpv6"),
+    "tcp": ("eth", "ipv4", "tcp"),
+    "udp": ("eth", "ipv4", "udp"),
+}
+
 
 def build_run_config(argv: list[str] | None = None) -> RunConfig:
     """按命令行参数构造一次测试的配置."""
@@ -439,19 +448,13 @@ def _build_policy(args: argparse.Namespace) -> PolicySource | None:
         replay_window=args.sequence_window,
     )
     base_policy: PolicySource
-    if args.fuzz_time > 0:
+    if args.fuzz_time > 0 and args.policy_mode in ("static", "walk"):
         walk_window = args.policy_window if args.policy_mode == "walk" else 0
         walk_step = args.policy_step if args.policy_mode == "walk" else 0.0
         base_policy = GuidedPolicy(
             policy,
             walk_window=walk_window,
             walk_step=walk_step,
-        )
-    elif args.policy_mode == "walk":
-        base_policy = RandomWalkPolicy(
-            base=policy,
-            window=args.policy_window,
-            step=args.policy_step,
         )
     elif args.policy_mode == "adaptive":
         if not mutations:
@@ -467,6 +470,12 @@ def _build_policy(args: argparse.Namespace) -> PolicySource | None:
             policy,
             _build_layer_plugins(args),
             skip_weight=args.mutation_skip_weight,
+        )
+    elif args.policy_mode == "walk":
+        base_policy = RandomWalkPolicy(
+            base=policy,
+            window=args.policy_window,
+            step=args.policy_step,
         )
     else:
         base_policy = policy
@@ -560,6 +569,11 @@ def _build_mutations(
             for field in protocol_fields(name)
         ]
         entries.append("frame.raw:length_mismatch")
+    elif protocol in _ETH_PROTOCOL_LAYERS:
+        entries = ["frame.header"]
+        for layer in _ETH_PROTOCOL_LAYERS[protocol]:
+            entries.extend(protocol_fields(layer))
+        entries.append("frame.raw:length_mismatch")
     else:
         entries = [
             "frame.header",
@@ -603,6 +617,12 @@ def _build_launch_parser() -> argparse.ArgumentParser:
         default=None,
         help="端点启动快照缓存目录",
     )
+    parser.add_argument(
+        "--trace-output",
+        type=Path,
+        default=None,
+        help="基本块执行轨迹导出路径",
+    )
     return parser
 
 
@@ -633,6 +653,7 @@ def parse_launch_args(
         protocol=args.protocol,
         result_image=args.result_image,
         snapshot_dir=args.snapshot_dir,
+        trace_path=args.trace_output,
     )
     return launch, args.link
 

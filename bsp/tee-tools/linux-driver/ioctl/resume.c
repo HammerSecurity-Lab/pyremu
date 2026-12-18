@@ -23,11 +23,9 @@ long tee_ioctl_resume(unsigned long arg) {
 	if (copy_from_user(&kargs, (void __user *)arg, sizeof(kargs))) {
 		return -EFAULT;
 	}
-	struct tee_guest_state guest_state = tee_guest_enter();
-	ret								   = sbi_enclave_ecall_3(
+	ret = sbi_enclave_ecall_3(
 		SBI_ENCLAVE_EXT_RESUME, kargs.enclave_id, kargs.token, kargs.max_seconds
 	);
-	tee_guest_exit(guest_state);
 	if ((long)ret.error < 0) {
 		pr_err(
 			"tee_enclave: RESUME(405) id=%llu failed, error=%ld\n", kargs.enclave_id,

@@ -116,7 +116,7 @@ def test_build_device_ffi_registers_serial_and_binds_plic(serial_port_info):
     )
     parts = build_device_ffi(
         DeviceRunConfig(
-            extra_ops=((FFI_DEV_KIND_SERIAL, info),),
+            native_ops=(info,),
             plic=plic,
         )
     )

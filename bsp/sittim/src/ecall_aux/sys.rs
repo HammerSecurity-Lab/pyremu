@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 
-use crate::constants::*;
+use crate::consts::*;
 use crate::csr;
 use crate::probe_feats::PlatformFeatures;
 

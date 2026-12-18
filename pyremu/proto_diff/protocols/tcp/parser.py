@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pyremu.proto_diff.protocols.schema import SchemaTransportParser
-from pyremu.proto_diff.protocols.tcp.constants import TCP_PROTOCOL
+from pyremu.proto_diff.protocols.tcp.consts import TCP_PROTOCOL
 
 
 def tcp_from_meta(meta: dict | None) -> dict | None:

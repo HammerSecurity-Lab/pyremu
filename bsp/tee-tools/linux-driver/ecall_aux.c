@@ -58,6 +58,30 @@ void tee_guest_exit(struct tee_guest_state guest_state) {
 	preempt_enable();
 }
 
+/*
+ * 飞地扩展的全部 SBI 调用统一经过这里进入与离开飞地执行窗口. 窗口内关中断并
+ * 禁止抢占, 上下文跟踪生效时本 hart 处于 RCU 扩展静默态, 使长时间停留在机器
+ * 模式的 544, 547 以及批量提交与回收路径不会被 RCU 判定为停顿.
+ */
+static struct sbiret sbi_enclave_ecall_guest(
+	unsigned long func_id,
+	unsigned long a0_val,
+	unsigned long a1_val,
+	unsigned long a2_val,
+	unsigned long a3_val,
+	unsigned long a4_val,
+	unsigned long a5_val
+) {
+	struct tee_guest_state guest_state = tee_guest_enter();
+	struct sbiret ret;
+
+	ret = sbi_ecall(
+		SBI_ENCLAVE_EXT_ID, func_id, a0_val, a1_val, a2_val, a3_val, a4_val, a5_val
+	);
+	tee_guest_exit(guest_state);
+	return ret;
+}
+
 struct sbiret sbi_enclave_ecall_5(
 	unsigned long func_id,
 	unsigned long a0_val,
@@ -66,8 +90,8 @@ struct sbiret sbi_enclave_ecall_5(
 	unsigned long a3_val,
 	unsigned long a4_val
 ) {
-	return sbi_ecall(
-		SBI_ENCLAVE_EXT_ID, func_id, a0_val, a1_val, a2_val, a3_val, a4_val, 0
+	return sbi_enclave_ecall_guest(
+		func_id, a0_val, a1_val, a2_val, a3_val, a4_val, 0
 	);
 }
 
@@ -84,8 +108,8 @@ struct sbiret sbi_enclave_ecall_6(
 	unsigned long a4_val,
 	unsigned long a5_val
 ) {
-	return sbi_ecall(
-		SBI_ENCLAVE_EXT_ID, func_id, a0_val, a1_val, a2_val, a3_val, a4_val, a5_val
+	return sbi_enclave_ecall_guest(
+		func_id, a0_val, a1_val, a2_val, a3_val, a4_val, a5_val
 	);
 }
 
@@ -94,7 +118,7 @@ struct sbiret sbi_enclave_ecall_2(
 	unsigned long a0_val,
 	unsigned long a1_val
 ) {
-	return sbi_ecall(SBI_ENCLAVE_EXT_ID, func_id, a0_val, a1_val, 0, 0, 0, 0);
+	return sbi_enclave_ecall_guest(func_id, a0_val, a1_val, 0, 0, 0, 0);
 }
 
 /* MODULE_SIZE: a0..a2 为 enclave_id,token,映像字节数. */
@@ -104,7 +128,7 @@ struct sbiret sbi_enclave_ecall_3(
 	unsigned long a1_val,
 	unsigned long a2_val
 ) {
-	return sbi_ecall(SBI_ENCLAVE_EXT_ID, func_id, a0_val, a1_val, a2_val, 0, 0, 0);
+	return sbi_enclave_ecall_guest(func_id, a0_val, a1_val, a2_val, 0, 0, 0);
 }
 
 /* MODULE_IMG: a0..a3 为 enclave_id,token,宿主缓冲区地址,映像字节数. */
@@ -115,20 +139,18 @@ struct sbiret sbi_enclave_ecall_4(
 	unsigned long a2_val,
 	unsigned long a3_val
 ) {
-	return sbi_ecall(
-		SBI_ENCLAVE_EXT_ID, func_id, a0_val, a1_val, a2_val, a3_val, 0, 0
-	);
+	return sbi_enclave_ecall_guest(func_id, a0_val, a1_val, a2_val, a3_val, 0, 0);
 }
 
 struct sbiret sbi_enclave_ecall_0(unsigned long func_id) {
-	return sbi_ecall(SBI_ENCLAVE_EXT_ID, func_id, 0, 0, 0, 0, 0, 0);
+	return sbi_enclave_ecall_guest(func_id, 0, 0, 0, 0, 0, 0);
 }
 
 struct sbiret sbi_enclave_ecall_1(
 	unsigned long func_id,
 	unsigned long a0_val
 ) {
-	return sbi_ecall(SBI_ENCLAVE_EXT_ID, func_id, a0_val, 0, 0, 0, 0, 0);
+	return sbi_enclave_ecall_guest(func_id, a0_val, 0, 0, 0, 0, 0);
 }
 
 int serialize_argv(

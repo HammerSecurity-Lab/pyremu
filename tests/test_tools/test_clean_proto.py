@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "tools" / "clean_proto.sh"
+SCRIPT = REPO_ROOT / "tools" / "clean" / "clean_proto.sh"
 
 
 def _setup(tmp_path: Path, log_text: str) -> tuple[Path, Path]:

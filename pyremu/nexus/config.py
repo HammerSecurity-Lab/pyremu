@@ -7,10 +7,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from pyremu.nexus.interrupt.plic import PlicInfo
 from pyremu.nexus.mem import RomInfo
+from pyremu.nexus.parts import NativeDeviceOps
 from pyremu.nexus.peripheral.types import UartInfo, VirtIOInfo
 
 
@@ -29,8 +29,8 @@ class DeviceRunConfig:
     windows: tuple[DevAddrRange, ...] = ()
     rom: RomInfo | None = None
     uart: UartInfo | None = None
-    # 按登记顺序补充的设备: 每项为 (类别, 提供 build_ffi 与边界钩子的对象).
-    extra_ops: tuple[tuple[int, Any], ...] = ()
+    # 按登记顺序补充的设备: 每项自行给出类别、上下文与导出的 FFI 接口.
+    native_ops: tuple[NativeDeviceOps, ...] = ()
     virtio: tuple[VirtIOInfo, ...] = ()
     plic: PlicInfo | None = None
     watchdog_timeout_ns: int = 0  # 时钟源超时时间 (纳秒); 0 = 禁用

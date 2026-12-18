@@ -6,11 +6,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import math
 
 from pyremu.proto_diff.actions import Action
 from pyremu.proto_diff.event_log import FrameRecord
 from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
+from pyremu.utils.math import quantile
 
 # 位置种类超过该值时只输出 corrupt 的子操作计数.
 CORRUPT_POSITION_LIMIT = 8
@@ -71,8 +71,8 @@ class BrokerMetrics:
                 "min_ms": latencies[0],
                 "max_ms": latencies[-1],
                 "avg_ms": round(sum(latencies) / len(latencies), 3),
-                "p50_ms": _quantile(latencies, 0.5),
-                "p95_ms": _quantile(latencies, 0.95),
+                "p50_ms": quantile(latencies, 0.5),
+                "p95_ms": quantile(latencies, 0.95),
             }
         else:
             latency = {
@@ -106,12 +106,3 @@ class BrokerMetrics:
                 sorted(self._corrupt_positions.items())
             )
         return result
-
-
-def _quantile(sorted_values: list[int], ratio: float) -> int:
-    """经验分位数: 最近秩法, 不假设数据服从任何分布."""
-    if not sorted_values:
-        return 0
-    index = math.ceil(ratio * len(sorted_values)) - 1
-    index = max(0, min(len(sorted_values) - 1, index))
-    return sorted_values[index]

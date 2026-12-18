@@ -2,8 +2,7 @@
 #
 # TEE=1 时改用 custom-opensbi 并嵌入 sittim; 默认的 emu-linux 与 emu-freebsd
 # 使用 bsp/firm/opensbi 的标准固件, 不声明飞地内存池, 也不保留 net1.
-# 本分片在 opensbi.mk 之后导入, 因此可以直接改写固件源码目录、产物名称与
-# 编译参数.
+# 可以直接改写固件源码目录、产物名称与编译参数.
 
 TEE ?= 0
 

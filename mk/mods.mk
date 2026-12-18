@@ -1,8 +1,7 @@
-# mods.mk — 按顺序导入 mk/ 下的配置与目标分片
+# mods.mk — 按顺序导入 mk/ 下的配置与目标
 
 mods_dir := $(dir $(lastword $(MAKEFILE_LIST)))
 
-# 配置分片先于目标分片导入: 目标分片在解析时读取配置分片定义的变量.
 MODS_CONFIG := args-defs boot-rom-defs cache-defs dir-paths-defs \
 	interrupt-defs memory-defs opensbi-defs os-defs peripherals-defs \
 	processor-defs proto-test-defs fuzz-defs pyremu-feats-defs pyremu-lib-defs \

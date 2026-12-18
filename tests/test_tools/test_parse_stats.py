@@ -15,7 +15,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from tools import parse_stats
+from tools.parse import parse_stats
 
 CORRUPTED_LOG = (
     "encl_stat<pmp-data-1>(evic,load,flt): 10,11,0\n"

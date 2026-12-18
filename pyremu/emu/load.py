@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pyremu import configs_gen
 from pyremu.configs_aux import cfg_int
-from pyremu.platform import DeviceExposure
+from pyremu.platform import DeviceKind
 from pyremu.preload.binaries import (
     firmware_span,
     ImageKind,
@@ -86,7 +86,10 @@ class LoadOps:
             virtio_nets=tuple(
                 (slot, self.peripherals[slot.name])
                 for slot in self._cfg.periph.slots
-                if slot.kind == "virtio_net" and slot.name in self.peripherals
+                if (
+                    slot.kind is DeviceKind.VIRTIO_NET
+                    and slot.name in self.peripherals
+                )
             ),
             watchdog=self.peripherals.get("watchdog"),
             crng=self.peripherals.get("crng"),
@@ -97,7 +100,10 @@ class LoadOps:
             model_devices=tuple(
                 slot
                 for slot in self._cfg.periph.slots
-                if slot.kind == "model_device" and slot.name in self.peripherals
+                if (
+                    slot.kind is DeviceKind.MODEL_DEVICE
+                    and slot.name in self.peripherals
+                )
             ),
         )
         return dev_tree.build_default_dtb(
@@ -120,13 +126,16 @@ class LoadOps:
                 )
             )
         for slot in self._cfg.periph.slots:
-            if slot.kind != "serial_port" or slot.name not in self.peripherals:
+            if (
+                slot.kind is not DeviceKind.SERIAL_PORT
+                or slot.name not in self.peripherals
+            ):
                 continue
             uarts.append(
                 dev_tree.UartPort(
                     base=slot.base,
                     irq=slot.irq,
-                    is_exposed=slot.exposure is DeviceExposure.GUEST,
+                    is_exposed=slot.is_guest_visible,
                 )
             )
         return tuple(uarts)

@@ -6,11 +6,11 @@ import gzip
 import json
 from pathlib import Path
 
+from pyremu.basic_types.exceptions import LogFormatError
 from pyremu.proto_diff.event_log.records import (
     EventLog,
     FeedbackRecord,
     FrameRecord,
-    LogFormatError,
 )
 from pyremu.proto_diff.event_log.validation import validate_log
 

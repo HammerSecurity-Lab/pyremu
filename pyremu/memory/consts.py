@@ -8,8 +8,6 @@
 这些量不随配置调整; 可调整的默认值见 ``pyremu.defaults``.
 """
 
-# ---- Sv39 页与 PTE 布局 ----
-
 PAGE_SHIFT = 12
 PAGE_SIZE = 1 << PAGE_SHIFT
 

@@ -23,6 +23,7 @@ from pyremu.snapshot import (
     SnapshotPlatformMismatchError,
     SnapshotTemplate,
 )
+from pyremu.snapshot.platform import PlatformFingerprint
 from pyremu.utils.compression import encode_pages, restore_pages
 from tests.conftest import make_test_config, make_test_dbg_buffered
 
@@ -172,6 +173,41 @@ def test_snapshot_rejects_platform_mismatch(tmp_path: Path) -> None:
     finally:
         emu.close()
         other.close()
+
+
+def test_snapshot_accepts_legacy_platform_config_defaults(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧快照缺少后来加入的默认配置字段时仍可加载."""
+    emu = _make_emu()
+    restored = _make_emu()
+    try:
+        _fill_state(emu)
+        path = tmp_path / "legacy.snap"
+        original_capture = PlatformFingerprint.capture
+
+        def legacy_capture(target):
+            fingerprint = original_capture(target)
+            data = fingerprint.to_dict()
+            config = data["config"]
+            config["periph"].pop("imsic_geilen", None)
+            for slot in config["periph"]["slots"]:
+                slot.pop("attrs", None)
+            return PlatformFingerprint(config, fingerprint.devices)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                PlatformFingerprint,
+                "capture",
+                staticmethod(legacy_capture),
+            )
+            SnapshotArchive(path).save(emu, codec="zlib")
+        SnapshotArchive(path).load(restored)
+        _assert_equivalent(emu, restored)
+    finally:
+        emu.close()
+        restored.close()
 
 
 def test_snapshot_rejects_corrupted_payload(tmp_path: Path) -> None:

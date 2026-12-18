@@ -11,7 +11,6 @@ from pyremu.debug.backend import HartStatus, StatusSnapshot, TargetBackend
 from pyremu.debug.stk_frame import StackWalkOps
 from pyremu.debug.utils import read_va_bytes
 from pyremu.emulator import Emulator
-from pyremu.peripheral.assembly import stop_request
 from pyremu.peripheral.power_ctrl import PowerRequest
 
 
@@ -78,7 +77,7 @@ class LocalBackend(TargetBackend, StackWalkOps):
 
     def power_request(self) -> PowerRequest | None:
         """受调试程序请求的关机或复位动作."""
-        return stop_request(self._emu.peripherals)
+        return self._emu.peripherals.stop_request
 
     def console_text(self, max_bytes: int = 16384) -> str:
         """控制台最近输出文本."""

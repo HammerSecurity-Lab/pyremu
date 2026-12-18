@@ -2,8 +2,8 @@
 
 #![allow(dead_code)]
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 #[path = "../src/ta/manifest.rs"]
 mod manifest;
@@ -16,9 +16,9 @@ fn build_manifest(count: u32) -> Vec<u8> {
 	raw.extend_from_slice(&count.to_le_bytes());
 	for i in 0..count {
 		raw.extend_from_slice(&(0x1000u64 + i as u64).to_le_bytes());
-		raw.extend_from_slice(&[(i & 0xFF) as u8; constants::SHA256_DIGEST]);
+		raw.extend_from_slice(&[(i & 0xFF) as u8; consts::SHA256_DIGEST]);
 	}
-	raw.extend_from_slice(&[0x5A; constants::SIG_LEN]);
+	raw.extend_from_slice(&[0x5A; consts::SIG_LEN]);
 	raw
 }
 
@@ -30,12 +30,12 @@ fn parse_valid_manifest_and_entries() {
 	assert_eq!(manifest.count(), 2);
 	let first = manifest.entry(0).expect("entry 0");
 	assert_eq!(first.len, 0x1000);
-	assert_eq!(first.digest, &[0u8; constants::SHA256_DIGEST][..]);
+	assert_eq!(first.digest, &[0u8; consts::SHA256_DIGEST][..]);
 	let second = manifest.entry(1).expect("entry 1");
 	assert_eq!(second.len, 0x1001);
-	assert_eq!(second.digest, &[1u8; constants::SHA256_DIGEST][..]);
+	assert_eq!(second.digest, &[1u8; consts::SHA256_DIGEST][..]);
 	assert!(manifest.entry(2).is_none());
-	assert_eq!(raw.len(), HEADER_LEN + 2 * ENTRY_LEN + constants::SIG_LEN);
+	assert_eq!(raw.len(), HEADER_LEN + 2 * ENTRY_LEN + consts::SIG_LEN);
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn parse_rejects_zero_count() {
 #[test]
 fn parse_rejects_truncated_entries() {
 	let mut raw = build_manifest(2);
-	raw.truncate(HEADER_LEN + ENTRY_LEN + constants::SIG_LEN - 1);
+	raw.truncate(HEADER_LEN + ENTRY_LEN + consts::SIG_LEN - 1);
 	assert!(Manifest::parse(&raw).is_none());
 }
 
@@ -62,6 +62,6 @@ fn entry_matches_digest() {
 	let raw = build_manifest(1);
 	let manifest = Manifest::parse(&raw).expect("valid manifest");
 	let entry: Entry<'_> = manifest.entry(0).expect("entry 0");
-	assert!(entry.matches(&[0u8; constants::SHA256_DIGEST]));
-	assert!(!entry.matches(&[0xFFu8; constants::SHA256_DIGEST]));
+	assert!(entry.matches(&[0u8; consts::SHA256_DIGEST]));
+	assert!(!entry.matches(&[0xFFu8; consts::SHA256_DIGEST]));
 }

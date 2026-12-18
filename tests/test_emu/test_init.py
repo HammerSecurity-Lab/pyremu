@@ -158,6 +158,25 @@ class TestEmulatorProperties:
             "time CSR 应与 CLINT mtime 同步"
         )
 
+    def test_minstret_write_suppresses_next_increment(self):
+        """写 minstret 的指令不增加计数, 后续读回写入值."""
+        emu = Emulator(
+            harts_num=1,
+            prog_cnt=0x1000,
+            ram_base=0,
+            ram_size=0x2000,
+        )
+        # csrwi minstret, 0; csrr a0, minstret; csrr a1, minstret
+        code = bytes.fromhex("735020b0732520b0f32520b0")
+        emu.load_code(0x1000, code)
+        h = emu.harts[0]
+        emu.step()
+        assert h.read_csr(0xB02) == 0
+        emu.step()
+        assert h.gprs[10] == 0, "写入后的第一次读取应得到写入值 0"
+        emu.step()
+        assert h.gprs[11] == 1, "后续指令应恢复计数递增"
+
 
 class TestEmulatorLifecycle:
     """模拟器的回收路径."""

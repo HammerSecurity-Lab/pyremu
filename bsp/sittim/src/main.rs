@@ -4,7 +4,7 @@
 
 mod attest;
 mod boot;
-mod constants;
+mod consts;
 mod context;
 mod csr;
 mod diag;
@@ -21,7 +21,7 @@ mod trap;
 use core::panic::PanicInfo;
 
 use crate::boot::BootArgs;
-use crate::constants::*;
+use crate::consts::*;
 pub(crate) use crate::mm::{mem, paging};
 use crate::probe_feats::PlatformFeatures;
 use crate::syscall::concurrency::proc;

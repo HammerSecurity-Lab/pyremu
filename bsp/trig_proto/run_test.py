@@ -17,6 +17,7 @@ from pathlib import Path
 import shutil
 import sys
 import time
+from time import strftime
 
 import yaml
 
@@ -28,6 +29,7 @@ from bsp.trig_proto.consts import (
     DIFF_PRINT_LIMIT,
 )
 from bsp.trig_proto.errors import UnsupportedDeploymentError
+from bsp.trig_proto.prepare import prepare_snapshots
 from bsp.trig_proto.report import (
     analyze_output,
     analyze_round_outcome,
@@ -42,13 +44,9 @@ from bsp.trig_proto.rounds import (
     write_round_summary,
     write_seed_sequence,
 )
-from bsp.trig_proto.session import (
-    EndpointWorkerPool,
-    prepare_snapshots,
-    RunConfig,
-    RunSession,
-)
-from bsp.trig_proto.types import RunResult
+from bsp.trig_proto.session import RunSession
+from bsp.trig_proto.types import RunConfig, RunResult
+from bsp.trig_proto.worker_pool import EndpointWorkerPool
 from pyremu.proto_diff.fuzz.policy import PolicySource
 from pyremu.proto_diff.fuzz.seed_sequence import SeedFrame, SeedSequence
 from pyremu.utils.file_ops import write_text_atomic
@@ -98,6 +96,11 @@ def _main(argv: list[str] | None = None) -> int:
         return 2
     if config.is_snapshot_only:
         return _run_snapshot_prepare(config)
+    timestamp = strftime("%Y-%m-%d %H:%M:%S")
+    print(
+        f"{timestamp} test-proto: 开始测试 {config.protocol}",
+        flush=True,
+    )
     if config.fuzz_time_s > 0:
         return _run_timed_fuzz(config)
     if config.rounds <= 1:
@@ -133,6 +136,7 @@ def _run_rounds(config: RunConfig) -> int:
             outcome,
             round_index,
         )
+        _policy_block_coverage(config.policy, outcome["block_tokens"])
         _policy_round_outcome(config.policy, is_new_change)
         retained_path, record = finish_round(
             config,
@@ -153,6 +157,14 @@ def _run_rounds(config: RunConfig) -> int:
         retained,
     )
     return exit_code
+
+
+def _policy_block_coverage(
+    policy: PolicySource | None,
+    tokens: tuple[str, ...],
+) -> None:
+    if policy is not None and tokens:
+        policy.on_block_coverage(frozenset(tokens))
 
 
 def _policy_round_outcome(
@@ -244,6 +256,7 @@ class TimedFuzzRunner:
             outcome,
             self.round_index,
         )
+        _policy_block_coverage(config.policy, outcome["block_tokens"])
         _policy_round_outcome(config.policy, is_new_change)
         if self._should_save_artifacts(outcome, is_new_change):
             self._copy_result_images(scratch)

@@ -1,7 +1,7 @@
 //! 内存类系统调用: mmap(222) / munmap(215) / mremap(216)。
 //! brk(214) 逻辑仍在 crate::mem::sys_brk_handler，此处仅 re-export。
 
-use crate::constants::{
+use crate::consts::{
 	CHUNK_2M_PAGES, CHUNK_2M_SHIFT, CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_DATA,
 	ENCLAVE_MEM_ATTR_INSTR, LEVEL_GIGA, LEVEL_MEGA, LEVEL_PAGE, PAGE_SHIFT,
 	PAGE_SIZE, PTE_R, PTE_RSW_SHARED, PTE_U, PTE_V, PTE_W, PTE_X, UMODE_VA_LIMIT,

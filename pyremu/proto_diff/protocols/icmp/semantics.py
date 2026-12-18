@@ -13,7 +13,7 @@ from pyremu.proto_diff.frame_link.semantics import (
     SemanticFeedback,
     SemanticModel,
 )
-from pyremu.proto_diff.protocols.icmp.constants import (
+from pyremu.proto_diff.protocols.icmp.consts import (
     ICMP_ECHO_REPLY,
     ICMP_ECHO_REQUEST,
     ICMPV6_ECHO_REPLY,

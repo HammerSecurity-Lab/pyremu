@@ -78,10 +78,6 @@ class SymCmdOps(SharedAttrs):
                 f"未知 sym 子命令: {sub or '(空)'}; 输入 sym help 查看用法"
             )
 
-    # ----------------------------------------------------------
-    #  固件符号
-    # ----------------------------------------------------------
-
     def cmd_symbols(self, filter_str: str = "") -> None:
         """列出固件符号表."""
         if self._image is None:

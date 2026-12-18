@@ -99,8 +99,6 @@ class MultiProgramLoader:
         self._proc_table: int = proc_table
         self._num_procs_addr: int = num_procs_addr
 
-    # ---- public ----
-
     def add_process(
         self,
         entry_symbol: str,
@@ -158,8 +156,6 @@ class MultiProgramLoader:
         self._emu.run(timeout=timeout)
 
         return self._uart.tx_data().decode("latin-1", errors="replace")
-
-    # ---- internal ----
 
     def _write_pcb(
         self,

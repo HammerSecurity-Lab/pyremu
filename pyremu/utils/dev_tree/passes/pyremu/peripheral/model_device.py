@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pyremu.platform import DeviceExposure
 from pyremu.utils.dev_tree.passes.pyremu.peripheral import common
 
 if TYPE_CHECKING:
@@ -24,7 +23,7 @@ def emit_model_devices(
 ) -> None:
     """按槽位选项生成通用模型设备的节点."""
     for slot in ctx.devices.model_devices:
-        if slot.exposure is not DeviceExposure.GUEST:
+        if not slot.is_guest_visible:
             continue
         compatible = slot.option("compatible")
         if not isinstance(compatible, str) or not compatible:

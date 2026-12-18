@@ -10,7 +10,8 @@ import pytest
 
 from pyremu import configs_gen
 from pyremu.debug import Debugger
-from pyremu.debug.cli import args, boot
+from pyremu.debug.cli import args
+from pyremu.debug.cli.boot import BootLoader
 from pyremu.debug.local.backend import LocalBackend
 from pyremu.utils.parse_bin import FirmwareImage
 from tests.conftest import (
@@ -141,15 +142,10 @@ CHIP_DTS_WITH_CLINT = CHIP_DTS.replace(
 )
 
 
-# ============================================================
-#  CLI 输出
-# ============================================================
-
-
 class TestCliConsoleOutput:
     def test_help_lists_examples(self, capsys):
         with pytest.raises(SystemExit) as exc_info:
-            args.build_arg_parser().parse_args(["--help"])
+            args.ArgParserBuilder.build().parse_args(["--help"])
         assert exc_info.value.code == 0
         out = capsys.readouterr().out
         assert "--entry-symbol" in out
@@ -432,17 +428,17 @@ class TestRootfsMountValidation:
     def test_read_only_with_rw_is_rejected(self):
         emu = _FakeRootfsEmulator(True, "root=/dev/vda rw")
         with pytest.raises(SystemExit):
-            boot.validate_rootfs_mount(emu)
+            BootLoader.validate_rootfs_mount(emu)
 
     def test_read_only_with_uuid_rw_is_rejected(self):
         emu = _FakeRootfsEmulator(True, "root=UUID=deadbeef rw")
         with pytest.raises(SystemExit):
-            boot.validate_rootfs_mount(emu)
+            BootLoader.validate_rootfs_mount(emu)
 
     def test_read_only_with_ro_is_allowed(self):
         emu = _FakeRootfsEmulator(True, "root=/dev/vda ro")
-        boot.validate_rootfs_mount(emu)
+        BootLoader.validate_rootfs_mount(emu)
 
     def test_writable_with_rw_is_allowed(self):
         emu = _FakeRootfsEmulator(False, "root=/dev/vda rw")
-        boot.validate_rootfs_mount(emu)
+        BootLoader.validate_rootfs_mount(emu)

@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 
 from bsp.trig_proto.consts import CRASH_OUTPUT_DIR, SCRATCH_ROUND
-from bsp.trig_proto.session import RunConfig
+from bsp.trig_proto.types import RunConfig
 from pyremu.proto_diff.fuzz.seed_sequence import SeedFrame
 from pyremu.utils.file_ops import write_text_atomic
 
@@ -177,15 +177,33 @@ def finish_round(
     return retained_path, record
 
 
+def _kernel_coverage_text(outcome: dict) -> str:
+    coverage = outcome.get("kernel_coverage")
+    if not isinstance(coverage, dict):
+        return ""
+    parts: list[str] = []
+    for role in ("tx", "rx"):
+        item = coverage.get(role)
+        if not isinstance(item, dict):
+            continue
+        ratio = item.get("coverage_ratio")
+        if isinstance(ratio, (int, float)):
+            parts.append(f"{ratio * 100:e}%")
+    if not parts:
+        return ""
+    return f", kern_cov(tx,rx): {','.join(parts)}"
+
+
 def round_result_line(
     config: RunConfig,
     round_index: int,
     outcome: dict,
 ) -> str:
-    return (
+    prefix = (
         f"test-proto<{config.bytes},{config.chunk_size}>#{round_index}, "
         f"upd(status,sig): {outcome['status']}-{outcome['signature']}"
     )
+    return prefix + _kernel_coverage_text(outcome)
 
 
 def write_seed_sequence(
@@ -203,7 +221,7 @@ def write_seed_sequence(
         "target_protocol": config.target_protocol,
         "is_reliable_dependencies": config.is_reliable_dependencies,
         "seed": policy.seed if policy is not None else 0,
-        "policy": (policy.to_json() if hasattr(policy, "to_json") else None),
+        "policy": policy.to_json() if policy is not None else None,
     }
     write_text_atomic(
         config.output / "seed-sequence.json",

@@ -39,6 +39,7 @@ _OP32_ISA: dict[tuple[int, int], str] = {
     (0b110, 0x10): "zba",  # sh3add.uw
     (0b001, 0x30): "zbb",  # rolw
     (0b101, 0x30): "zbb",  # rorw
+    (0b100, 0x04): "zbb",  # packw / zext.h
 }
 
 # OP-IMM (0x13): funct3 取 001 与 101 的移位类指令按 funct6 判定.

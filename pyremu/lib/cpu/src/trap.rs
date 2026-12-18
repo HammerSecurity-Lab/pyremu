@@ -187,11 +187,6 @@ pub fn deliver_trap_mmode(state: &mut HartState, code: u64, tval: u64) -> u64 {
 	state.mstatus &= !MSTATUS_MIE;
 	state.mstatus = (state.mstatus & !MSTATUS_MPP) | mpp_bits;
 
-	// RISC-V 规范规定进入 M 模式陷态时清除 MPRV, 使处理程序访问自身的栈与
-	// 数据时不经过上一特权模式的 MMU 翻译。MPRV 为 1 期间发生嵌套中断时,
-	// 若不清除该位, M 模式的栈访问会使用 S 模式页表, 破坏 M 模式的栈状态。
-	state.mstatus &= !MSTATUS_MPRV; // 清除 MPRV
-
 	// 切换到 M 模式。
 	state.mode = riscv_mode::M;
 

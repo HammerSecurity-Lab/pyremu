@@ -1,6 +1,6 @@
 //! ELF64 加载
 
-use crate::constants::*;
+use crate::consts::*;
 use crate::ecall_aux;
 use crate::mem;
 use crate::paging::{self, SetPageConfig};

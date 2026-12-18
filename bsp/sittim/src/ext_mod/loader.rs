@@ -11,7 +11,7 @@ use super::man::Manager;
 use super::table;
 use super::transport::Transport;
 use crate::attest;
-use crate::constants::{
+use crate::consts::{
 	ATTEST_ENABLE, CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_DATA, ENCLAVE_MEM_ATTR_INSTR,
 	ENCLAVE_MODULE_LOAD_VA_INIT, EXT_MODS_VAS_SIZE, PAGE_SIZE, PTE_R, PTE_W, PTE_X,
 	SIG_LEN,

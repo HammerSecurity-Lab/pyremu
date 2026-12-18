@@ -311,5 +311,9 @@ pub(crate) fn step_fetch_instr(
 		return Err(Step::Exit);
 	}
 
+	#[cfg(feature = "trace")]
+	if let Some(hooks) = exec.hooks {
+		hooks.on_fetch(fetch_pa, instr_word);
+	}
 	Ok((pc_before, instr_word))
 }

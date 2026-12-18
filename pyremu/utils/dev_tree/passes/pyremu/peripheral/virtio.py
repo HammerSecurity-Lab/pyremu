@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pyremu.platform import DeviceExposure
 from pyremu.utils.dev_tree.passes.pyremu.peripheral import common
 
 if TYPE_CHECKING:
@@ -39,6 +38,6 @@ def emit_virtio_nets(ctx: BuildContext) -> None:
     S context 上使能, 一置位即产生 SEIP, 而 SEIP 由宿主 S 模式支配.
     """
     for slot, _net in ctx.devices.virtio_nets:
-        if slot.exposure is not DeviceExposure.GUEST:
+        if not slot.is_guest_visible:
             continue
         _emit_node(ctx, slot.base, slot.irq)

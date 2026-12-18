@@ -82,7 +82,13 @@ class TestCmdDevices:
         """总线未注册设备时在表下列出说明."""
         bus = Bus()
         assert bus.device_entries() == ()
-        out = _capture(_TestDeviceDbg(SimpleNamespace(bus=bus)))
+        emu = SimpleNamespace(
+            bus=bus,
+            config=SimpleNamespace(
+                periph=SimpleNamespace(unsupported_devices=())
+            ),
+        )
+        out = _capture(_TestDeviceDbg(emu))
         assert "未注册任何虚拟设备" in out
 
     def test_reports_no_device_message_with_unsupported_ranges(self):

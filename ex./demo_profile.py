@@ -11,8 +11,9 @@
     PYTHONPATH=. uv run python ex./demo_profile.py
 """
 
-from pyremu.debug.cli import build_debugger
 from tools.perf_profile import measure, ProfileConfig
+
+from pyremu.debug.cli import build_debugger
 
 # 与调试器启动 Linux 到 zsh 相同的参数.
 DEBUGGER_ARGS = [

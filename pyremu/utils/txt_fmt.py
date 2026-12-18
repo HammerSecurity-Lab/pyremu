@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass
+from dataclasses import asdict, is_dataclass
 from enum import Enum
 import json
 from typing import Any
@@ -23,10 +23,7 @@ def to_plain(value: Any) -> Any:
     if isinstance(value, bytes):
         return value.hex()
     if is_dataclass(value) and not isinstance(value, type):
-        return {
-            field.name: to_plain(getattr(value, field.name))
-            for field in fields(value)
-        }
+        return to_plain(asdict(value))
     if isinstance(value, dict):
         return {key: to_plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -49,10 +46,28 @@ def _flatten(value: Any, prefix: str = "") -> list[tuple[str, Any]]:
     return [(prefix, value)]
 
 
+def encode_json(
+    value: Any,
+    *,
+    indent: int | None = None,
+    is_sorted: bool = False,
+    is_compact: bool = False,
+) -> str:
+    """把普通对象编码为 JSON 文本; 布局选项按关键字传入."""
+    options: dict[str, Any] = {
+        "ensure_ascii": False,
+        "indent": indent,
+        "sort_keys": is_sorted,
+    }
+    if is_compact:
+        options["separators"] = (",", ":")
+    return json.dumps(value, **options)
+
+
 def encode(value: Any, fmt: str = "json") -> str:
     """按调用方选择的文本格式编码普通对象."""
     if fmt == "json":
-        return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+        return encode_json(value, indent=2) + "\n"
     if fmt == "yaml":
         return yaml.safe_dump(value, allow_unicode=True, sort_keys=False)
     if fmt == "ini":
@@ -62,4 +77,4 @@ def encode(value: Any, fmt: str = "json") -> str:
     raise ValueError(f"未知编码格式: {fmt}")
 
 
-__all__ = ["FORMATS", "encode", "to_plain"]
+__all__ = ["FORMATS", "encode", "encode_json", "to_plain"]

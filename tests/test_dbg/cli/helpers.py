@@ -137,11 +137,6 @@ CHIP_DTS_WITH_CLINT = CHIP_DTS.replace(
 )
 
 
-# ============================================================
-#  测试装置
-# ============================================================
-
-
 class _FakeBus:
     """记录 write_ram_direct 调用的总线替身."""
 
@@ -209,7 +204,7 @@ class _FakeEmu(LoadOps):
 
 def _ns(**kwargs) -> argparse.Namespace:
     """按解析器的默认值建立命名空间, 再用 *kwargs* 覆盖."""
-    ns = args.build_arg_parser().parse_args(["fw.bin"])
+    ns = args.ArgParserBuilder.build().parse_args(["fw.bin"])
     for key, val in kwargs.items():
         setattr(ns, key, val)
     return ns

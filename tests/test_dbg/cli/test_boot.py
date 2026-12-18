@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from pyremu import configs_gen
-from pyremu.debug.cli import boot, images
+from pyremu.debug.cli import args
+from pyremu.debug.cli.boot import BootLoader
+from pyremu.debug.cli.images import ImageLoader
 from pyremu.preload import ImageKind, PreloadSpec
 from pyremu.utils.parse_bin import FirmwareImage, FirmwareSegment
 from tests.conftest import (
@@ -141,15 +143,10 @@ CHIP_DTS_WITH_CLINT = CHIP_DTS.replace(
 )
 
 
-# ============================================================
-#  预加载、入口符号、initramfs 与内核
-# ============================================================
-
-
 class TestSetupPreload:
     def test_absent_preload_returns_empty_list(self):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
-        assert boot.setup_preload(emu, _ns(preload=None)) == []
+        assert BootLoader.setup_preload(emu, _ns(preload=None)) == []
 
     def test_payload_is_injected_without_touching_misa(self, tmp_path):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
@@ -158,7 +155,7 @@ class TestSetupPreload:
         src = tmp_path / "crt0.bin"
         src.write_bytes(code)
         addr = RAM_BASE + 0x10000
-        info = boot.setup_preload(
+        info = BootLoader.setup_preload(
             emu, _ns(preload=[PreloadSpec(str(src), addr)])
         )
         assert info == [(addr, len(code))]
@@ -172,7 +169,7 @@ class TestSetupPreload:
         first.write_bytes(b"\x13\x00\x00\x00")
         second.write_bytes(b"\x73\x00\x10\x00")
         addrs = [RAM_BASE + 0x10000, RAM_BASE + 0x11000]
-        info = boot.setup_preload(
+        info = BootLoader.setup_preload(
             emu,
             _ns(
                 preload=[
@@ -195,7 +192,7 @@ class TestSetupPreload:
         second.write_bytes(b"\x73\x00\x10\x00")
         addr = RAM_BASE + 0x10000
         with pytest.raises(ValueError) as exc_info:
-            boot.setup_preload(
+            BootLoader.setup_preload(
                 emu,
                 _ns(
                     preload=[
@@ -209,7 +206,7 @@ class TestSetupPreload:
     def test_missing_payload_propagates(self, tmp_path):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         with pytest.raises(ValueError):
-            boot.setup_preload(
+            BootLoader.setup_preload(
                 emu,
                 _ns(
                     preload=[
@@ -231,7 +228,7 @@ class TestSetupPreload:
             emu, "load_dtb_blob", lambda addr, blob: blobs.append((addr, blob))
         )
         emu.harts[0].write_gpr(11, 0x87FF0000)
-        boot.setup_preload(
+        BootLoader.setup_preload(
             emu,
             _ns(preload=[PreloadSpec(str(src), RAM_BASE + 0x10000)]),
         )
@@ -250,14 +247,14 @@ class TestSetupEntrySymbol:
 
     def test_symbol_address_is_written_to_a0(self):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
-        target = boot.setup_entry_symbol(emu, self._image(), "main")
+        target = BootLoader.setup_entry_symbol(emu, self._image(), "main")
         assert target == 0x2000
         assert emu.harts[0].gprs[10] == 0x2000
 
     def test_missing_symbol_exits(self):
         emu = make_test_emu(ram_size=RAM_SIZE, uart_base=0)
         with pytest.raises(SystemExit) as exc_info:
-            boot.setup_entry_symbol(emu, self._image(), "no_such_symbol")
+            BootLoader.setup_entry_symbol(emu, self._image(), "no_such_symbol")
         assert exc_info.value.code == 1
 
 
@@ -272,7 +269,7 @@ class TestInitrdDefaultAddr:
     def test_default_top_sits_below_preload_default(self, tmp_path):
         size = 0x300000
         path = self._write(tmp_path, size)
-        addr = images.initrd_default_addr(path, _platform(), None, [])
+        addr = ImageLoader.initrd_default_addr(path, _platform(), None, [])
         assert addr == (self.TOP - size) & ~0x1FFFFF
         assert addr % 0x200000 == 0
 
@@ -281,7 +278,7 @@ class TestInitrdDefaultAddr:
         size = 0x1000
         path = self._write(tmp_path, size)
         fdt_addr = RAM_BASE + 0x300000
-        addr = images.initrd_default_addr(path, _platform(), fdt_addr, [])
+        addr = ImageLoader.initrd_default_addr(path, _platform(), fdt_addr, [])
         assert addr == (fdt_addr - size) & ~0x1FFFFF
 
     @pytest.mark.parametrize(
@@ -296,14 +293,14 @@ class TestInitrdDefaultAddr:
         """设备树的装载地址高于默认上界或不在 RAM 内时, 上界不变."""
         size = 0x1000
         path = self._write(tmp_path, size)
-        addr = images.initrd_default_addr(path, _platform(), fdt_addr, [])
+        addr = ImageLoader.initrd_default_addr(path, _platform(), fdt_addr, [])
         assert addr == (self.TOP - size) & ~0x1FFFFF
 
     def test_lower_preload_address_lowers_top(self, tmp_path):
         size = 0x1000
         path = self._write(tmp_path, size)
         preload_addr = RAM_BASE + 0x400000
-        addr = images.initrd_default_addr(
+        addr = ImageLoader.initrd_default_addr(
             path, _platform(), None, [preload_addr]
         )
         assert addr == (preload_addr - size) & ~0x1FFFFF
@@ -312,14 +309,16 @@ class TestInitrdDefaultAddr:
 class TestLoadKernelImage:
     def test_absent_kernel_returns_none(self):
         emu = _FakeEmu()
-        assert images.load_kernel_image(emu, None, None, 0x8100_0000) is None
+        assert ImageLoader.load_kernel_image(emu, None, 0x8100_0000) is None
         assert emu.bus.direct_writes == []
 
     def test_default_address_is_used(self, tmp_path):
         emu = _FakeEmu()
         src = tmp_path / "Image"
         src.write_bytes(b"KERNEL")
-        images.load_kernel_image(emu, str(src), None, 0x8100_0000)
+        ImageLoader.load_kernel_image(
+            emu, args.LoadImageSpec(str(src)), 0x8100_0000
+        )
         image = emu.get_image(ImageKind.KERNEL)
         assert image.path == str(src)
         assert image.start == 0x8100_0000
@@ -330,14 +329,20 @@ class TestLoadKernelImage:
         emu = _FakeEmu()
         src = tmp_path / "Image"
         src.write_bytes(b"KERNEL")
-        images.load_kernel_image(emu, str(src), 0x8200_0000, 0x8100_0000)
+        ImageLoader.load_kernel_image(
+            emu,
+            args.LoadImageSpec(str(src), 0x8200_0000),
+            0x8100_0000,
+        )
         assert emu.get_image(ImageKind.KERNEL).start == 0x8200_0000
 
     def test_missing_file_terminates(self, tmp_path):
         emu = _FakeEmu()
         with pytest.raises(SystemExit) as exc_info:
-            images.load_kernel_image(
-                emu, str(tmp_path / "none"), None, 0x8100_0000
+            ImageLoader.load_kernel_image(
+                emu,
+                args.LoadImageSpec(str(tmp_path / "none")),
+                0x8100_0000,
             )
         assert exc_info.value.code == 1
 
@@ -346,7 +351,9 @@ class TestLoadKernelImage:
         src = tmp_path / "Image"
         src.write_bytes(b"")
         with pytest.raises(SystemExit) as exc_info:
-            images.load_kernel_image(emu, str(src), None, 0x8100_0000)
+            ImageLoader.load_kernel_image(
+                emu, args.LoadImageSpec(str(src)), 0x8100_0000
+            )
         assert exc_info.value.code == 1
 
     def test_outside_ram_terminates(self, tmp_path):
@@ -354,5 +361,9 @@ class TestLoadKernelImage:
         src = tmp_path / "Image"
         src.write_bytes(b"KERNEL")
         with pytest.raises(SystemExit) as exc_info:
-            images.load_kernel_image(emu, str(src), 0xA000_0000, 0x8100_0000)
+            ImageLoader.load_kernel_image(
+                emu,
+                args.LoadImageSpec(str(src), 0xA000_0000),
+                0x8100_0000,
+            )
         assert exc_info.value.code == 1

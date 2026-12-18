@@ -12,6 +12,7 @@ import ctypes
 import sys
 from typing import Any
 
+from pyremu.configs_gen import PYREMU_H_EXT
 from pyremu.core.hart import RatifiedHartAttrs
 from pyremu.emu.hart import Hart
 from pyremu.nexus import (
@@ -22,7 +23,7 @@ from pyremu.nexus import (
     termio_set_emu_kick,
     termio_set_emu_stop_flag,
 )
-from pyremu.peripheral.assembly import build_peripherals, DeviceBuildContext
+from pyremu.peripheral.assembly import DeviceBuildContext, PeripheralFactory
 from pyremu.platform import PlatformConfig
 from pyremu.termio import TerminalHooks, TerminalIO
 
@@ -37,7 +38,7 @@ class SetupOps:
         构造与注册由平台层完成; 本函数只保存设备集合, 公开属性按名称从中读取.
         基址取 0 的设备不在集合中.
         """
-        self._peripherals = build_peripherals(
+        self._peripherals = PeripheralFactory(
             DeviceBuildContext(
                 config=config,
                 bus=self.bus,
@@ -48,7 +49,7 @@ class SetupOps:
                 mem_read=self.bus.main_mem.read,
                 mem_write=self.bus.main_mem.write,
             )
-        )
+        ).build()
         self._link_poll_countdown = 0
 
     def _create_harts(self, config: PlatformConfig) -> None:
@@ -157,7 +158,15 @@ class SetupOps:
         # 环境变量未显式设置且没有 TTY termio 时不启用加速执行, 避免后台线程
         # 泄漏与内存膨胀.
         self._native.uart_ffi: Any = None
-        if self._termio is None or not native_available():
+        has_h_ext = bool(self.harts) and (
+            self.harts[0].ratified_hart_attrs.has_ext("h")
+        )
+        if (
+            self._termio is None
+            or not native_available()
+            or PYREMU_H_EXT
+            or has_h_ext
+        ):
             return
 
         self._native.instr_group = InstrToBeExec()

@@ -121,8 +121,6 @@ fn resolve_rm(inst_rm: u8, frm: u8) -> Option<RoundingMode> {
 	}
 }
 
-//  FCLASS: 10 位分类掩码
-
 fn fclass_s(bits: u32) -> u64 {
 	fclass_generic(&float32_t::from_bits(bits))
 }
@@ -515,8 +513,9 @@ fn fmv_x_or_class(funct3: u8, is_double: bool, a: u64) -> FpOut {
 			if is_double {
 				FpOut::gpr(a, 0)
 			} else {
-				// FMV.X.W: 取低 32 位并按 RV64 约定符号扩展到 64 位。
-				FpOut::gpr(unbox_s(a) as i32 as i64 as u64, 0)
+				// FMV.X.W: 直接复制低 32 位并按 RV64 约定符号扩展,
+				// 不检查 NaN-boxing。
+				FpOut::gpr((a as u32 as i32 as i64) as u64, 0)
 			}
 		}
 		1 => {
@@ -952,6 +951,13 @@ mod tests {
 		let out = fp_exec_op(0x70, 0, 0, box_s(F1_0), 0, 0);
 		assert_eq!(out.to_gpr, 1);
 		assert_eq!(out.value, F1_0 as u64); // 正数不受符号扩展影响
+	}
+
+	#[test]
+	fn fmv_x_w_preserves_unboxed_low_bits() {
+		// 双精度位模式的低 32 位不是合法 NaN-box, 仍按原样复制
+		let out = fp_exec_op(0x70, 0, 0, 0x7FFF_FFFF_1111_1111, 0, 0);
+		assert_eq!(out.value, 0x1111_1111);
 	}
 
 	#[test]

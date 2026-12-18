@@ -21,7 +21,7 @@ from pyremu.utils.cast import cast_int, cast_str
 SCHEDULE_VERSION = 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FrameEvent:
     """对某一方向某一帧的动作."""
 

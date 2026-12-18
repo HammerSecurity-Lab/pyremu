@@ -17,11 +17,12 @@ _PAGE_STRIDE = 0x1000
 
 @dataclass(frozen=True, slots=True)
 class ImsicNodeSpec:
-    """单个 IMSIC 节点的中断号、基址与区域大小."""
+    """单个 IMSIC 节点的中断号、基址、区域大小与客户中断号位数."""
 
     cpu_intc_irq: int
     base_addr: int
     size: int
+    guest_index_bits: int = 0
 
 
 def _emit_file(
@@ -39,7 +40,7 @@ def _emit_file(
     writer.property("interrupt-controller", b"")
     writer.property("msi-controller", b"")
     writer.property_u32("riscv,num-ids", 255)
-    writer.property_u32("riscv,guest-index-bits", 0)
+    writer.property_u32("riscv,guest-index-bits", spec.guest_index_bits)
     writer.property_reg(spec.base_addr, spec.size)
     ie: list[int] = []
     for cpu_phandle in cpu_phandles:
@@ -68,6 +69,8 @@ def emit_imsic_nodes(
         hart_index_bits = 0
     padded_count = 1 << hart_index_bits
     m_size = padded_count * page_stride
+    guest_bits = ctx.devices.imsic.guest_index_bits
+    s_size = padded_count * (1 << guest_bits) * page_stride
     _emit_file(
         ctx,
         m_phandle,
@@ -81,6 +84,7 @@ def emit_imsic_nodes(
         ImsicNodeSpec(
             _IMSIC_IRQ_S,
             m_base + padded_count * page_stride,
-            m_size,
+            s_size,
+            guest_bits,
         ),
     )

@@ -10,7 +10,7 @@ use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-use crate::constants::{ATTEST_PUB_KEY, SHA256_DIGEST, SIG_LEN};
+use crate::consts::{ATTEST_PUB_KEY, SHA256_DIGEST, SIG_LEN};
 
 /// 计算消息的摘要, 长度为 [`SHA256_DIGEST`] 字节。
 pub fn digest(msg: &[u8]) -> [u8; SHA256_DIGEST] {

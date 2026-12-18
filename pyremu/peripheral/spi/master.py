@@ -34,7 +34,7 @@ FIFO 占用小于 TXMARK 时置位, RXWM 在接收 FIFO 占用大于 RXMARK 时�
 from __future__ import annotations
 
 from collections import deque
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pyremu.memory.bus import Device
 from pyremu.peripheral.consts.spi import (
@@ -71,36 +71,23 @@ from pyremu.peripheral.model.primitives import (
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.file_ops import ACCESS_READ_ONLY, ACCESS_WRITE_ONLY
 
-# 寄存器到实例字段的映射; 特殊语义的寄存器单独处理.
-_READ_FIELDS = {
-    SPI_MASTER_REG_SCKDIV: "_sckdiv",
-    SPI_MASTER_REG_SCKMODE: "_sckmode",
-    SPI_MASTER_REG_CSID: "_csid",
-    SPI_MASTER_REG_CSDEF: "_csdef",
-    SPI_MASTER_REG_CSMODE: "_csmode",
-    SPI_MASTER_REG_DELAY0: "_delay0",
-    SPI_MASTER_REG_DELAY1: "_delay1",
-    SPI_MASTER_REG_FMT: "_fmt",
-    SPI_MASTER_REG_TXMARK: "_txmark",
-    SPI_MASTER_REG_RXMARK: "_rxmark",
-    SPI_MASTER_REG_FCTRL: "_fctrl",
-    SPI_MASTER_REG_FFMT: "_ffmt",
-    SPI_MASTER_REG_IE: "_ie",
-}
-
-_WRITE_FIELDS = {
-    SPI_MASTER_REG_SCKDIV: ("_sckdiv", 0xFFF),
-    SPI_MASTER_REG_SCKMODE: ("_sckmode", 0x3),
-    SPI_MASTER_REG_CSDEF: ("_csdef", 0xFFFF_FFFF),
-    SPI_MASTER_REG_DELAY0: ("_delay0", 0xFFFF_FFFF),
-    SPI_MASTER_REG_DELAY1: ("_delay1", 0xFFFF_FFFF),
-    SPI_MASTER_REG_FMT: ("_fmt", 0xFFFF_FFFF),
-    SPI_MASTER_REG_TXMARK: ("_txmark", 0xF),
-    SPI_MASTER_REG_RXMARK: ("_rxmark", 0xF),
-    SPI_MASTER_REG_FCTRL: ("_fctrl", 0xFFFF_FFFF),
-    SPI_MASTER_REG_FFMT: ("_ffmt", 0xFFFF_FFFF),
-    SPI_MASTER_REG_IE: ("_ie", 0x3),
-}
+# 各寄存器的名称、MMIO 偏移与写掩码; 访问与快照均以该表为准.
+_REGISTER_FIELDS = (
+    ("sckdiv", SPI_MASTER_REG_SCKDIV, 0xFFF),
+    ("sckmode", SPI_MASTER_REG_SCKMODE, 0x3),
+    ("csid", SPI_MASTER_REG_CSID, 0x1F),
+    ("csdef", SPI_MASTER_REG_CSDEF, 0xFFFF_FFFF),
+    ("csmode", SPI_MASTER_REG_CSMODE, 0x3),
+    ("delay0", SPI_MASTER_REG_DELAY0, 0xFFFF_FFFF),
+    ("delay1", SPI_MASTER_REG_DELAY1, 0xFFFF_FFFF),
+    ("fmt", SPI_MASTER_REG_FMT, 0xFFFF_FFFF),
+    ("txmark", SPI_MASTER_REG_TXMARK, 0xF),
+    ("rxmark", SPI_MASTER_REG_RXMARK, 0xF),
+    ("fctrl", SPI_MASTER_REG_FCTRL, 0xFFFF_FFFF),
+    ("ffmt", SPI_MASTER_REG_FFMT, 0xFFFF_FFFF),
+    ("ie", SPI_MASTER_REG_IE, 0x3),
+)
+_REGISTER_MASKS = {offset: mask for _name, offset, mask in _REGISTER_FIELDS}
 
 
 class SpiSlave(Protocol):
@@ -117,6 +104,15 @@ class SpiSlave(Protocol):
     def deselect(self) -> None:
         """片选无效, 本次传输结束."""
         ...
+
+
+@runtime_checkable
+class SnapshotSpiSlave(Protocol):
+    """支持状态快照的 SPI 从设备."""
+
+    def snapshot_state(self) -> dict: ...
+
+    def restore_state(self, state: dict) -> None: ...
 
 
 class LinkPollable(Protocol):
@@ -149,20 +145,8 @@ class SpiMaster(Device):
         self._plic = plic
         self._irq = irq
         self._fifo_depth = fifo_depth
-
-        self._sckdiv = 0
-        self._sckmode = 0
-        self._csid = 0
-        self._csdef = 0
-        self._csmode = SPI_MASTER_CSMODE_AUTO
-        self._delay0 = 0
-        self._delay1 = 0
-        self._fmt = 0
-        self._txmark = 0
-        self._rxmark = 0
-        self._fctrl = 0
-        self._ffmt = 0
-        self._ie = 0
+        self._regs = {offset: 0 for _name, offset, _mask in _REGISTER_FIELDS}
+        self._regs[SPI_MASTER_REG_CSMODE] = SPI_MASTER_CSMODE_AUTO
 
         self._rx_fifo: deque[int] = deque()
         self._slaves: dict[int, SpiSlave] = {}
@@ -190,8 +174,6 @@ class SpiMaster(Device):
         if backend is None:
             return 0
         return backend.drain_rx(max_frames)
-
-    # ---- 从设备挂接 ----
 
     def attach_slave(
         self,
@@ -225,23 +207,12 @@ class SpiMaster(Device):
 
     def register_state(self) -> dict[str, int | bytes]:
         """寄存器、片选状态与接收 FIFO 的当前快照."""
-        return {
-            "sckdiv": self._sckdiv,
-            "sckmode": self._sckmode,
-            "csid": self._csid,
-            "csdef": self._csdef,
-            "csmode": self._csmode,
-            "delay0": self._delay0,
-            "delay1": self._delay1,
-            "fmt": self._fmt,
-            "txmark": self._txmark,
-            "rxmark": self._rxmark,
-            "fctrl": self._fctrl,
-            "ffmt": self._ffmt,
-            "ie": self._ie,
-            "active_cs": -1 if self._active_cs is None else self._active_cs,
-            "rx_fifo": bytes(self._rx_fifo),
+        state: dict[str, int | bytes] = {
+            name: self._regs[offset] for name, offset, _mask in _REGISTER_FIELDS
         }
+        state["active_cs"] = -1 if self._active_cs is None else self._active_cs
+        state["rx_fifo"] = bytes(self._rx_fifo)
+        return state
 
     def snapshot_state(self) -> dict:
         """导出控制器寄存器、接收 FIFO 与全部从设备状态."""
@@ -251,8 +222,7 @@ class SpiMaster(Device):
         state = self.register_state()
         slaves: list[dict] = []
         for cs, slave in sorted(self._slaves.items()):
-            save = getattr(slave, "snapshot_state", None)
-            if save is None:
+            if not isinstance(slave, SnapshotSpiSlave):
                 raise ValueError(
                     f"SPI 从设备 {type(slave).__name__} 未实现状态快照"
                 )
@@ -260,7 +230,7 @@ class SpiMaster(Device):
                 {
                     "cs": cs,
                     "kind": type(slave).__name__,
-                    "state": save(),
+                    "state": slave.snapshot_state(),
                 }
             )
         return {
@@ -278,19 +248,8 @@ class SpiMaster(Device):
             backend.restore_master_state(state)
             return
         registers = state["registers"]
-        self._sckdiv = int(registers["sckdiv"])
-        self._sckmode = int(registers["sckmode"])
-        self._csid = int(registers["csid"])
-        self._csdef = int(registers["csdef"])
-        self._csmode = int(registers["csmode"])
-        self._delay0 = int(registers["delay0"])
-        self._delay1 = int(registers["delay1"])
-        self._fmt = int(registers["fmt"])
-        self._txmark = int(registers["txmark"])
-        self._rxmark = int(registers["rxmark"])
-        self._fctrl = int(registers["fctrl"])
-        self._ffmt = int(registers["ffmt"])
-        self._ie = int(registers["ie"])
+        for name, offset, _mask in _REGISTER_FIELDS:
+            self._regs[offset] = int(registers[name])
         active_cs = int(registers["active_cs"])
         self._active_cs = None if active_cs < 0 else active_cs
         self._rx_fifo = deque(int(value) for value in registers["rx_fifo"])
@@ -302,15 +261,12 @@ class SpiMaster(Device):
             slave = self._slaves.get(cs)
             if slave is None or type(slave).__name__ != item["kind"]:
                 raise ValueError(f"SPI 片选 {cs} 从设备与快照不一致")
-            restore = getattr(slave, "restore_state", None)
-            if restore is None:
+            if not isinstance(slave, SnapshotSpiSlave):
                 raise ValueError(
                     f"SPI 从设备 {type(slave).__name__} 未实现状态恢复"
                 )
-            restore(item["state"])
+            slave.restore_state(item["state"])
         self._publish_state()
-
-    # ---- Device 接口 ----
 
     def read(
         self,
@@ -337,8 +293,9 @@ class SpiMaster(Device):
             return self._pop_rx()
         if offset == SPI_MASTER_REG_IP:
             return self._ip_value()
-        attr = _READ_FIELDS.get(offset)
-        return 0 if attr is None else getattr(self, attr)
+        if offset in _REGISTER_MASKS:
+            return self._regs[offset]
+        return 0
 
     def _write_reg(self, offset: int, val: int) -> None:
         if offset == SPI_MASTER_REG_CSID:
@@ -350,25 +307,21 @@ class SpiMaster(Device):
         if offset == SPI_MASTER_REG_TXDATA:
             self._push_tx(val & 0xFF)
             return
-        field = _WRITE_FIELDS.get(offset)
-        if field is None:
-            return
-        attr, mask = field
-        setattr(self, attr, val & mask)
-
-    # ---- 片选与传输 ----
+        mask = _REGISTER_MASKS.get(offset)
+        if mask is not None:
+            self._regs[offset] = val & mask
 
     def _set_csid(self, cs: int) -> None:
         if self._active_cs is not None:
             self._deselect()
-        self._csid = cs
-        if self._csmode == SPI_MASTER_CSMODE_HOLD:
+        self._regs[SPI_MASTER_REG_CSID] = cs
+        if self._regs[SPI_MASTER_REG_CSMODE] == SPI_MASTER_CSMODE_HOLD:
             self._select(cs)
 
     def _set_csmode(self, mode: int) -> None:
-        self._csmode = mode
+        self._regs[SPI_MASTER_REG_CSMODE] = mode
         if mode == SPI_MASTER_CSMODE_HOLD:
-            self._select(self._csid)
+            self._select(self._regs[SPI_MASTER_REG_CSID])
         else:
             self._deselect()
 
@@ -390,12 +343,12 @@ class SpiMaster(Device):
 
     def _push_tx(self, mosi: int) -> None:
         if self._active_cs is None:
-            self._select(self._csid)
+            self._select(self._regs[SPI_MASTER_REG_CSID])
         slave = self._slaves.get(self._active_cs)
         miso = 0
         if slave is not None:
             miso = slave.transfer(mosi) & 0xFF
-        if self._csmode != SPI_MASTER_CSMODE_HOLD:
+        if self._regs[SPI_MASTER_REG_CSMODE] != SPI_MASTER_CSMODE_HOLD:
             self._deselect()
         if len(self._rx_fifo) < self._fifo_depth:
             self._rx_fifo.append(miso)
@@ -405,19 +358,17 @@ class SpiMaster(Device):
             return SPI_MASTER_RXDATA_EMPTY
         return self._rx_fifo.popleft()
 
-    # ---- 中断 ----
-
     def _ip_value(self) -> int:
         ip = 0
-        if self._txmark > 0:
+        if self._regs[SPI_MASTER_REG_TXMARK] > 0:
             ip |= SPI_MASTER_IP_TXWM
-        if len(self._rx_fifo) > self._rxmark:
+        if len(self._rx_fifo) > self._regs[SPI_MASTER_REG_RXMARK]:
             ip |= SPI_MASTER_IP_RXWM
         return ip
 
     def irq_asserted(self) -> bool:
         """返回中断线当前电平."""
-        return bool(self._ip_value() & self._ie)
+        return bool(self._ip_value() & self._regs[SPI_MASTER_REG_IE])
 
     def _publish_state(self) -> None:
         if self._plic is None or self._irq <= 0:

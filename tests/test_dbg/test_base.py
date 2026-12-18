@@ -25,10 +25,6 @@ from tests.conftest import (
 # 关机与复位请求设备的 MMIO 基址.
 POWER_BASE = 0x0010_0000
 
-# ============================================================
-#  测试装置
-# ============================================================
-
 
 class _FakeTermio:
     """TerminalIO 替身: 记录 start/stop 与 RX 排空调用."""
@@ -72,11 +68,6 @@ class _Recorder:
         return self.ret
 
 
-# ============================================================
-#  输出
-# ============================================================
-
-
 class TestOutput:
     def test_warn_marks_message(self):
         dbg, _, buf = make_test_dbg_buffered()
@@ -91,11 +82,6 @@ class TestOutput:
         text = buf.getvalue()
         assert "错误:" in text
         assert "符号不存在" in text
-
-
-# ============================================================
-#  信号处理
-# ============================================================
 
 
 class TestSigint:
@@ -120,11 +106,6 @@ class TestSigint:
 
         monkeypatch.setattr(emu, "notify_processor", boom)
         dbg._sigint_run(signal.SIGINT, None)
-
-
-# ============================================================
-#  运行模式与 REPL 模式的切换
-# ============================================================
 
 
 class TestRunModeTerminal:
@@ -193,11 +174,6 @@ class TestBuildCompleter:
         assert {"step", "continue", "disasm", "quit"} <= words
         assert {"sp", "mstatus", "satp", "ft0"} <= words
         assert {"dev", "devices", "watch", "list"} <= words
-
-
-# ============================================================
-#  REPL 主循环
-# ============================================================
 
 
 class _ScriptedSession:
@@ -386,11 +362,6 @@ class TestRepl:
         _prepare_repl(dbg, [EOFError()], monkeypatch, signals=signals)
         dbg.repl()
         assert signals.last[0] == (signal.SIGINT, signal.SIG_DFL)
-
-
-# ============================================================
-#  命令历史文件
-# ============================================================
 
 
 class TestHistoryFilePath:

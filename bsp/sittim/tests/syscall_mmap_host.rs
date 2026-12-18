@@ -13,8 +13,8 @@
 
 use core::sync::atomic::Ordering;
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 #[path = "../src/prim/mod.rs"]
 mod prim;
@@ -28,7 +28,7 @@ pub use errno::*;
 mod paging {
 	use core::sync::atomic::{AtomicU64, Ordering};
 
-	use crate::constants::{LEVEL_PAGE, PTE_R, PTE_W};
+	use crate::consts::{LEVEL_PAGE, PTE_R, PTE_W};
 
 	/// 页表项。`context` 以它声明 4 KiB 对齐的页表根。
 	#[derive(Clone, Copy)]
@@ -152,7 +152,7 @@ mod mem;
 #[path = "../src/syscall/mmap.rs"]
 mod mmap;
 
-use constants::*;
+use consts::*;
 
 //  平台布局
 

@@ -17,10 +17,6 @@ from tests.conftest import (
     make_test_dbg,
 )
 
-# ============================================================
-#  Mini 测试类
-# ============================================================
-
 
 class _TestTlbDbg(DbgTestBase, TlbCacheOps):
     """最小聚合类供 TlbCacheOps 测试."""
@@ -30,11 +26,6 @@ def _make_tlbdbg():
     emu = Emulator(ram_size=0x10000, ram_base=0, prog_cnt=0x1000)
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestTlbDbg(emu)
-
-
-# ============================================================
-#  TLB 页大小
-# ============================================================
 
 
 class TestTlbPageSize:
@@ -51,11 +42,6 @@ class TestTlbPageSize:
 
     def test_unknown_level(self):
         assert "Lv3" in TlbCacheOps._tlb_page_size(3)
-
-
-# ============================================================
-#  hexdump
-# ============================================================
 
 
 class TestHexdumpBytes:
@@ -103,11 +89,6 @@ class TestHexdumpBytes:
         data = b"\x00\x01"
         result = Debugger._hexdump_bytes(data, indent="    ")
         assert result.startswith("    ")
-
-
-# ============================================================
-#  TLB 命令
-# ============================================================
 
 
 class TestCmdTlb:
@@ -176,11 +157,6 @@ class TestCmdTlbflush:
     def test_flush_vpn(self):
         dbg = _make_tlbdbg()
         dbg.cmd_tlbflush("0x10000")
-
-
-# ============================================================
-#  Cache 命令
-# ============================================================
 
 
 class TestCmdCache:
@@ -252,11 +228,6 @@ class TestCmdCache:
     def test_cache_invalid_arg(self):
         dbg = make_test_dbg()
         dbg.cmd_cache("bad")
-
-
-# ============================================================
-#  Cache 参数解析
-# ============================================================
 
 
 class TestParseCacheArgs:

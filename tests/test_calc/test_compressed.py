@@ -38,11 +38,6 @@ def _c2(funct3: int, rd_rs1: int, scatter: int) -> int:
     )
 
 
-# ============================================================
-#  C1 象限测试: 寄存器直接操作、立即数、分支、跳转
-# ============================================================
-
-
 class TestCompressedC1:
     """C1 象限 (低 2 位 = 01)."""
 
@@ -237,8 +232,6 @@ class TestCompressedC1:
             f"got 0x{h.gprs[15]:016x}"
         )
 
-    # -- C.ADDI16SP (funct3=011, rd=2) --
-
     @pytest.mark.parametrize(
         "raw_sp, imm, encoding",
         [
@@ -276,8 +269,6 @@ class TestCompressedC1:
         h.exec_instr(instr)
         assert h.mcause_val == 2  # IllInstr
 
-    # -- C.LUI (funct3=011, rd≠{0,2}) --
-
     @pytest.mark.parametrize(
         "rd, encoding, expected",
         [
@@ -312,11 +303,6 @@ class TestCompressedC1:
         instr = _c1(0b011, 5, 0x7C)
         h.exec_instr(instr)
         assert h.gprs[5] == 0x1F000
-
-
-# ============================================================
-#  C0 象限测试: 栈相对 load/store (使用 3-bit 压缩寄存器)
-# ============================================================
 
 
 class TestCompressedC0:
@@ -400,8 +386,6 @@ class TestCompressedC0:
         val = int.from_bytes(hart.mem_read_phy(0x8008, 8), "little")
         assert val == 0xDEAD_BEEF
 
-    # -- 大偏移量测试 (uimm[7:6] ≠ 0, 验证 C.LD/C.SD 立即数布局) --
-
     def test_c_sd_large_offset(self, hart):
         """C.SD x14, 144(x12): uimm[7:6]=2, 偏移 ≠ 8*n 时验证位布局."""
         hart.gprs[12] = 0x8000
@@ -461,11 +445,6 @@ class TestCompressedC0:
         assert val_still == 0xAAAA, "C.SW 不应覆写 C.SD 的偏移 200 位置"
 
 
-# ============================================================
-#  C2 象限测试: SP-relative load/store
-# ============================================================
-
-
 class TestCompressedC2:
     """C2 象限 (低 2 位 = 10)."""
 
@@ -523,8 +502,6 @@ class TestCompressedC2:
         hart.exec_instr(instr)
         val = int.from_bytes(hart.mem_read_phy(0x8008, 8), "little")
         assert val == 0xDEAD_BEEF
-
-    # -- 大偏移量测试 (验证 C.LWSP/C.LDSP/C.SDSP 立即数布局分立) --
 
     def test_c_lwsp_large_offset(self, hart):
         """C.LWSP x10, 40(sp): uimm[5]=1 验证 imm[5] 位位置."""
@@ -586,8 +563,6 @@ class TestCompressedC2:
             f"C.LDSP 偏移 40: 期望 0x{test_val_ld:x}, 得到 0x{hart.gprs[10]:x}"
         )
 
-    # -- C.ADD (回归: 曾被误当 C.MV 执行) --
-
     def test_c_add(self, hart):
         """C.ADD x5, x6 -> x5 += x6 (非 x5 = x6)."""
         hart.gprs[5] = 0x804E0
@@ -608,8 +583,6 @@ class TestCompressedC2:
         hart.exec_instr(instr)
         expected = (0xFFFFFFFFD0000000 + 0xD0000) & 0xFFFF_FFFF_FFFF_FFFF
         assert hart.gprs[5] == expected
-
-    # -- C.SUB (RV64C, 回归: sf=0b11 未实现) --
 
     def test_c_sub(self, hart):
         """C.SUB x15, x14 -> x15 -= x14 (sf=3 variant)."""
@@ -732,8 +705,6 @@ class TestCompressedC2:
             f"H-bit=1 检测失败: 期望 1, 实际 {hart.gprs[15]}"
         )
 
-    # -- C2 reserved encodings (rd=0 for GPR loads) --
-
     def test_c_fldsp_ft0(self, hart):
         """C.FLDSP ft0, 280(sp): rd=0 -> ft0 是合法 FP 目标 (非 reserved)."""
         test_val = 0xFEED_FACE_CAFE_BABE
@@ -769,28 +740,12 @@ class TestCompressedC2:
         )
 
 
-# ============================================================
-#  FDT 探测场景测试: 覆盖 fdt_driver_init_by_offset 中的
-#  关键压缩指令序列和循环终止逻辑
-#
-#  背景: rv64imafdc 在此函数中卡死, rv64g 正常.
-#  寄存器差异: callee-saved 分配不同 (s1 vs s3 缓存 FDT),
-#  但函数参数 (a0/a1/a2) 语义一致. 需验证:
-#    1. C.ADDI16SP 栈帧分配, 随后保存与恢复 callee-saved
-#    2. C.JALR 间接调用 (strnlen / memcmp), 参数无损
-#    3. while-loop 终止条件, 各边界情况
-#    4. strnlen / memcmp 逐字节结果, 与 march 无关
-# ============================================================
-
-
 class TestFdtProbeScenario:
     """rv64imafdc 在 fdt_driver_init_by_offset 中的指令序列验证.
 
     入口: c.addi16sp sp, -112 (2 字节) vs rv64g 的 addi sp, sp, -112 (4 字节).
     内部间接调用 (strnlen / memcmp) 使用 C.MV + C.JALR 组合.
     """
-
-    # -- 栈帧完整性 -------------------------------------------------------
 
     def test_c_addi16sp_prologue_save_restore_ra(self):
         """C.ADDI16SP 分配栈帧, 随后 sd ra, 随后 ld ra, 最后 sp 复原."""
@@ -862,8 +817,6 @@ class TestFdtProbeScenario:
         assert h.gprs[9] == 0x0, f"s1: {h.gprs[9]:#x}"
         assert h.gprs[19] == 0x87FF0000, f"s3(FDT): {h.gprs[19]:#x}"
 
-    # -- C.JALR 间接调用链 -------------------------------------------------
-
     def test_c_jalr_sets_ra_and_jumps(self):
         """C.JALR t0: ra = pc+2, pc = t0, 调用者参数不受影响."""
         h = Hart(id=0)
@@ -901,11 +854,6 @@ class TestFdtProbeScenario:
         assert h.pc == 0x80020000
 
 
-# ============================================================
-#  LD/SD 构造辅助 (供上面测试使用)
-# ============================================================
-
-
 def _make_sd(rs2: int, rs1: int, offset: int) -> int:
     """构造 SD 指令: rs2 -> [rs1 + offset].
 
@@ -935,11 +883,6 @@ def _make_ld(rd: int, rs1: int, offset: int) -> int:
         | (rs1 << 15)  # rs1 (base) @ 19:15
         | ((offset & 0xFFF) << 20)  # imm[11:0] @ 31:20
     )
-
-
-# ============================================================
-#  FDT while 循环终止逻辑: 纯算法 (与 march 无关)
-# ============================================================
 
 
 class TestFdtWhileLoop:
@@ -997,11 +940,6 @@ class TestFdtWhileLoop:
         assert self._run_while(compat, 19) == 2
 
 
-# ============================================================
-#  sbi_strnlen / sbi_memcmp: 与 march 无关的逐字节实现
-# ============================================================
-
-
 class TestFdtStringFunctions:
     """strnlen / memcmp 逐字节实现的算法正确性."""
 
@@ -1044,10 +982,6 @@ class TestFdtStringFunctions:
             our_eq = self._memcmp(a, b, n) == 0
             assert py_eq == our_eq, f"memcmp({a!r}, {b!r}, {n})"
 
-
-# ============================================================
-#  F/D 压缩指令与保留编码
-# ============================================================
 
 FS_ON = 0b11 << 13
 

@@ -47,12 +47,10 @@ long tee_ioctl_create(unsigned long arg) {
 		goto out;
 	}
 
-	struct tee_guest_state guest_state = tee_guest_enter();
-	ret								   = sbi_enclave_ecall_6(
+	ret = sbi_enclave_ecall_6(
 		SBI_ENCLAVE_EXT_CREATE, kargs.token, (unsigned long)payload_buf,
 		kargs.payload_size, kargs.argc, (unsigned long)argv_buf, kargs.flags
 	);
-	tee_guest_exit(guest_state);
 
 	if ((long)ret.error < 0) {
 		pr_err("tee_enclave: CREATE(400) failed, error=%ld\n", ret.error);

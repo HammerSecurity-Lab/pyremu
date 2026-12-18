@@ -30,11 +30,6 @@ ZBB_FUNCT7_MIN_MAX = 0x05
 ZBB_FUNCT7_ROL_ROR = 0x30
 
 
-# =====================================================================
-#  Zbb R-type (OP = 0x33)
-# =====================================================================
-
-
 class TestZbbRtype:
     """Zbb R-type 指令: andn, orn, xnor, min, max, minu, maxu, rol, ror,
     及 OP-32 (opcode=0x3B) 的 rolw/rorw."""
@@ -42,7 +37,7 @@ class TestZbbRtype:
     @pytest.mark.parametrize(
         "case",
         [
-            # ---- andn/orn/xnor (funct7=0x20): andn=rs1&~rs2, orn=rs1|~rs2 ----
+            # andn/orn/xnor (funct7 0x20)
             (
                 0xFF00FF00FF00FF00,
                 0xF0F0F0F0F0F0F0F0,
@@ -70,7 +65,7 @@ class TestZbbRtype:
                 0xF00FF00FF00FF00F,
                 "xnor",
             ),
-            # ---- min/max/minu/maxu (funct7=0x05) ----
+            # min/max/minu/maxu (funct7 0x05)
             (
                 0xFFFFFFFFFFFFFFF0,
                 0x0000000000000010,
@@ -125,7 +120,7 @@ class TestZbbRtype:
                 0xFFFFFFFFFFFFFFF0,
                 "maxu",
             ),
-            # ---- rol/ror (funct7=0x30, OP=0x33) ----
+            # rol/ror (funct7 0x30, OP 0x33)
             (
                 0x8000000000000001,
                 1,
@@ -162,8 +157,8 @@ class TestZbbRtype:
                 0x0123456789ABCDEF,
                 "ror",
             ),
-            # ---- OP-32 (opcode=0x3B): rolw/rorw, 32 位旋转,
-            # 结果 sign-extend ----
+            #  OP-32 (opcode 0x3B): rolw/rorw, 32 位旋转,
+            # 结果 sign-extend
             (
                 0x80000001,
                 1,
@@ -240,6 +235,19 @@ class TestZbbRtype:
             + f"gpr1<{rs1}>, gpr2<{rs2}>"
         )
 
+    def test_zext_h_packw(self, hart):
+        """zext.h 是 packw 在 rs2=x0 时的情形, 低 16 位零扩展."""
+        hart.gprs[1] = 0xFFFF_FFFF_FFFF_8001
+        instr = r_type(OP32, 3, pack_funct(0x04, 0b100), pack_src_regs(1, 0))
+        hart.exec_instr(instr)
+        assert hart.gprs[3] == 0x8001
+
+        hart.gprs[1] = 0x1234_8001
+        hart.gprs[2] = 0x0000_ABCD
+        instr = r_type(OP32, 3, pack_funct(0x04, 0b100), pack_src_regs(1, 2))
+        hart.exec_instr(instr)
+        assert hart.gprs[3] == 0xFFFF_FFFF_ABCD_8001
+
     def test_andn_rd_zero(self, hart):
         """rd=0 不写结果."""
         hart.gprs[1] = 0xFF
@@ -254,11 +262,6 @@ class TestZbbRtype:
         assert hart.gprs[0] == 0
 
 
-# =====================================================================
-#  Zbb I-type (OP-IMM = 0x13, funct7=0x30)
-# =====================================================================
-
-
 class TestZbbItype:
     """Zbb I-type (OP-IMM=0x13) 与 OP-IMM-32 (0x1B) 指令:
     clz/ctz/cpop/sext/rori 及 32 位变体."""
@@ -266,7 +269,6 @@ class TestZbbItype:
     @pytest.mark.parametrize(
         "case",
         [
-            # ---- OP-IMM (64 位语义) ----
             # clz
             (0x00FFFFFFFFFFFFFF, 0x600, 0b001, 8, "clz", OP_IMM),
             # MSB=1 时 clz=0
@@ -309,7 +311,6 @@ class TestZbbItype:
                 "rori",
                 OP_IMM,
             ),
-            # ---- OP-IMM-32: 仅看低 32 位, 结果按 32 位 sign-extend ----
             # clzw
             (0x00FFFFFF, 0x600, 0b001, 8, "clzw", OP_IMM32),
             (0, 0x600, 0b001, 32, "clzw", OP_IMM32),
@@ -337,10 +338,6 @@ class TestZbbItype:
             + f"gpr1: {gpr1_val}, gpr3: {gpr3_val}"
         )
 
-
-# =====================================================================
-#  Zbb: orc.b 与 rev8, 立即数固定
-# =====================================================================
 
 ZBB_ORC_B_IMM = 0x287
 ZBB_REV8_IMM = 0x6B8

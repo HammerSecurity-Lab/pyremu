@@ -10,6 +10,8 @@ use std::sync::{
 
 use crate::consts::exit_reason;
 use crate::ffi::{DevAddrInfo, FfiClintCtx, FfiDeviceEntry};
+#[cfg(feature = "trace")]
+use crate::hook::HookCtx;
 use crate::state::HartState;
 use std::sync::atomic::AtomicPtr;
 use std::sync::LazyLock;
@@ -461,6 +463,9 @@ pub struct ModuleState {
 	/// 本轮已换算为 mtime 的最大指令增量. 各 hart 以取最大值的方式推进它,
 	/// 只有领先的增量才计入 mtime.
 	pub max_progress: AtomicU64,
+	/// 本轮注册的执行钩子; 未注册时为 None.
+	#[cfg(feature = "trace")]
+	pub hook: Option<HookCtx>,
 }
 
 impl ModuleState {
@@ -502,7 +507,15 @@ impl ModuleState {
 			time_base_val,
 			instr_ref_num,
 			max_progress: AtomicU64::new(0),
+			#[cfg(feature = "trace")]
+			hook: None,
 		}
+	}
+
+	/// 登记本轮执行钩子.
+	#[cfg(feature = "trace")]
+	pub fn set_hook(&mut self, hook: Option<HookCtx>) {
+		self.hook = hook;
 	}
 
 	/// 记录本批开始执行的时刻.

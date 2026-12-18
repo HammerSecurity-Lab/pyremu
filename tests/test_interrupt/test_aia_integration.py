@@ -24,11 +24,6 @@ def _disable_aia_compile_override(monkeypatch):
     monkeypatch.setattr(configs_gen, "PYREMU_AIA", False)
 
 
-# ============================================================
-#  辅助工厂
-# ============================================================
-
-
 def _make_legacy_emu(harts_num: int = 1) -> Emulator:
     cfg = PlatformConfig.basic_machine()
     cfg.harts_num = harts_num
@@ -37,11 +32,6 @@ def _make_legacy_emu(harts_num: int = 1) -> Emulator:
     cfg.rom_base = 0
     cfg.reserved_memory_ranges = []
     return Emulator(cfg)
-
-
-# ============================================================
-#  Emulator 创建
-# ============================================================
 
 
 class TestAiaEmulator:
@@ -94,11 +84,6 @@ class TestAiaEmulator:
         aplic_s_base = emu._cfg.periph.aplic_s_base
         dev = emu.bus.devices.get(aplic_s_base)
         assert dev is emu.interrupts.aplic
-
-
-# ============================================================
-#  中断投递: UART -> APLIC -> IMSIC -> check_pending_interrupts
-# ============================================================
 
 
 class TestAiaInterruptDelivery:
@@ -172,11 +157,6 @@ class TestAiaInterruptDelivery:
         assert imsic.get_pending_mip(3) == 0
 
 
-# ============================================================
-#  WFI 唤醒
-# ============================================================
-
-
 class TestAiaWfiWakeup:
     """IMSIC 外部中断唤醒 WFI."""
 
@@ -201,11 +181,6 @@ class TestAiaWfiWakeup:
         result = hart.wake_hart_from_wfi()
         assert result, "WFI should wake up on IMSIC external interrupt"
         assert not hart._waiting, "hart should be awoken"
-
-
-# ============================================================
-#  mtopei claim 语义
-# ============================================================
 
 
 class TestAiaTopei:
@@ -238,11 +213,6 @@ class TestAiaTopei:
         assert imsic.get_pending_mip(0) == 0, "MEIP should be clear after claim"
 
 
-# ============================================================
-#  DTB 验证
-# ============================================================
-
-
 class TestAiaDtb:
     """AIA 模式 DTB 节点."""
 
@@ -271,11 +241,6 @@ class TestAiaDtb:
         assert b"riscv,plic0" in dtb, "Legacy DTB should contain PLIC"
 
 
-# ============================================================
-#  eidelivery gate
-# ============================================================
-
-
 class TestEideliveryGate:
     """eidelivery=0 时 IMSIC 不参与中断."""
 
@@ -288,11 +253,6 @@ class TestEideliveryGate:
         imsic.csr_write(0, "M", 0xC0, 1 << 10)
         imsic.set_ip_number(0, "M", 10)
         assert imsic.get_pending_mip(0) == 0, "eidelivery=0 should block MEIP"
-
-
-# ============================================================
-#  配置一致性
-# ============================================================
 
 
 class TestInterruptModeConfig:
@@ -311,10 +271,6 @@ class TestInterruptModeConfig:
         assert cfg.periph.imsic_m_base != 0
         assert cfg.periph.aplic_s_base != 0
 
-
-# ============================================================
-#  net1: APLIC M 域投递到 IMSIC M 文件
-# ============================================================
 
 # 两个网卡实例的 MMIO 基址: 与 pyremu/debug/cli.py 的取值一致
 _NET0_BASE = 0x1000_7000

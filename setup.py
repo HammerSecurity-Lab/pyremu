@@ -24,6 +24,7 @@ LIB_NAMES = ("libdecode.so", "libtermio.so")
 
 PURE_WHEEL = os.environ.get("PYREMU_PURE_WHEEL") == "1"
 CARGO_OFFLINE = os.environ.get("PYREMU_CARGO_OFFLINE") == "1"
+EXEC_TRACE = os.environ.get("PYREMU_EXEC_TRACE") == "1"
 ROOT_PYTHONPATH = {"PYTHONPATH": str(ROOT)}
 
 
@@ -86,6 +87,8 @@ def _cargo_build_cmd() -> list[str]:
     ]
     if CARGO_OFFLINE:
         cmd.append("--offline")
+    if EXEC_TRACE:
+        cmd.extend(["--features", "trace"])
     return cmd
 
 

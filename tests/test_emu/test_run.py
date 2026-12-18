@@ -5,6 +5,8 @@
 
 """连续执行的超时与平台时钟源."""
 
+import time
+
 import pytest
 
 from pyremu.emulator import Emulator, TimeoutError
@@ -85,3 +87,22 @@ class TestPlatformConfigTimebase:
 
     def test_one_khz_accepted(self):
         assert PlatformConfig(timebase_freq=1_000).timebase_freq == 1_000
+
+    def test_watchdog_timeout_not_disabled_at_deadline(self):
+        """截止时刻已过或剩余不足 1 纳秒时, 看门狗超时不得为 0.
+
+        回归: 未设置超时与截止时刻已过都给出 0, 加速执行引擎会把 0 当作禁用
+        超时, 导致端点 worker 超过轮次期限后无法返回且无法响应停止请求.
+        """
+        emu = Emulator(
+            harts_num=1,
+            prog_cnt=0x1000,
+            ram_base=0,
+            ram_size=64 * 1024,
+        )
+        emu._exec.timeout_deadline = time.monotonic() - 1.0
+        assert emu._watchdog_timeout_ns() > 0
+        emu._exec.timeout_deadline = time.monotonic() + 1e-12
+        assert emu._watchdog_timeout_ns() > 0
+        emu._exec.timeout_deadline = 0.0
+        assert emu._watchdog_timeout_ns() == 0

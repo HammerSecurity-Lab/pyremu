@@ -22,8 +22,7 @@ from pyremu.basic_types.exceptions import (
 from pyremu.core.csr_ops import CsrOps
 from pyremu.core.mmu_ops import MMUOps
 from pyremu.core.priv_defs import RiscvMode
-from pyremu.core.trap_def import TrapType
-from pyremu.memory.consts import SATP_MODE_BARE
+from pyremu.core.trap_def import TrapInfo, TrapType
 from pyremu.memory.pmp import PmpAccessInfo
 from pyremu.utils.mask import mask64
 
@@ -70,8 +69,7 @@ class MemoryAccessOps(MMUOps, CsrOps):
         ok, pa = self.translate_addr(va, is_write=is_write, is_execute=False)
         if ok:
             return pa
-        page_fault = TrapType.StPageFault if is_write else TrapType.LdPageFault
-        self.deliver_trap(page_fault, tval=va, is_interrupt=False)
+        self._deliver_data_fault(va, is_write)
         raise error
 
     def _check_access(
@@ -99,7 +97,7 @@ class MemoryAccessOps(MMUOps, CsrOps):
         access_fault = (
             TrapType.StAccessFault if is_write else TrapType.LdAccessFault
         )
-        self.deliver_trap(access_fault, tval=tval, is_interrupt=False)
+        self.deliver_trap(access_fault, tval=tval)
         raise error
 
     def _translate_cross_page(
@@ -139,6 +137,128 @@ class MemoryAccessOps(MMUOps, CsrOps):
             chunks.append(chunk)
         return chunks
 
+    def _hlsv_check_physical(
+        self,
+        pa: int,
+        size: int,
+        is_write: bool,
+        is_execute: bool,
+    ) -> bool:
+        """按 hstatus.SPVP 给出的有效特权级检查 PMP 与 PMA."""
+        eff_mode, status = self._hlsv_status()
+        info = PmpAccessInfo(
+            pa=mask64(pa),
+            size=size,
+            mode_val=eff_mode,
+            mstatus_val=status,
+            is_write=is_write,
+            is_execute=is_execute,
+            pmpsplit=self.pmpsplit_val,
+            mdid=self.mdid_val,
+        )
+        return self._pmp.check(info) and not self._is_bus_access_denied(
+            pa, size, is_write
+        )
+
+    @staticmethod
+    def _split_access(
+        addr: int,
+        size: int,
+    ) -> list[tuple[int, int]]:
+        """按页边界拆分访存区间, 返回 [(va, 长度), ...]."""
+        page_end = (addr & ~0xFFF) + 0x1000
+        if size <= 1 or addr + size <= page_end:
+            return [(addr, size)]
+        first = page_end - addr
+        return [(addr, first), (addr + first, size - first)]
+
+    def hlsv_read(
+        self,
+        addr: int,
+        size: int,
+        is_execute: bool = False,
+    ) -> bytes:
+        """HLV/HLVX 的 guest 地址读取; 经两阶段翻译与 SPVP 权限检查."""
+        if self.mem_read_phy is None:
+            raise NotImplementedError(
+                f"Memory read @ {addr:#018x} ({size} B): "
+                f"no memory backend attached"
+            )
+        chunks: list[AddrRange] = []
+        for va, chunk_size in self._split_access(addr, size):
+            ok, pa = self.translate_hlsv_addr(
+                va,
+                is_write=False,
+                is_execute=is_execute,
+            )
+            if not ok:
+                self._deliver_data_fault(va, False)
+                raise PageFaultError
+            if not self._hlsv_check_physical(
+                pa,
+                chunk_size,
+                is_write=False,
+                is_execute=is_execute,
+            ):
+                trap = (
+                    TrapType.InstrAccessFault
+                    if is_execute
+                    else TrapType.LdAccessFault
+                )
+                self.deliver_trap(
+                    trap,
+                    tval=va,
+                    info=TrapInfo(is_gva=True),
+                )
+                raise AccessFaultError
+            chunks.append(AddrRange(pa, chunk_size))
+        return b"".join(
+            self.mem_read_phy(chunk.base_addr, chunk.size) for chunk in chunks
+        )
+
+    def hlsv_write(
+        self,
+        addr: int,
+        data: bytes,
+    ) -> None:
+        """HSV 的 guest 地址写入; 经两阶段翻译与 SPVP 权限检查."""
+        if self.mem_write_phy is None:
+            raise NotImplementedError(
+                f"Memory write @ {addr:#018x} ({len(data)} B): "
+                f"no memory backend attached"
+            )
+        chunks: list[AddrRange] = []
+        for va, chunk_size in self._split_access(addr, len(data)):
+            ok, pa = self.translate_hlsv_addr(
+                va,
+                is_write=True,
+                is_execute=False,
+            )
+            if not ok:
+                self._deliver_data_fault(va, True)
+                raise PageFaultError
+            if not self._hlsv_check_physical(
+                pa,
+                chunk_size,
+                is_write=True,
+                is_execute=False,
+            ):
+                self.deliver_trap(
+                    TrapType.StAccessFault,
+                    tval=va,
+                    info=TrapInfo(is_gva=True),
+                )
+                raise AccessFaultError
+            chunks.append(AddrRange(pa, chunk_size))
+        self.clear_all_reservations()
+        offset = 0
+        for chunk in chunks:
+            self.mem_write_phy(
+                chunk.base_addr,
+                data[offset : offset + chunk.size],
+            )
+            offset += chunk.size
+
     def mem_read(
         self,
         addr: int,
@@ -161,7 +281,7 @@ class MemoryAccessOps(MMUOps, CsrOps):
 
         _mmu_active = (
             self.mode not in (RiscvMode.M, RiscvMode.D)
-            and self.mmu_mode != SATP_MODE_BARE
+            and self._translation_active()
         )
         page_end = (addr & ~0xFFF) + 0x1000
         if _mmu_active and size > 1 and addr + size > page_end:
@@ -208,7 +328,7 @@ class MemoryAccessOps(MMUOps, CsrOps):
         # 跨页边界检查: M/D 模式与 Bare 模式下无需拆分.
         _mmu_active = (
             self.mode not in (RiscvMode.M, RiscvMode.D)
-            and self.mmu_mode != SATP_MODE_BARE
+            and self._translation_active()
         )
         page_end = (addr & ~0xFFF) + 0x1000
         if _mmu_active and size > 1 and addr + size > page_end:
@@ -257,6 +377,52 @@ class MemoryAccessOps(MMUOps, CsrOps):
         # 计入刷新计数, 使引擎在下一轮开始处把既有条目标为陈旧.
         self.note_tlb_flush()
         self._mmu_mode = (v >> 60) & 0xF
+
+    @property
+    def vsatp_val(self) -> int:
+        """vsatp CSR: VS-stage 翻译的 MODE | ASID | PPN."""
+        return self.csrs["vsatp"].val
+
+    @vsatp_val.setter
+    def vsatp_val(self, v: int) -> None:
+        self.csrs["vsatp"].val = mask64(v)
+        self.itlb.flush_all()
+        self.dtlb.flush_all()
+        self.note_tlb_flush()
+
+    @property
+    def hgatp_val(self) -> int:
+        """hgatp CSR: G-stage 翻译的 MODE | VMID | PPN."""
+        return self.csrs["hgatp"].val
+
+    @hgatp_val.setter
+    def hgatp_val(self, v: int) -> None:
+        # 保留位 [59:58] 与 VMID 高位的未实现部分不保存.
+        mask = (0xF << 60) | (0x3FFF << 44) | ((1 << 44) - 1)
+        self.csrs["hgatp"].val = mask64(v) & mask
+        self.itlb.flush_all()
+        self.dtlb.flush_all()
+        self.note_tlb_flush()
+
+    @property
+    def vsatp_ppn(self) -> int:
+        return self.vsatp_val & ((1 << 44) - 1)
+
+    @property
+    def hgatp_ppn(self) -> int:
+        return self.hgatp_val & ((1 << 44) - 1)
+
+    @property
+    def vs_mmu_mode(self) -> int:
+        return (self.vsatp_val >> 60) & 0xF
+
+    @property
+    def hgatp_mode(self) -> int:
+        return (self.hgatp_val >> 60) & 0xF
+
+    @property
+    def vmid(self) -> int:
+        return (self.hgatp_val >> 44) & 0x3FFF
 
     @property
     def mmu_mode(self) -> int:

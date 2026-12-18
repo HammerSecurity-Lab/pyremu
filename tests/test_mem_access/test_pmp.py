@@ -26,10 +26,6 @@ from pyremu.memory.consts import (
 )
 from pyremu.memory.pmp import decode_napot, Pmp, PmpAccessInfo
 
-# ============================================================
-#  NAPOT 编解码
-# ============================================================
-
 
 class TestNapotDecode:
     """验证 NAPOT 格式的 pmpaddr 解码得到 base 与 size."""
@@ -51,11 +47,6 @@ class TestNapotDecode:
     def test_pmp_basic_fn(self, v: int, es: int, eb: int):
         base, size = decode_napot(v)
         assert base == eb and size >= es
-
-
-# ============================================================
-#  Pmp.check (独立检查, 不依赖 hart 上下文)
-# ============================================================
 
 
 class TestPmpCheck:
@@ -90,8 +81,6 @@ class TestPmpCheck:
             pmp._csrs[f"pmpcfg{group * 2}"] = FakeCSR(val)  # type: ignore[attr-defined]
         for i, (_, addr) in enumerate(entries):
             pmp._csrs[f"pmpaddr{i}"] = FakeCSR(addr)  # type: ignore[attr-defined]
-
-    # ---- M 模式与锁定条目 ----
 
     def test_m_mode_without_entries_passes(self, pmp):
         """0 条目时 M 模式放行, S 与 U 模式拒绝."""
@@ -133,8 +122,6 @@ class TestPmpCheck:
             PmpAccessInfo(0x1000, 4, mode_val=3, mstatus_val=mstatus)
         )
 
-    # ---- TOR ----
-
     def test_tor_range(self, pmp):
         """TOR: pmpaddr[0]=0x1000 -> 范围 [0, 0x4000)."""
         self._set_csrs(
@@ -170,8 +157,6 @@ class TestPmpCheck:
             PmpAccessInfo(0x8000, 4, mode_val=0, mstatus_val=0)
         )  # out
 
-    # ---- NA4 ----
-
     def test_na4_match(self, pmp):
         """NA4: 4 字节精确匹配."""
         self._set_csrs(
@@ -187,8 +172,6 @@ class TestPmpCheck:
         assert not pmp.check(
             PmpAccessInfo(0x8000_0004, 4, mode_val=0, mstatus_val=0)
         )
-
-    # ---- NAPOT ----
 
     def test_napot_4k_range(self, pmp):
         """NAPOT 4 KiB 区域匹配."""
@@ -222,8 +205,6 @@ class TestPmpCheck:
         assert not pmp.check(
             PmpAccessInfo(0x8000_0FFC, 8, mode_val=0, mstatus_val=0)
         )
-
-    # ---- 权限 ----
 
     def test_r_denied(self, pmp):
         """R=0 拒绝读 (但 W 检查不受 R 影响)."""
@@ -270,15 +251,11 @@ class TestPmpCheck:
             )
         )
 
-    # ---- 无条目 ----
-
     def test_no_entries_s_mode_rejected(self, pmp):
         """0 条目时 S 模式拒绝."""
         assert not pmp.check(
             PmpAccessInfo(0x1000, 4, mode_val=1, mstatus_val=0)
         )
-
-    # ---- S-mode by default rejected with no match ----
 
     def test_s_mode_no_match_rejected(self, pmp):
         """S 模式无匹配 PMP 条目时拒绝."""
@@ -287,8 +264,6 @@ class TestPmpCheck:
         assert not pmp.check(
             PmpAccessInfo(0x1000, 4, mode_val=1, mstatus_val=0)
         )
-
-    # ---- 空范围 TOR ----
 
     def test_tor_empty_range_rejected(self, pmp):
         """两条 TOR 条目取同一上界时, 后一条目的范围为 0 字节,
@@ -303,8 +278,6 @@ class TestPmpCheck:
         assert not pmp.check(
             PmpAccessInfo(0x4000, 4, mode_val=0, mstatus_val=0)
         )
-
-    # ---- 执行权限 ----
 
     def test_execute_denied_without_x(self, pmp):
         """X 未置位的条目拒绝取指."""
@@ -351,8 +324,6 @@ class TestPmpCheck:
         )
         assert not pmp.check(info)
 
-    # ---- 纯 Python 检查入口 ----
-
     def testcheck_py_m_mode_mprv_zero_bypasses(self, pmp):
         assert pmp.check_py(PmpAccessInfo(0x1000, 4, mode_val=3, mstatus_val=0))
 
@@ -364,11 +335,6 @@ class TestPmpConstruction:
     def test_num_entries_out_of_range_rejected(self, count):
         with pytest.raises(ValueError):
             Pmp({}, num_entries=count)
-
-
-# ============================================================
-#  PMP CSR 的定义
-# ============================================================
 
 
 class TestPmpCsrDefinition:
@@ -391,11 +357,6 @@ class TestPmpCsrDefinition:
         )
 
         assert cfg == [2 * i for i in range(groups)]
-
-
-# ============================================================
-#  PMP CSR 条目范围检查
-# ============================================================
 
 
 class TestPmpCsrRange:
@@ -452,11 +413,6 @@ class TestPmpCsrRange:
         instr = self._csrrw_instr(0x300)  # mstatus
         advance = hart.exec_instr(instr)
         assert advance == 4
-
-
-# ============================================================
-#  通过 hart 执行 store 触发 PMP 拒绝
-# ============================================================
 
 
 class TestPmpInHart:
@@ -537,11 +493,6 @@ class TestPmpInHart:
         assert hart.mcause_val == 5, (
             f"应为 LdAccessFault(5), 实际 {hart.mcause_val}"
         )
-
-
-# ============================================================
-#  check_instruction_fetch: 取指路径的 PMP 检查
-# ============================================================
 
 
 class TestInstrFetchPmp:
@@ -629,11 +580,6 @@ class TestInstrFetchPmp:
         ok, pa = hart.check_instruction_fetch(0xDEAD_BEEF)
         assert not ok
         assert hart.mcause_val == 1
-
-
-# ============================================================
-#  Native batch PMP 取指检查: 确保 Rust 侧与 Python 侧一致
-# ============================================================
 
 
 class TestNativeBatchPmpFetch:
@@ -909,11 +855,6 @@ class TestBindFlatBuffers:
         pmp.rebuild_cache()
         assert cfg_buf[4] == 0x9F
         assert addr_buf[4] == 0x8000_0000
-
-
-# ============================================================
-#  锁定条目的写入语义
-# ============================================================
 
 
 class TestPmpLockWriteSemantics:

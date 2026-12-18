@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 from typing import Any
 
+from pyremu.basic_types.exceptions import SchemaError
 from pyremu.proto_diff.packet import FrameParser, TransportParser
 from pyremu.proto_diff.protocols.schema.formula import eval_formula
 from pyremu.proto_diff.protocols.schema.loader import load_protocol_schema
@@ -14,7 +15,6 @@ from pyremu.proto_diff.protocols.schema.specs import (
     FieldSpec,
     LayerResult,
     ProtocolSchema,
-    SchemaError,
 )
 from pyremu.utils.type_aux.string import (
     fmt_hex,

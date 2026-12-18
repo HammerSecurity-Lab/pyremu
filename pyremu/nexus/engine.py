@@ -17,6 +17,7 @@ from typing import Any
 
 from pyremu.lib import defs_gen, loaded_lib
 from pyremu.nexus.config import DeviceRunConfig
+from pyremu.nexus.hook import HookContextBuilder
 from pyremu.nexus.interrupt import (
     build_intr_ffi,
     InterruptRunConfig,
@@ -47,6 +48,7 @@ class RunConfig:
     mem: MemRunConfig
     device: DeviceRunConfig = field(default_factory=DeviceRunConfig)
     interrupt: InterruptRunConfig = field(default_factory=InterruptRunConfig)
+    hook: HookContextBuilder | None = None
 
 
 def _build_bp_ffi(bp_addrs: list[int] | None) -> FfiParts:
@@ -88,9 +90,12 @@ def run_parallel(cfg: RunConfig) -> tuple[defs_gen.FfiVirtIoCtx, ...]:
     dev_parts = build_device_ffi(cfg.device)
     intr_parts = build_intr_ffi(cfg.interrupt, cfg.hart.harts_num)
     bp_parts = _build_bp_ffi(cfg.hart.bp_addrs)
+    hook_parts = cfg.hook.build() if cfg.hook is not None else None
 
-    # ext_irq 在 FFI 结构中不属于中断分组, 由装配方写入.
+    # ext_irq 与通用钩子上下文不属于其他分组, 由装配方写入 hart 上下文.
     hart_ctx.ext_irq = intr_parts.ext_irq
+    if hook_parts is not None:
+        hart_ctx.hook = ctypes.addressof(hook_parts.ctx)
 
     lib.run_parallel(
         ctypes.byref(hart_ctx),

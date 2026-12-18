@@ -45,7 +45,6 @@ def test_fallback_correctness(no_native, hart):
     """无加速执行库时 32-bit / 压缩指令均正确执行 (复用 diff test 编码辅助)。"""
     h = hart
 
-    # ---- 32-bit ----
     h.gprs[5] = 10
     h.exec_instr(i_type(Opc.op_imm.value, 5, 0, 5, 7))  # ADDI x5, 7
     assert h.gprs[5] == 17
@@ -68,7 +67,6 @@ def test_fallback_correctness(no_native, hart):
     h.exec_instr(b_type(Opc.br.value, 0, 10, 11, 24))  # BEQ (taken)
     assert h.pc == 0x80000018
 
-    # ---- 压缩 ----
     h.gprs[10] = 5
     h.exec_instr(0x050D)  # C.ADDI x10, 3
     assert h.gprs[10] == 8
@@ -272,6 +270,9 @@ class TestPurePythonOp32:
             # Zbb 的 32 位旋转
             (0x8000_0001, 1, 0b001, 0x30, 3),
             (0x0000_0001, 1, 0b101, 0x30, 0xFFFF_FFFF_8000_0000),
+            # packw 与 zext.h (rs2=x0): 低 16 位零扩展, 不符号扩展
+            (0x1234_5678_9ABC_8001, 0, 0b100, 0x04, 0x8001),
+            (0xFFFF_FFFF, 0x0000_ABCD, 0b100, 0x04, 0xFFFF_FFFF_ABCD_FFFF),
         ],
     )
     def test_op32_branch(self, no_native, hart, case):

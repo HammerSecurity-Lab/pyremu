@@ -9,13 +9,6 @@ memset)."""
 from pyremu.memory.l2cache import L2Cache
 from tests.conftest import make_test_ram
 
-# ---------------------------------------------------------------
-# Tests use address-offset into the RAM array (not full PA).
-# Cache sees the offset value as the address; _ram_read/_ram_write
-# treat the offset directly as the RAM index.
-# This is equivalent to ram_base=0, ram_size=256 KiB.
-# ---------------------------------------------------------------
-
 
 class TestCacheWriteAllocateThenRead:
     """Write-allocate: write to an address (cache miss), then read it back."""

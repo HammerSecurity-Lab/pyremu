@@ -1,6 +1,7 @@
 //! 设备地址区间与统一设备入口.
 
 pub mod bus;
+pub mod pci;
 pub mod serial;
 pub mod spi;
 pub mod uart;

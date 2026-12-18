@@ -5,9 +5,9 @@
 //! 处理函数.
 
 use crate::ffi::{
-	FfiDeviceEntry, FfiExtIrqCtx, FfiPlicCtx, FfiSerialCtx, FfiSpiCtx, FfiUartCtx,
-	FfiVirtIoCtx, FFI_DEV_KIND_PLIC, FFI_DEV_KIND_SERIAL, FFI_DEV_KIND_SPI,
-	FFI_DEV_KIND_UART, FFI_DEV_KIND_VIRTIO,
+	FfiDeviceEntry, FfiExtIrqCtx, FfiPciEcamCtx, FfiPlicCtx, FfiSerialCtx,
+	FfiSpiCtx, FfiUartCtx, FfiVirtIoCtx, FFI_DEV_KIND_PCI_ECAM, FFI_DEV_KIND_PLIC,
+	FFI_DEV_KIND_SERIAL, FFI_DEV_KIND_SPI, FFI_DEV_KIND_UART, FFI_DEV_KIND_VIRTIO,
 };
 use crate::interrupt::clint::try_handle_clint_concurrent;
 use crate::interrupt::imsic::{
@@ -16,6 +16,7 @@ use crate::interrupt::imsic::{
 use crate::interrupt::plic::{
 	plic_pending_mip, plic_sync_mip_if_legacy_from, try_handle_plic_concurrent,
 };
+use crate::peripheral::pci::{try_handle_pci_ecam_read, try_handle_pci_ecam_write};
 use crate::peripheral::serial::{serial_has_pending, try_handle_serial_concurrent};
 use crate::peripheral::spi::try_handle_spi_concurrent;
 use crate::peripheral::uart::{try_handle_uart_concurrent, uart_tx_push};
@@ -217,6 +218,19 @@ impl MmioDevice for VirtioDevice {
 	}
 }
 
+/// PCIe ECAM 主机桥: 配置空间读写与 BAR 尺寸探测.
+struct PciEcamDevice<'a>(&'a FfiPciEcamCtx);
+
+impl MmioDevice for PciEcamDevice<'_> {
+	fn read(&self, _state: &mut HartState, pa: u64, size: u8) -> Option<u64> {
+		try_handle_pci_ecam_read(pa, size, self.0)
+	}
+
+	fn write(&self, _state: &mut HartState, pa: u64, val: u64, size: u8) -> bool {
+		try_handle_pci_ecam_write(pa, val, size, self.0)
+	}
+}
+
 /// 按登记项类别构造一个设备; 未识别的类别返回 None.
 #[inline]
 fn build_device<'a>(
@@ -236,6 +250,9 @@ fn build_device<'a>(
 		FFI_DEV_KIND_VIRTIO => Some(Box::new(VirtioDevice {
 			raw: entry.ctx as *mut FfiVirtIoCtx,
 		})),
+		FFI_DEV_KIND_PCI_ECAM => Some(Box::new(PciEcamDevice(unsafe {
+			&*(entry.ctx as *const FfiPciEcamCtx)
+		}))),
 		FFI_DEV_KIND_PLIC => {
 			if plic.is_null() {
 				*plic = entry.ctx as *mut FfiPlicCtx;

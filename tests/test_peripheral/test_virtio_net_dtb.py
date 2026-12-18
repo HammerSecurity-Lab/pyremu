@@ -65,11 +65,6 @@ def _all_interrupt_props(fdt: libfdt.Fdt, node: int = 0) -> list[bytes]:
     return out
 
 
-# ============================================================
-#  节点存在性
-# ============================================================
-
-
 class TestNetNodePresence:
     """设备树中只有 net0 的节点."""
 

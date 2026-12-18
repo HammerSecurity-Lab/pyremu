@@ -62,6 +62,8 @@ from pyremu.interrupt.consts import (
     APLIC_STATE_PENDING,
     APLIC_TARGET_BASE,
     APLIC_TARGET_EIID_MASK,
+    APLIC_TARGET_GUEST_IDX_MASK,
+    APLIC_TARGET_GUEST_IDX_SHIFT,
     APLIC_TARGET_HART_IDX_MASK,
     APLIC_TARGET_HART_IDX_SHIFT,
 )
@@ -450,7 +452,13 @@ class APLIC(Device):
         hart_idx = (
             target >> APLIC_TARGET_HART_IDX_SHIFT
         ) & APLIC_TARGET_HART_IDX_MASK
+        guest_idx = (
+            target >> APLIC_TARGET_GUEST_IDX_SHIFT
+        ) & APLIC_TARGET_GUEST_IDX_MASK
         eiid = target & APLIC_TARGET_EIID_MASK
         if eiid == 0:
             return
-        self._imsic.set_ip_number(hart_idx, self.priv, eiid)
+        if guest_idx:
+            self._imsic.set_guest_ip_number(hart_idx, guest_idx, eiid)
+        else:
+            self._imsic.set_ip_number(hart_idx, self.priv, eiid)

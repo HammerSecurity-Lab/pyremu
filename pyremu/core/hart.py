@@ -181,6 +181,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
 
         self.pc = 0
         self.mode = RiscvMode.M
+        self._init_virtual_state()
 
         # TLB: 指令 TLB 和数据 TLB 分开
         # MMIO 地址禁止 CPU 缓存
@@ -254,6 +255,9 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         # 允许跨动态链接库调用时累加; 加速用动态链接库内通过 state.total_instrs
         # 更新, 纯 Python 路径中由 sync_counters 递增.
         self._total_instrs: int = 0
+        # sync_counters 已计入 minstret 的 _total_instrs 取值, 以及写
+        # minstret 的指令需要抑制的计数增量.
+        self._instret_last_total, self._instret_suppress = 0, False
 
         # 与 Rust HartState.stip_deadline/mtip_deadline 一一对应.
         # Rust 侧由 write_stimecmp/write_mtimecmp 在写入 timecmp 时设定;
@@ -274,6 +278,14 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         # 取或后共同构成 mip 的读出值.
         self._software_seip: int = 0
 
+    def _init_virtual_state(self) -> None:
+        """初始化 H 扩展虚拟模式与最近翻译故障记录."""
+        self._virtual: bool = False
+        self._last_translation_fault = None
+        self._last_guest_fault_gpa: int = 0
+        self._last_guest_fault_tinst: int = 0
+        self._last_translation_is_gva: bool = False
+
     def snapshot_state(self) -> dict:
         """导出 hart 的可序列化运行状态, 不包含 TLB 与加速引擎临时上下文."""
         return {
@@ -281,6 +293,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
             "gprs": self.gprs.as_list(),
             "fpr_bits": [int(v) for v in self.fpr_bits],
             "mode": self.mode.value,
+            "virtual": bool(self._virtual),
             "csrs": {name: int(csr.val) for name, csr in self.csrs.items()},
             "pmp": self._pmp.snapshot_state(),
             "reservation_valid": bool(self._reservation_valid),
@@ -312,14 +325,21 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self.mode = RiscvMode(int(state["mode"]))
         csr_vals = state["csrs"]
         satp_val = csr_vals.get("satp")
+        vsatp_val = csr_vals.get("vsatp")
+        hgatp_val = csr_vals.get("hgatp")
         for name, value in csr_vals.items():
             if name not in self.csrs:
                 continue
-            if name == "satp":
+            if name in ("satp", "vsatp", "hgatp"):
                 continue
             self.csrs[name].val = int(value)
         if satp_val is not None:
             self.satp_val = int(satp_val)
+        if vsatp_val is not None:
+            self.vsatp_val = int(vsatp_val)
+        if hgatp_val is not None:
+            self.hgatp_val = int(hgatp_val)
+        self._virtual = bool(state.get("virtual", False))
         self._pmp.restore_state(state["pmp"])
         self._reservation_valid = bool(state["reservation_valid"])
         self._reservation_addr = int(state["reservation_addr"])
@@ -331,6 +351,8 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self._waiting = bool(state["waiting"])
         self._wfi_woken = bool(state["wfi_woken"])
         self._total_instrs = int(state["total_instrs"])
+        self._instret_last_total = self._total_instrs
+        self._instret_suppress = False
         self._stip_deadline = int(state["stip_deadline"])
         self._mtip_deadline = int(state["mtip_deadline"])
         self._software_seip = int(state["software_seip"])
@@ -384,6 +406,15 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         if self._bus is None:
             return
         self._bus.note_tlb_flush()
+
+    @property
+    def is_virtual(self) -> bool:
+        """当前是否处于 VS/VU 虚拟模式."""
+        return self._virtual
+
+    @is_virtual.setter
+    def is_virtual(self, value: bool) -> None:
+        self._virtual = bool(value)
 
     @property
     def interrupt_ctrl(self):

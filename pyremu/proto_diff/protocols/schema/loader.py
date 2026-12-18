@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from pyremu.basic_types.exceptions import SchemaError
 from pyremu.proto_diff.protocols.schema.specs import (
     BitFieldSpec,
     ComputedSpec,
@@ -17,7 +18,6 @@ from pyremu.proto_diff.protocols.schema.specs import (
     NextSpec,
     ProtocolSchema,
     RuleSpec,
-    SchemaError,
 )
 from pyremu.utils.wrapper import raise_as
 

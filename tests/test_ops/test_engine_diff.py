@@ -263,7 +263,6 @@ class TestNativeXonlyFetch:
         # 低 VA 预中断点 NOP 填充
         emu.load_code(self.MAN_PA, b"\x13\x00\x00\x00" * 64)
 
-        # ---- hart 状态 (镜像 OpenSBI 飞地入口 + 全权限 PMP) ----
         h.mode = RiscvMode.S
         h.satp_val = (8 << 60) | (self.ROOT_PA >> 12)
         h.csrs["stvec"].val = self.TRAP_VEC_VA

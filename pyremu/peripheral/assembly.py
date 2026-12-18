@@ -10,7 +10,9 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable, TYPE_CHECKING
+import weakref
 
+from pyremu.basic_types import AddrRange
 from pyremu.memory.bus import Bus, Device
 from pyremu.peripheral import (
     At86rf230,
@@ -18,6 +20,9 @@ from pyremu.peripheral import (
     CRNG,
     GPIO,
     I2C,
+    PciBdf,
+    PciBridgeConfig,
+    PciHostBridge,
     PowerCtrl,
     SerialPortUART,
     SPI,
@@ -30,8 +35,12 @@ from pyremu.peripheral.model import (
     ModelDevice,
     PeripheralModelLoader,
 )
-from pyremu.peripheral.spi.master import SpiSlave
+from pyremu.peripheral.pci.virtio import (
+    PciVirtioNetRuntime,
+    VirtioPciOptions,
+)
 from pyremu.peripheral.watchdog import HartWatchdog
+from pyremu.platform.types import DeviceKind
 
 if TYPE_CHECKING:
     from pyremu.peripheral.power_ctrl import PowerRequest
@@ -127,6 +136,14 @@ class DeviceSet(Mapping[str, Device]):
             if isinstance(dev, LinkPollable)
         )
 
+    @property
+    def stop_request(self) -> PowerRequest | None:
+        """关机与复位请求设备置位的请求; 未注册设备或未置位时返回 None."""
+        ctrl = self._devices.get("power_ctrl")
+        if not isinstance(ctrl, PowerCtrl):
+            return None
+        return ctrl.request
+
 
 @dataclass(slots=True)
 class DeviceBuildContext:
@@ -147,204 +164,261 @@ class DeviceBuildContext:
     mem_write: Callable[[int, bytes], None]
 
 
-def stop_request(devices: Mapping[str, Device]) -> PowerRequest | None:
-    """返回关机与复位请求设备置位的请求; 未注册该设备或未置位时返回 None.
+class PciMsiWriter:
+    """把一条 MSI 消息写入物理地址对应设备窗口的回调."""
 
-    执行命令与执行循环经本函数查询设备是否要求停止执行.
+    def __init__(self, bus: Bus) -> None:
+        self._bus = weakref.ref(bus)
+
+    def __call__(self, address: int, data: int) -> None:
+        bus = self._bus()
+        if bus is not None:
+            bus.write(address, data.to_bytes(4, "little"))
+
+
+class PeripheralFactory:
+    """按平台配置创建设备并注册到总线.
+
+    单实例外设按各自的基址字段创建, 多实例设备按槽位创建; 基址取 0 的设备
+    跳过. 消费的键与 SetupOps 的公开字段一一对应.
     """
-    ctrl = devices.get("power_ctrl")
-    if ctrl is None:
-        return None
-    return ctrl.request
 
+    _AT86RF230_PART_NUM = {
+        "atmel,at86rf230": 2,
+        "atmel,at86rf231": 3,
+        "atmel,at86rf233": 11,
+    }
 
-def _create_virtio_net(
-    ctx: DeviceBuildContext,
-    slot: MmioSlot,
-) -> VirtIONet:
-    """按槽位创建 virtio-net 并注册到总线.
+    def __init__(self, ctx: DeviceBuildContext) -> None:
+        self._ctx = ctx
 
-    主存访问路径取自 MainMem 而不取 Bus: Bus 持有该设备, 设备再持有 Bus 的
-    绑定方法会使二者之间形成环形引用, 见 Bus.main_mem.
-    """
-    mac = slot.option("mac")
-    if not isinstance(mac, bytes) or len(mac) != 6:
-        raise ValueError(
-            f"槽位 {slot.name} 的 virtio-net 需要 6 字节 MAC, 实际 {mac!r}"
-        )
-    net = VirtIONet(
-        mem_read=ctx.mem_read,
-        mem_write=ctx.mem_write,
-        mac=mac,
-        irq_sink=(slot.irq, ctx.irq_sink),
-    )
-    ctx.bus.add_device(slot.base, net)
-    return net
-
-
-def _create_serial_port(
-    ctx: DeviceBuildContext,
-    slot: MmioSlot,
-) -> SerialPortUART:
-    """按槽位创建串行外设串口, 不接入终端桥接."""
-    port = SerialPortUART(
-        base=slot.base,
-        size=slot.size,
-        plic=ctx.int_ctrl,
-        irq=slot.irq,
-    )
-    ctx.bus.add_device(slot.base, port)
-    return port
-
-
-# AT86RF230 系列各型号的芯片标识.
-_AT86RF230_PART_NUM = {
-    "atmel,at86rf230": 2,
-    "atmel,at86rf231": 3,
-    "atmel,at86rf233": 11,
-}
-
-
-def _create_at86rf230(
-    ctx: DeviceBuildContext,
-    device: SpiDevice,
-) -> At86rf230:
-    """按从设备配置创建 AT86RF230 系列收发器."""
-    part_num = _AT86RF230_PART_NUM[device.compatible]
-    irq_sink = (device.irq, ctx.irq_sink) if device.irq > 0 else None
-    return At86rf230(part_num=part_num, irq_sink=irq_sink)
-
-
-# SPI 从设备的 compatible 到构造函数的映射.
-SPI_DEVICE_FACTORIES: dict[
-    str, Callable[[DeviceBuildContext, SpiDevice], SpiSlave]
-] = {
-    "atmel,at86rf230": _create_at86rf230,
-    "atmel,at86rf231": _create_at86rf230,
-    "atmel,at86rf233": _create_at86rf230,
-}
-
-
-def _create_spi(ctx: DeviceBuildContext) -> SPI | SpiMaster:
-    """按配置创建 SPI 控制器, 并挂接其从设备."""
-    p = ctx.config.periph
-    if p.spi_model == "fifo":
-        spi: SPI | SpiMaster = SpiMaster(
-            base=p.spi_base,
-            plic=ctx.int_ctrl,
-            irq=p.spi_irq,
-        )
-    else:
-        spi = SPI(base=p.spi_base)
-    ctx.bus.add_device(p.spi_base, spi)
-    if isinstance(spi, SpiMaster):
-        for device in p.spi_devices:
-            factory = SPI_DEVICE_FACTORIES.get(device.compatible)
+    def build(self) -> DeviceSet:
+        cfg = self._ctx.config
+        p = cfg.periph
+        devices: dict[str, Device] = {}
+        if p.uart_base:
+            uart = UART(
+                base=p.uart_base,
+                plic=self._ctx.int_ctrl,
+                irq=p.uart_irq,
+            )
+            self._ctx.bus.add_device(p.uart_base, uart)
+            devices["uart"] = uart
+        if p.spi_base:
+            devices["spi"] = self._create_spi()
+        if p.i2c_base:
+            i2c = I2C(base=p.i2c_base)
+            self._ctx.bus.add_device(p.i2c_base, i2c)
+            devices["i2c"] = i2c
+        if p.gpio_base:
+            gpio = GPIO(base=p.gpio_base)
+            self._ctx.bus.add_device(p.gpio_base, gpio)
+            devices["gpio"] = gpio
+        if p.virtio_blk_base and cfg.disk_image:
+            blk = VirtIOBlock(
+                image_path=cfg.disk_image,
+                mem_read=self._ctx.mem_read,
+                mem_write=self._ctx.mem_write,
+                irq_sink=(p.virtio_blk_irq, self._ctx.irq_sink),
+            )
+            self._ctx.bus.add_device(p.virtio_blk_base, blk)
+            devices["virtio_blk"] = blk
+        factories: dict[DeviceKind, Callable[[MmioSlot], Device]] = {
+            DeviceKind.VIRTIO_NET: self._create_virtio_net,
+            DeviceKind.SERIAL_PORT: self._create_serial_port,
+            DeviceKind.MODEL_DEVICE: self._create_model_device,
+            DeviceKind.PCI_HOST_BRIDGE: self._create_pci_host_bridge,
+        }
+        for slot in p.slots:
+            if not slot.base:
+                continue
+            factory = factories.get(slot.kind)
             if factory is None:
-                raise ValueError(f"未知 SPI 从设备: {device.compatible}")
-            spi.attach_slave(device.cs, factory(ctx, device))
-    return spi
+                raise ValueError(f"未知设备种类: {slot.kind}")
+            devices[slot.name] = factory(slot)
+        devices.update(self._build_watchdog())
+        devices.update(self._build_crng())
+        devices.update(self._build_power_ctrl())
+        devices.update(self._build_boot_addr())
+        return DeviceSet(devices)
 
-
-def _create_model_device(
-    ctx: DeviceBuildContext,
-    slot: MmioSlot,
-) -> ModelDevice:
-    """按手册描述文件创建通用模型设备."""
-    model_path = slot.option("model")
-    compatible = slot.option("compatible")
-    if not isinstance(model_path, (str, Path)) or not str(model_path):
-        raise ValueError(f"槽位 {slot.name} 缺少模型描述路径")
-    if not isinstance(compatible, str) or not compatible:
-        raise ValueError(f"槽位 {slot.name} 缺少 compatible 字符串")
-    model = PeripheralModelLoader().load(model_path)
-    device = ModelDevice(
-        model,
-        base=slot.base,
-        size=slot.size,
-        irq_sink=ctx.irq_sink,
-    )
-    ctx.bus.add_device(slot.base, device)
-    return device
-
-
-# 设备种类到槽位构造函数的映射. 新增可多实例挂接的设备时在此登记.
-SLOT_FACTORIES: dict[str, Callable[[DeviceBuildContext, MmioSlot], Device]] = {
-    "virtio_net": _create_virtio_net,
-    "serial_port": _create_serial_port,
-    "model_device": _create_model_device,
-}
-
-
-def build_peripherals(ctx: DeviceBuildContext) -> DeviceSet:
-    """按平台配置创建并注册全部外设, 返回设备集合.
-
-    单实例外设按各自的基址字段创建, 多实例设备按槽位创建; 基址取 0 的设备跳过.
-    消费的键与 SetupOps 的公开字段一一对应.
-    """
-    cfg = ctx.config
-    p = cfg.periph
-    devices: dict[str, Device] = {}
-
-    if p.uart_base:
-        uart = UART(base=p.uart_base, plic=ctx.int_ctrl, irq=p.uart_irq)
-        ctx.bus.add_device(p.uart_base, uart)
-        devices["uart"] = uart
-    if p.spi_base:
-        spi = _create_spi(ctx)
-        devices["spi"] = spi
-    if p.i2c_base:
-        i2c = I2C(base=p.i2c_base)
-        ctx.bus.add_device(p.i2c_base, i2c)
-        devices["i2c"] = i2c
-    if p.gpio_base:
-        gpio = GPIO(base=p.gpio_base)
-        ctx.bus.add_device(p.gpio_base, gpio)
-        devices["gpio"] = gpio
-    if p.virtio_blk_base and cfg.disk_image:
-        blk = VirtIOBlock(
-            image_path=cfg.disk_image,
-            mem_read=ctx.mem_read,
-            mem_write=ctx.mem_write,
-            irq_sink=(p.virtio_blk_irq, ctx.irq_sink),
-        )
-        ctx.bus.add_device(p.virtio_blk_base, blk)
-        devices["virtio_blk"] = blk
-    for slot in p.slots:
-        if not slot.base:
-            continue
-        factory = SLOT_FACTORIES.get(slot.kind)
-        if factory is None:
-            raise ValueError(f"未知设备种类: {slot.kind}")
-        devices[slot.name] = factory(ctx, slot)
-    if p.watchdog_base:
+    def _build_watchdog(self) -> dict[str, Device]:
+        p = self._ctx.config.periph
+        if not p.watchdog_base:
+            return {}
         # 看门狗时钟由设备自带的守护线程维护, 中断经设备中断投递目标拉高:
         # 不持有 Emulator 或它的绑定方法, 以免构成环形引用.
         watchdog = HartWatchdog(
-            irq_sink=(p.watchdog_irq, ctx.irq_sink),
+            irq_sink=(p.watchdog_irq, self._ctx.irq_sink),
             base=p.watchdog_base,
-            harts_num=cfg.harts_num,
+            harts_num=self._ctx.config.harts_num,
         )
-        ctx.bus.add_device(p.watchdog_base, watchdog)
-        devices["watchdog"] = watchdog
-    if p.crng_base:
+        self._ctx.bus.add_device(p.watchdog_base, watchdog)
+        return {"watchdog": watchdog}
+
+    def _build_crng(self) -> dict[str, Device]:
+        p = self._ctx.config.periph
+        if not p.crng_base:
+            return {}
         crng = CRNG(base=p.crng_base)
-        ctx.bus.add_device(p.crng_base, crng)
-        devices["crng"] = crng
-    if p.power_base:
+        self._ctx.bus.add_device(p.crng_base, crng)
+        return {"crng": crng}
+
+    def _build_power_ctrl(self) -> dict[str, Device]:
+        p = self._ctx.config.periph
+        if not p.power_base:
+            return {}
         power = PowerCtrl(
             base=p.power_base,
-            stop_flag=ctx.stop_flag,
-            wake_event=ctx.wake_event,
+            stop_flag=self._ctx.stop_flag,
+            wake_event=self._ctx.wake_event,
         )
-        ctx.bus.add_device(p.power_base, power)
-        devices["power_ctrl"] = power
-    if p.boot_addr_base:
+        self._ctx.bus.add_device(p.power_base, power)
+        return {"power_ctrl": power}
+
+    def _build_boot_addr(self) -> dict[str, Device]:
+        p = self._ctx.config.periph
+        if not p.boot_addr_base:
+            return {}
         boot_addr = BootAddrReg(
-            harts_num=cfg.harts_num,
+            harts_num=self._ctx.config.harts_num,
             base=p.boot_addr_base,
             size=p.boot_addr_size,
         )
-        ctx.bus.add_device(p.boot_addr_base, boot_addr)
-        devices["boot_addr"] = boot_addr
-    return DeviceSet(devices)
+        self._ctx.bus.add_device(p.boot_addr_base, boot_addr)
+        return {"boot_addr": boot_addr}
+
+    def _create_virtio_net(self, slot: MmioSlot) -> VirtIONet:
+        """按槽位创建 virtio-net 并注册到总线.
+
+        主存访问路径取自 MainMem 而不取 Bus: Bus 持有该设备, 设备再持有 Bus
+        的绑定方法会使二者之间形成环形引用, 见 Bus.main_mem.
+        """
+        mac = slot.bytes_option("mac", 6)
+        if mac is None:
+            raise ValueError(f"槽位 {slot.name} 的 virtio-net 需要 6 字节 MAC")
+        net = VirtIONet(
+            mem_read=self._ctx.mem_read,
+            mem_write=self._ctx.mem_write,
+            mac=mac,
+            irq_sink=(slot.irq, self._ctx.irq_sink),
+        )
+        self._ctx.bus.add_device(slot.base, net)
+        return net
+
+    def _create_serial_port(self, slot: MmioSlot) -> SerialPortUART:
+        """按槽位创建串行外设串口, 不接入终端桥接."""
+        port = SerialPortUART(
+            base=slot.base,
+            size=slot.size,
+            plic=self._ctx.int_ctrl,
+            irq=slot.irq,
+        )
+        self._ctx.bus.add_device(slot.base, port)
+        return port
+
+    def _create_at86rf230(self, device: SpiDevice) -> At86rf230:
+        """按从设备配置创建 AT86RF230 系列收发器."""
+        part_num = self._AT86RF230_PART_NUM[device.compatible]
+        irq_sink = (device.irq, self._ctx.irq_sink) if device.irq > 0 else None
+        return At86rf230(part_num=part_num, irq_sink=irq_sink)
+
+    def _create_spi(self) -> SPI | SpiMaster:
+        """按配置创建 SPI 控制器, 并挂接其从设备."""
+        p = self._ctx.config.periph
+        if p.spi_model == "fifo":
+            spi: SPI | SpiMaster = SpiMaster(
+                base=p.spi_base,
+                plic=self._ctx.int_ctrl,
+                irq=p.spi_irq,
+            )
+        else:
+            spi = SPI(base=p.spi_base)
+        self._ctx.bus.add_device(p.spi_base, spi)
+        if isinstance(spi, SpiMaster):
+            for device in p.spi_devices:
+                if device.compatible not in self._AT86RF230_PART_NUM:
+                    raise ValueError(f"未知 SPI 从设备: {device.compatible}")
+                spi.attach_slave(device.cs, self._create_at86rf230(device))
+        return spi
+
+    def _create_model_device(self, slot: MmioSlot) -> ModelDevice:
+        """按手册描述文件创建通用模型设备."""
+        model_path = slot.str_option("model")
+        compatible = slot.str_option("compatible")
+        if not model_path or not Path(model_path):
+            raise ValueError(f"槽位 {slot.name} 缺少模型描述路径")
+        if not compatible:
+            raise ValueError(f"槽位 {slot.name} 缺少 compatible 字符串")
+        model = PeripheralModelLoader().load(model_path)
+        device = ModelDevice(
+            model,
+            base=slot.base,
+            size=slot.size,
+            irq_sink=self._ctx.irq_sink,
+        )
+        self._ctx.bus.add_device(slot.base, device)
+        return device
+
+    def _pci_bridge_config(self, slot: MmioSlot) -> PciBridgeConfig:
+        """按槽位选项构造 PCIe 主机桥的几何范围与资源窗口."""
+        bus_start = slot.int_option("bus_start", 0)
+        bus_end = slot.int_option("bus_end", bus_start)
+        bar_base = slot.int_option("bar_base", 0)
+        bar_size = slot.int_option("bar_size", 0)
+        if bar_size and not bar_base:
+            raise ValueError(
+                f"槽位 {slot.name} 的 bar_base 须与 bar_size 同时给出"
+            )
+        bar_window = AddrRange(bar_base, bar_size) if bar_size else None
+        irq_base = slot.int_option("irq_base", 0)
+        irq_count = slot.int_option("irq_count", 0)
+        irq_sources = (
+            tuple(range(irq_base, irq_base + irq_count)) if irq_count else None
+        )
+        return PciBridgeConfig(
+            base=slot.base,
+            size=slot.size,
+            bus_start=bus_start,
+            bus_end=bus_end,
+            bar_window=bar_window,
+            irq_sources=irq_sources,
+        )
+
+    @staticmethod
+    def _pci_net_bdf(slot: MmioSlot, bus_start: int) -> PciBdf:
+        raw = slot.option("net_bdf")
+        if raw is None:
+            return PciBdf(bus_start, 0, 0)
+        rid = slot.int_option("net_bdf", 0)
+        if not 0 <= rid <= 0xFFFF:
+            raise ValueError(f"槽位 {slot.name} 的 net_bdf 超出范围: {rid}")
+        return PciBdf((rid >> 8) & 0xFF, (rid >> 3) & 0x1F, rid & 0x7)
+
+    def _attach_pci_net(
+        self,
+        bridge: PciHostBridge,
+        slot: MmioSlot,
+        bus_start: int,
+    ) -> None:
+        """按槽位选项在主机桥上挂接 virtio-net PCIe 功能."""
+        mac = slot.bytes_option("mac", 6)
+        if mac is None:
+            return
+        vf_count = slot.int_option("vf_count", 0)
+        PciVirtioNetRuntime.attach(
+            bridge,
+            self._pci_net_bdf(slot, bus_start),
+            mac,
+            VirtioPciOptions(total_vfs=vf_count),
+        )
+
+    def _create_pci_host_bridge(self, slot: MmioSlot) -> PciHostBridge:
+        """按槽位创建 PCIe ECAM 主机桥并注册到总线."""
+        config = self._pci_bridge_config(slot)
+        bridge = PciHostBridge(config)
+        bridge.bind_dma(self._ctx.mem_read, self._ctx.mem_write)
+        bridge.set_msi_writer(PciMsiWriter(self._ctx.bus))
+        self._ctx.bus.add_device(slot.base, bridge)
+        self._attach_pci_net(bridge, slot, config.bus_start)
+        return bridge

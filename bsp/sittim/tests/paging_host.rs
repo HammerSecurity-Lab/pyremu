@@ -11,8 +11,8 @@
 
 #![allow(dead_code)]
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 /// 主机上没有进程上下文, 页表根取 0。
 mod context {
@@ -69,7 +69,7 @@ mod mem {
 
 	/// 主机上两个类别的来源都不交付, 类别只用于选择来源, 故一律取数据类。
 	pub fn attr_of_pte_flags(_flags: u64) -> u64 {
-		crate::constants::ENCLAVE_MEM_ATTR_DATA
+		crate::consts::ENCLAVE_MEM_ATTR_DATA
 	}
 }
 

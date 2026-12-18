@@ -13,9 +13,7 @@ phony =
 CFLAGS  = -fPIE -g -MD -MP
 LDFLAGS = -static
 
-# ---- 目标选择 ----
-# TARGET=riscv64 -> 交叉编译, 输出到 bin/riscv64/
-# TARGET=host    -> 本地编译, 输出到 bin/native-isa/
+# 可选 riscv64 host
 TARGET ?= riscv64
 
 ifeq ($(TARGET),host)
@@ -68,7 +66,6 @@ clean:
 	rm -f $(O_PROGS) $(D_FILES)
 phony += clean
 
-# ---- 编译 + strip 规则: $(eval) 展开 O3/O2/Os × .c/.cc (1 模板展开为每个 opt 3 规则) ----
 define compile_opt
 $(OUT_DIR)/%_$(1).o: %.c
 	@mkdir -p $$(@D)

@@ -13,7 +13,7 @@
 //! `src/ext_mod/img_descriptor.rs` 的用例内。
 //!
 //! 交付的映像由本入口在交付之前按 `src/attest.rs` 的同一种摘要与同一条曲线签名。私钥的标量
-//! 由 `tools/gen_attest_key.py` 按 `config.mk` 的 `ATTEST_PRIV_KEY_PATH` 所指的文件生成到
+//! 由 `tools/gen/gen_attest_key.py` 按 `config.mk` 的 `ATTEST_PRIV_KEY_PATH` 所指的文件生成到
 //! `tests/configs_gen.rs`, 本入口在签名时恢复, 见 [`signing_key`]。固件只持有公钥, 该取值
 //! 不进入固件的常量表。故 `ATTEST_ENABLE` 置真时到达模块入口的用例与置假时同样成立。
 //! `LoadError::AttestFailed` 的两条到达路径各由一个用例覆盖: 尾部不含有效签名, 以及签名
@@ -35,8 +35,8 @@ use p256::ecdsa::signature::hazmat::PrehashSigner;
 use p256::ecdsa::{Signature, SigningKey};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 /// 测试项过程所需的受保护私钥编码。由 `make test` 在开始前生成到 `tests/configs_gen.rs`。
 ///
@@ -54,7 +54,7 @@ mod attest_key {
 /// 时取入以 `LoadError::MapFailed` 结束, 且不建立任何映射; 映射按 4 KiB 页推进; 改判请求的
 /// 长度等于可执行部分的字节数; 改判失败时同样以 `LoadError::MapFailed` 结束。
 mod mem {
-	use super::constants::{LEVEL_PAGE, PAGE_SIZE};
+	use super::consts::{LEVEL_PAGE, PAGE_SIZE};
 	use super::paging;
 	use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -247,7 +247,7 @@ mod attest;
 #[path = "../src/ext_mod/mod.rs"]
 mod ext_mod;
 
-use constants::{
+use consts::{
 	CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_DATA, ENCLAVE_MEM_ATTR_INSTR,
 	ENCLAVE_MODULE_LOAD_VA_INIT, EXT_MODS_VAS_SIZE, LEVEL_PAGE, PAGE_SIZE, PTE_R,
 	PTE_W, PTE_X, SIG_LEN,
@@ -439,15 +439,15 @@ fn stage_image(size: u64) {
 /// 进程内只恢复一次私钥的标量并建立签名密钥。
 static ATTEST_SIGNING_KEY: OnceLock<SigningKey> = OnceLock::new();
 
-/// 编码私钥标量所用的掩码, 按字节位置每 8 个字节循环一次, 见 `tools/gen_attest_key.py`。
+/// 编码私钥标量所用的掩码, 按字节位置每 8 个字节循环一次, 见 `tools/gen/gen_attest_key.py`。
 const ATTEST_PRIV_KEY_MASK: [u8; 8] =
 	[0x5a, 0x3c, 0xe7, 0x91, 0x24, 0xbb, 0x6d, 0xf0];
 
 /// 恢复私钥的标量并建立签名密钥。
 ///
 /// `attest_key::ATTEST_PRIV_KEY_ENCODED` 是标量逐字节循环左移 3 位再与掩码异或的结果, 此处取
-/// 逆: 先与掩码异或, 再逐字节循环右移 3 位。该常量的取值与 `constants::ATTEST_PUB_KEY`
-/// 出自同一密钥对, 前者由 `tools/gen_attest_key.py` 从 `config.mk` 的 `ATTEST_PRIV_KEY_PATH`
+/// 逆: 先与掩码异或, 再逐字节循环右移 3 位。该常量的取值与 `consts::ATTEST_PUB_KEY`
+/// 出自同一密钥对, 前者由 `tools/gen/gen_attest_key.py` 从 `config.mk` 的 `ATTEST_PRIV_KEY_PATH`
 /// 所指的文件生成。
 fn signing_key() -> &'static SigningKey {
 	ATTEST_SIGNING_KEY.get_or_init(|| {
@@ -1327,7 +1327,7 @@ fn test_load_rejects_an_image_whose_descriptor_is_not_accepted() {
 #[test]
 fn test_load_rejects_an_image_whose_trailer_holds_no_signature() {
 	let _guard = serial();
-	if !constants::ATTEST_ENABLE {
+	if !consts::ATTEST_ENABLE {
 		return;
 	}
 	let (_, man) = prepare(0x00);
@@ -1350,7 +1350,7 @@ fn test_load_rejects_an_image_whose_trailer_holds_no_signature() {
 #[test]
 fn test_load_rejects_an_image_whose_body_changed_after_signing() {
 	let _guard = serial();
-	if !constants::ATTEST_ENABLE {
+	if !consts::ATTEST_ENABLE {
 		return;
 	}
 	let (_, man) = prepare(0x01);

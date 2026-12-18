@@ -12,6 +12,17 @@ import os
 class NotifyOps:
     """创建与关闭通知 eventfd, 以及接收侧的通知位维护."""
 
+    _tx_notify_fd = -1
+    _rx_notify_fd = -1
+    _rx_drain_fd = -1
+    _tx_stdout_fd = -1
+    _tx_notify_r = -1
+    _tx_notify_w = -1
+    _rx_notify_r = -1
+    _rx_notify_w = -1
+    _rx_drain_r = -1
+    _rx_drain_w = -1
+
     def _close_notify_fds(self) -> None:
         """关闭 __init__ 中创建的四个 eventfd.
 
@@ -19,27 +30,29 @@ class NotifyOps:
         Rust 线程持有的 fd 副本在 termio_stop() 已先行终止,
         关闭 Python 侧 fd 不会影响已退出线程.
         """
-        names = (
-            "_tx_notify_r",
-            "_tx_notify_w",
-            "_rx_notify_r",
-            "_rx_notify_w",
-            "_rx_drain_r",
-            "_rx_drain_w",
-            "_tx_stdout_fd",
+        fds = (
+            self._tx_notify_fd,
+            self._rx_notify_fd,
+            self._rx_drain_fd,
+            self._tx_stdout_fd,
+            self._tx_notify_r,
+            self._tx_notify_w,
+            self._rx_notify_r,
+            self._rx_notify_w,
+            self._rx_drain_r,
+            self._rx_drain_w,
         )
         closed: set[int] = set()
-        for name in names:
-            fd = getattr(self, name, -1)
+        for fd in fds:
             if fd >= 0 and fd not in closed:
                 with suppress(OSError):
                     os.close(fd)
                 closed.add(fd)
-            setattr(self, name, -1)
-        self._tx_notify_fd = -1
-        self._rx_notify_fd = -1
-        self._rx_drain_fd = -1
-        self._tx_stdout_fd = -1
+        self._tx_notify_fd = self._rx_notify_fd = -1
+        self._rx_drain_fd = self._tx_stdout_fd = -1
+        self._tx_notify_r = self._tx_notify_w = -1
+        self._rx_notify_r = self._rx_notify_w = -1
+        self._rx_drain_r = self._rx_drain_w = -1
 
     def _create_notify_fds(self) -> None:
         """创建四个 eventfd, 置为非阻塞.

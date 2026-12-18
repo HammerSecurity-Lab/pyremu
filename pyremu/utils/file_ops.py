@@ -208,6 +208,27 @@ def write_text_atomic(
         raise
 
 
+def write_bytes_atomic(
+    path: PathLike,
+    data: bytes | bytearray | memoryview,
+) -> None:
+    """通过同目录临时文件写入字节并替换目标路径."""
+    target = Path(path)
+    fd, temp_name = tempfile.mkstemp(
+        dir=str(target.parent),
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(temp_path, target)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
 def write_if_changed(
     path: PathLike,
     text: str,

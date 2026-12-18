@@ -21,6 +21,10 @@ class PolicyHooks:
     def add_sequence(self, sequence: SeedSequence) -> None:
         del sequence
 
+    def on_block_coverage(self, tokens: frozenset[str]) -> None:
+        """接收一轮离线基本块覆盖 token; 默认不调整策略."""
+        del tokens
+
 
 class PolicySource(Protocol):
     """运行期策略源: 给出单帧动作并在投递后接收反馈."""
@@ -53,3 +57,7 @@ class PolicySource(Protocol):
     ) -> None: ...
 
     def on_feedback(self, feedback: SemanticFeedback) -> None: ...
+
+    def on_block_coverage(self, tokens: frozenset[str]) -> None: ...
+
+    def to_json(self) -> dict: ...

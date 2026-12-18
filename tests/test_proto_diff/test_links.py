@@ -106,9 +106,9 @@ def test_serial_port_registers_acceleration_ops(emu_factory):
     )
     emu = emu_factory(endpoint_platform(endpoint, ram_mb=64))
     emu._init_device_ops()
-    kinds = [kind for kind, _ops in emu._native.device_ops]
+    kinds = [ops.kind for ops in emu._native.device_ops]
     assert kinds == [FFI_DEV_KIND_SERIAL]
-    _kind, ops = emu._native.device_ops[0]
+    ops = emu._native.device_ops[0]
     port = emu.peripherals["serial"]
     assert port.preload(b"abc") == 3
     assert ops.rx_pending()

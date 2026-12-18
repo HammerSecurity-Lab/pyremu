@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 from pyremu.nexus.parts import DeviceParts, FfiParts
+from pyremu.nexus.peripheral.pci import (
+    FFI_DEV_KIND_PCI_ECAM,
+    PciEcamInfo,
+)
 from pyremu.nexus.peripheral.serial import (
     FFI_DEV_KIND_SERIAL,
     SerialPortInfo,
@@ -37,12 +41,14 @@ __all__ = [
     "build_watchdog_ffi",
     "DevAddrBase",
     "DeviceParts",
+    "FFI_DEV_KIND_PCI_ECAM",
     "FFI_DEV_KIND_SERIAL",
     "FFI_DEV_KIND_SPI",
     "FFI_DEV_KIND_UART",
     "FFI_DEV_KIND_VIRTIO",
     "FFI_DEV_KIND_WATCHDOG",
     "FfiParts",
+    "PciEcamInfo",
     "SerialPortInfo",
     "SpiMasterInfo",
     "UartInfo",

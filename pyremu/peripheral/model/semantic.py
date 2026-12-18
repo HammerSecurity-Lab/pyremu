@@ -172,12 +172,15 @@ class ModelValidator:
 
     def _collect_unique(
         self,
-        items: tuple[object, ...],
+        items: tuple[
+            Register | RegisterField | Switch | Update | Event | MemoryField,
+            ...,
+        ],
         kind: str,
     ) -> None:
         seen: set[str] = set()
         for item in items:
-            name = str(getattr(item, "name", ""))
+            name = str(item.name)
             if not name:
                 self._errors.append(f"{kind}缺少名称")
             elif name in seen:

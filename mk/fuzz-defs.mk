@@ -36,7 +36,7 @@ endif
 # static: 权重固定; walk: 每 PROTO_POLICY_WINDOW 帧按 PROTO_POLICY_STEP 游走;
 # adaptive: 按语义反馈更新策略臂权重; layered: 按协议层权重选择变异层.
 PROTO_POLICY_MODES     := static walk adaptive layered
-PROTO_POLICY_MODE      ?= $(if $(filter $(ETH_PROTOCOLS),$(PROTOCOL)),static,walk)
+PROTO_POLICY_MODE      ?= $(if $(filter $(ETH_PROTOCOLS),$(PROTOCOL)),layered,walk)
 ifneq ($(filter $(PROTO_POLICY_MODE),$(PROTO_POLICY_MODES)),$(PROTO_POLICY_MODE))
 $(error 未知 PROTO_POLICY_MODE=$(PROTO_POLICY_MODE), 取 $(PROTO_POLICY_MODES))
 endif
@@ -61,7 +61,7 @@ PROTO_MUTATION_STRATEGY ?= dependent
 PROTO_SCHEDULE          ?=
 PROTO_CORPUS_DIR        ?= $(PROTO_PAYLOAD_DIR)/corpus
 # 限时模糊测试总时长, 以秒计; 大于 0 时按离线结果在方案与方向间转移.
-PROTO_FUZZ_TIME        ?= 1800
+PROTO_FUZZ_TIME        ?= 2000
 
 proto_schedule_arg = $(if $(PROTO_SCHEDULE),--schedule $(PROTO_SCHEDULE),)
 proto_target_arg = \

@@ -414,8 +414,6 @@ class UART(Device):
         """清空 TX buffer."""
         self._tx_buf.clear()
 
-    # ---- Device 接口 ----
-
     def read(
         self,
         offset: int,

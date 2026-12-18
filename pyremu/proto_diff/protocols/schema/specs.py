@@ -8,11 +8,8 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from pyremu.basic_types.exceptions import SchemaError
 from pyremu.utils.wrapper import raise_as
-
-
-class SchemaError(ValueError):
-    """协议定义格式或表达式非法."""
 
 
 @dataclass(frozen=True, slots=True)

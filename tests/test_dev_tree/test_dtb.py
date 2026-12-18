@@ -65,11 +65,6 @@ def _reserved_nodes(fdt: libfdt.Fdt) -> list[tuple[int, int, bool]]:
     return out
 
 
-# ============================================================
-#  /memory 与 /reserved-memory 的 reg 编码
-# ============================================================
-
-
 def test_memory_reg_encodes_size_above_4gib():
     """回归: ram 取 6 GiB 时 /memory 的 reg 必须把大小的高 32 位写出来.
 
@@ -101,11 +96,6 @@ def test_reserved_memory_reg_encodes_base_above_4gib():
         make_test_config(ram_size=RAM_SIZE_6GIB), reserved_ranges=ranges
     )
     assert _reg("/reserved-memory/reserved-0@100000000", blob) == ranges[0]
-
-
-# ============================================================
-#  /reserved-memory 节点生成
-# ============================================================
 
 
 def test_reserved_memory_default_pool():
@@ -197,11 +187,6 @@ def test_reserved_memory_empty_no_node():
         assert False, "/reserved-memory must be absent with empty ranges"
     except libfdt.FdtException:
         pass  # expected: node not present
-
-
-# ============================================================
-#  Emulator 的设备树生成与装载位置校验
-# ============================================================
 
 
 class TestDeviceTree:

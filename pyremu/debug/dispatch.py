@@ -5,6 +5,7 @@
 
 """DispatchOps: REPL 命令分发、帮助信息、hart 切换."""
 
+from collections.abc import Sequence
 import signal
 from typing import Any, Callable
 
@@ -24,26 +25,143 @@ CSR_USAGE = (
     "  例: csr list"
 )
 
+_HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "执行控制",
+        (
+            ("s/step [n]", "单步执行 n 条指令 (默认 1)"),
+            ("c/continue", "连续执行 (直到 Ctrl+Q 暂停)"),
+            ("r/run [n]", "执行 n 条指令 (默认 1)"),
+            ("undo/rollback", "回滚上一条指令"),
+            ("restart", "重置 hart/CLINT, 重新加载固件"),
+            ("b/bp <addr>", "在指定地址设置断点"),
+            ("b/bp ecall|ebreak|mret|sret|wfi", "在指定指令类型设置断点"),
+            ("b/bp opcode <hex>", "在指定 opcode 设置断点 (如 0x73)"),
+            (
+                "b/bp if reg/csr <name> [op] <val>",
+                "条件断点 (比较符可缺省, 如 csr mepc 0x... 视为相等)",
+            ),
+            ("b/bp", "列出所有断点"),
+            ("bp delete <n>", "删除编号为 n 的断点"),
+            ("bp clear", "清除全部断点"),
+        ),
+    ),
+    (
+        "读寄存器命令",
+        (
+            ("regs/gpr", "显示全部 GPR (x0-x31)"),
+            ("reg <name>", "显示指定 GPR (例: reg a0, reg x10)"),
+            ("csr <name>", "显示指定 CSR (例: csr mstatus)"),
+            ("csr list", "列出所有可用 CSR 名称"),
+            ("pc", "显示当前 PC 及反汇编"),
+            ("mode", "显示当前特权级"),
+            ("mstatus", "显示 mstatus 各字段分解"),
+            ("tlb [vpn]", "显示 ITLB / DTLB, 或查找指定 VPN"),
+            ("cache [set] [way]", "显示 L2 缓存状态及数据"),
+            ("satp", "显示 satp 解码 (MODE/ASID/PPN)"),
+            ("pt [va]", "Sv39 页表遍历: 逐级显示 PTE 与权限"),
+            ("show pmps", "显示全部 PMP 条目的保护范围与权限"),
+        ),
+    ),
+    (
+        "写寄存器命令",
+        (
+            ("set/w <name> <val>", "写入 GPR (例: set sp 0x8000)"),
+            ("csrw <name> <val>", "写入 CSR (例: csrw mtvec 0x80000001)"),
+            ("pc <addr>", "设置 PC 并显示反汇编"),
+        ),
+    ),
+    (
+        "内存",
+        (
+            (
+                "mem <addr> [size]",
+                "hexdump 给定物理地址下的内存 (默认 64 字节)",
+            ),
+            (
+                "vmem <addr> [size]",
+                "hexdump 给定虚拟地址下的内存 (默认 64 字节)",
+            ),
+            (
+                "disasm <addr> [count]",
+                "对物理地址起的 count 条指令做反汇编 (默认 16)",
+            ),
+            (
+                "vdisasm <addr> [count]",
+                "对虚拟地址起的 count 条指令做反汇编 (默认 16)",
+            ),
+        ),
+    ),
+    (
+        "符号命令",
+        (
+            ("sym chdir <绝对路径>", "记录候选目录; 省略参数时显示当前目录"),
+            ("sym pwd", "显示所有符号表共用的候选目录"),
+            ("sym ls", "列出候选目录中的普通文件"),
+            (
+                "sym load <#n|文件名> [pa:<addr>|va:<addr>]",
+                "按自然数序号或符号文件名载入符号到指定地址并尝试检验",
+            ),
+            ("sym detail [地址|pc|符号名]", "查看已加载模块或覆盖某地址的模块"),
+            ("sym rm <序号|文件名>", "移除符号模块"),
+            ("sym info", "显示外部符号文件信息"),
+            ("sym/symbols [filt]", "列出固件符号表 (可选过滤)"),
+            ("sym help", "显示符号子命令的用法"),
+        ),
+    ),
+    (
+        "设备与映像",
+        (
+            ("devices/dev", "列出主存、存储区间与全部虚拟设备的总线区间"),
+            ("bins-info", "列出命令行传入的映像及其物理地址范围"),
+            ("disk-info [<映像路径>]", "显示磁盘映像的格式摘要与布局"),
+        ),
+    ),
+    (
+        "状态",
+        (
+            ("status/info [hart]", "全部 hart 概览, 或指定 hart 详情"),
+            ("stack/bt", "当前hart的栈帧情况"),
+            ("frame/f <N>", "切换到第 N 帧"),
+        ),
+    ),
+    (
+        "快照",
+        (
+            ("snapshot/snap <路径> [lzma|zlib]", "保存当前模拟器的完整状态"),
+            ("snapshot load <路径>", "从快照文件恢复模拟器状态"),
+        ),
+    ),
+    ("配置", (("hart <id>", "切换 hart"),)),
+    (
+        "其他",
+        (
+            ("help/h/?", "显示本帮助"),
+            ("quit/q/exit", "退出调试器"),
+        ),
+    ),
+)
+
 
 class DispatchOps(SharedAttrs):
     """命令分发与配置."""
 
-    _SHOW_HANDLERS: dict[str, str] = {
-        "mstatus": "cmd_mstatus",
-        "satp": "cmd_satp",
-        "mcause": "cmd_mcause",
-        "scause": "cmd_scause",
-        "mtvec": "cmd_mtvec",
-        "stvec": "cmd_stvec",
-        "mip": "cmd_mip",
-        "mie": "cmd_mie",
-        "sip": "cmd_sip",
-        "sie": "cmd_sie",
-        "medeleg": "cmd_medeleg",
-        "mideleg": "cmd_mideleg",
-        "pmp": "cmd_pmp",
-        "pmps": "cmd_pmp",
-        "tlb": "cmd_tlb",
+    _SHOW_HANDLERS: dict[str, Callable[[DispatchOps], None]] = {
+        "mstatus": lambda self: self.cmd_mstatus(),
+        "satp": lambda self: self.cmd_satp(),
+        "mcause": lambda self: self.cmd_mcause(),
+        "scause": lambda self: self.cmd_scause(),
+        "mtvec": lambda self: self.cmd_mtvec(),
+        "stvec": lambda self: self.cmd_stvec(),
+        "mip": lambda self: self.cmd_mip(),
+        "mie": lambda self: self.cmd_mie(),
+        "sip": lambda self: self.cmd_sip(),
+        "sie": lambda self: self.cmd_sie(),
+        "medeleg": lambda self: self.cmd_medeleg(),
+        "mideleg": lambda self: self.cmd_mideleg(),
+        "pmp": lambda self: self.cmd_pmp(),
+        "pmps": lambda self: self.cmd_pmp(),
+        "tlb": lambda self: self.cmd_tlb(),
     }
 
     def _dispatch_show(self, sub: str) -> None:
@@ -51,12 +169,12 @@ class DispatchOps(SharedAttrs):
             avail = ", ".join(sorted(self._SHOW_HANDLERS.keys()))
             self._console.print(f"[dim]show 可用子命令: {avail}[/]")
             return
-        handler_name = self._SHOW_HANDLERS.get(sub)
-        if handler_name is None:
+        handler = self._SHOW_HANDLERS.get(sub)
+        if handler is None:
             avail = ", ".join(sorted(self._SHOW_HANDLERS.keys()))
             self._warn(f"show: 未知子命令 '{sub}'. 可用: {avail}")
             return
-        getattr(self, handler_name)()
+        handler(self)
 
     def cmd_hart(self, hart_id: int) -> None:
         """切换活跃 hart."""
@@ -321,7 +439,7 @@ class DispatchOps(SharedAttrs):
         self._console.print("[dim]调试器已退出[/]")
 
     @staticmethod
-    def _section(title: str, rows: list[tuple[str, str]]) -> Table:
+    def _section(title: str, rows: Sequence[tuple[str, str]]) -> Table:
         """构造一节帮助文本; 方括号是用法里的字面字符, 不按标记解析."""
         tab = Table(title=title, border_style="green", show_header=False)
         tab.add_column("cmd", style="cyan", no_wrap=True)
@@ -332,146 +450,8 @@ class DispatchOps(SharedAttrs):
 
     def _print_help(self) -> None:
         """显示帮助: 使用 Rich Table 以保证中英文混排对齐."""
-        sections: list[Table] = [
-            self._section(
-                "执行控制",
-                [
-                    ("s/step [n]", "单步执行 n 条指令 (默认 1)"),
-                    ("c/continue", "连续执行 (直到 Ctrl+Q 暂停)"),
-                    ("r/run [n]", "执行 n 条指令 (默认 1)"),
-                    ("undo/rollback", "回滚上一条指令"),
-                    ("restart", "重置 hart/CLINT, 重新加载固件"),
-                    ("b/bp <addr>", "在指定地址设置断点"),
-                    (
-                        "b/bp ecall|ebreak|mret|sret|wfi",
-                        "在指定指令类型设置断点",
-                    ),
-                    ("b/bp opcode <hex>", "在指定 opcode 设置断点 (如 0x73)"),
-                    (
-                        "b/bp if reg/csr <name> [op] <val>",
-                        "条件断点 (比较符可缺省, 如 csr mepc 0x... 视为相等)",
-                    ),
-                    ("b/bp", "列出所有断点"),
-                    ("bp delete <n>", "删除编号为 n 的断点"),
-                    ("bp clear", "清除全部断点"),
-                ],
-            ),
-            self._section(
-                "读寄存器命令",
-                [
-                    ("regs/gpr", "显示全部 GPR (x0-x31)"),
-                    ("reg <name>", "显示指定 GPR (例: reg a0, reg x10)"),
-                    ("csr <name>", "显示指定 CSR (例: csr mstatus)"),
-                    ("csr list", "列出所有可用 CSR 名称"),
-                    ("pc", "显示当前 PC 及反汇编"),
-                    ("mode", "显示当前特权级"),
-                    ("mstatus", "显示 mstatus 各字段分解"),
-                    ("tlb [vpn]", "显示 ITLB / DTLB, 或查找指定 VPN"),
-                    ("cache [set] [way]", "显示 L2 缓存状态及数据"),
-                    ("satp", "显示 satp 解码 (MODE/ASID/PPN)"),
-                    ("pt [va]", "Sv39 页表遍历: 逐级显示 PTE 与权限"),
-                    ("show pmps", "显示全部 PMP 条目的保护范围与权限"),
-                ],
-            ),
-            self._section(
-                "写寄存器命令",
-                [
-                    ("set/w <name> <val>", "写入 GPR (例: set sp 0x8000)"),
-                    (
-                        "csrw <name> <val>",
-                        "写入 CSR (例: csrw mtvec 0x80000001)",
-                    ),
-                    ("pc <addr>", "设置 PC 并显示反汇编"),
-                ],
-            ),
-            self._section(
-                "内存",
-                [
-                    (
-                        "mem <addr> [size]",
-                        "hexdump 给定物理地址下的内存 (默认 64 字节)",
-                    ),
-                    (
-                        "vmem <addr> [size]",
-                        "hexdump 给定虚拟地址下的内存 (默认 64 字节)",
-                    ),
-                    (
-                        "disasm <addr> [count]",
-                        "对物理地址起的 count 条指令做反汇编 (默认 16)",
-                    ),
-                    (
-                        "vdisasm <addr> [count]",
-                        "对虚拟地址起的 count 条指令做反汇编 (默认 16)",
-                    ),
-                ],
-            ),
-            self._section(
-                "符号命令",
-                [
-                    (
-                        "sym chdir <绝对路径>",
-                        "记录候选目录; 省略参数时显示当前目录",
-                    ),
-                    ("sym pwd", "显示所有符号表共用的候选目录"),
-                    ("sym ls", "列出候选目录中的普通文件"),
-                    (
-                        "sym load <#n|文件名> [pa:<addr>|va:<addr>]",
-                        "按自然数序号或符号文件名载入符号到指定地址并尝试检验",
-                    ),
-                    (
-                        "sym detail [地址|pc|符号名]",
-                        "查看已加载模块或覆盖某地址的模块",
-                    ),
-                    ("sym rm <序号|文件名>", "移除符号模块"),
-                    ("sym info", "显示外部符号文件信息"),
-                    ("sym/symbols [filt]", "列出固件符号表 (可选过滤)"),
-                    ("sym help", "显示符号子命令的用法"),
-                ],
-            ),
-            self._section(
-                "设备与映像",
-                [
-                    (
-                        "devices/dev",
-                        "列出主存、存储区间与全部虚拟设备的总线区间",
-                    ),
-                    ("bins-info", "列出命令行传入的映像及其物理地址范围"),
-                    ("disk-info [<映像路径>]", "显示磁盘映像的格式摘要与布局"),
-                ],
-            ),
-            self._section(
-                "状态",
-                [
-                    ("status/info [hart]", "全部 hart 概览, 或指定 hart 详情"),
-                    ("stack/bt", "当前hart的栈帧情况"),
-                    ("frame/f <N>", "切换到第 N 帧"),
-                ],
-            ),
-            self._section(
-                "快照",
-                [
-                    (
-                        "snapshot/snap <路径> [lzma|zlib]",
-                        "保存当前模拟器的完整状态",
-                    ),
-                    (
-                        "snapshot load <路径>",
-                        "从快照文件恢复模拟器状态",
-                    ),
-                ],
-            ),
-            self._section("配置", [("hart <id>", "切换 hart")]),
-            self._section(
-                "其他",
-                [
-                    ("help/h/?", "显示本帮助"),
-                    ("quit/q/exit", "退出调试器"),
-                ],
-            ),
-        ]
-
-        for tab in sections:
-            self._console.print(tab)
+        for title, rows in _HELP_SECTIONS:
+            self._console.print(self._section(title, rows))
 
 
 # 全部 REPL 命令名; 补全词表与分发键由此保持同一来源.

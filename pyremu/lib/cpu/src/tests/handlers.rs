@@ -1,5 +1,7 @@
 //! handlers 的单元测试。
 
+use crate::consts::exit_reason;
+use crate::consts::CFG_HAS_SEMIHOSTING;
 use crate::ffi::InstrToBeExec;
 use crate::instr::handlers::compressed::*;
 use crate::instr::handlers::semihosting::{SH_SYS_WRITE, SH_SYS_WRITEC};
@@ -7,9 +9,7 @@ use crate::instr::handlers::*;
 use crate::mem::translate::WalkCtx;
 use crate::peripheral::bus::BusCtx;
 use crate::shared::{IrqCtx, ModuleState, SharedDevCtx};
-use crate::consts::CFG_HAS_SEMIHOSTING;
-use crate::consts::exit_reason;
-use crate::state::{HartState};
+use crate::state::HartState;
 use crate::trap::exc_code;
 use crate::utils::arith::{sext, sext32};
 use std::cell::Cell;
@@ -248,6 +248,8 @@ fn with_exec<R>(
 		bus: &bus,
 		module: &module,
 		hart_id: 0,
+		#[cfg(feature = "trace")]
+		hooks: None,
 	};
 	f(&exec)
 }

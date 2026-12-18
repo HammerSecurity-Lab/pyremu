@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 
+from pyremu.crypto import sha256_hex
 from pyremu.proto_diff.compare import StrictComparator
 from pyremu.proto_diff.event_log import FrameRecord
 from pyremu.proto_diff.trace import TraceEvent, TraceNormalizer
@@ -34,7 +34,7 @@ def payload_bytes(
 def payload_digest(record: FrameRecord, info: dict) -> str | None:
     """传输层负载的 SHA-256; 未捕获负载时返回 None."""
     payload = payload_bytes(record, info)
-    return None if payload is None else hashlib.sha256(payload).hexdigest()
+    return None if payload is None else sha256_hex(payload)
 
 
 class RecordFieldNormalizer(TraceNormalizer):

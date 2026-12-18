@@ -26,20 +26,10 @@ from tests.instr_encode import (
     u_type,
 )
 
-# ============================================================
-#  C 寄存器映射: 3-bit creg -> 实际寄存器号 (x8–x15)
-# ============================================================
-
 
 def _c_reg(creg: int) -> int:
     """Map 3-bit C register encoding (0-7) to actual register x8-x15."""
     return creg + 8
-
-
-# ============================================================
-#  C0 象限指令编码 (bits[1:0] = 00)
-#  C0 格式: funct3[15:13] | scatter[12:2] | rd'[4:2] | 00
-# ============================================================
 
 
 def _c0(funct3: int, rd_creg: int, scatter_bits_12_to_2: int) -> int:
@@ -52,12 +42,6 @@ def _c0(funct3: int, rd_creg: int, scatter_bits_12_to_2: int) -> int:
     )
 
 
-# ============================================================
-#  C1 象限指令编码 (bits[1:0] = 01)
-#  C1 格式: funct3[15:13] | scatter[12:2] | rd/rs1[11:7] | 01
-# ============================================================
-
-
 def c1(funct3: int, rd_5bit: int, scatter_bits_12_to_2: int) -> int:
     return (
         ((funct3 & 0x7) << 13)
@@ -65,12 +49,6 @@ def c1(funct3: int, rd_5bit: int, scatter_bits_12_to_2: int) -> int:
         | ((rd_5bit & 0x1F) << 7)
         | 0b01
     )
-
-
-# ============================================================
-#  C2 象限指令编码 (bits[1:0] = 10)
-#  C2 格式: funct3[15:13] | scatter[12:2] | rd/rs1[11:7] | 10
-# ============================================================
 
 
 def _c2(funct3: int, rd_5bit: int, scatter_bits_12_to_2: int) -> int:
@@ -81,11 +59,6 @@ def _c2(funct3: int, rd_5bit: int, scatter_bits_12_to_2: int) -> int:
         | ((rd_5bit & 0x1F) << 7)
         | 0b10
     )
-
-
-# ============================================================
-#  测试基础设施
-# ============================================================
 
 
 def make_ram():
@@ -122,18 +95,9 @@ def _assert_gprs_equal(
         )
 
 
-# ============================================================
-#  测试类
-# ============================================================
-
-
 class TestCompressedDifferential:
     """差分测试: 每条 C 指令 vs 等价 32-bit 指令."""
 
-    # ===========================================================
-    #  C.ADDI (rd≠0)  ←->  ADDI rd, rd, imm
-    #  Encoding: funct3=000, rd[11:7], imm[5]=bit12, imm[4:0]=bits[6:2]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd,init_val,imm",
         [
@@ -166,10 +130,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.ADDIW (rd≠0)  ←->  ADDIW rd, rd, imm
-    #  Encoding: funct3=001, rd[11:7], imm[5]=bit12, imm[4:0]=bits[6:2]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd,init_val,imm",
         [
@@ -200,10 +160,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.LI (rd≠0)  ←->  ADDI rd, x0, imm
-    #  Encoding: funct3=010, rd[11:7], imm[5]=bit12, imm[4:0]=bits[6:2]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd,imm",
         [
@@ -231,10 +187,6 @@ class TestCompressedDifferential:
         hn.exec_instr(nc_instr)
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.LUI (rd∉{0,2}, nzimm≠0)  ←->  LUI rd, imm20
-    #  Encoding: funct3=011, rd[11:7],
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd,imm6",
         [
@@ -262,10 +214,6 @@ class TestCompressedDifferential:
         hn.exec_instr(nc_instr)
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.ADDI16SP  ←->  ADDI x2, x2, nzimm
-    #  6-bit nzimm[9:4] -> sign-extend to 10-bit (nzimm[3:0]=0)
-    # ===========================================================
     @pytest.mark.parametrize(
         "init_sp,nzimm10",
         [
@@ -308,10 +256,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.ADDI4SPN  ←->  ADDI rd, x2, nzuimm
-    #  C0 quadrant: funct3=000, rd'[4:2]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd_creg,init_sp,nzuimm",
         [
@@ -352,10 +296,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SRLI  ←->  SRLI rd, rd, shamt
-    #  RV64C: sf=00, shamt = {bit12, bits[6:2]} (1-63)
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd_creg,init_val,shamt",
         [
@@ -396,10 +336,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SRAI  ←->  SRAI rd, rd, shamt
-    #  RV64C: sf=01, shamt = {bit12, bits[6:2]} (1-63)
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd_creg,init_val,shamt",
         [
@@ -443,10 +379,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.ANDI  ←->  ANDI rd, rd, imm
-    #  sf=10, bit12=imm[5], bits[6:2]=imm[4:0]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd_creg,init_val,imm6",
         [
@@ -484,10 +416,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SUB / C.XOR / C.OR / C.AND  ←->  sub/xor/or/and
-    #  RV64C: sf=01, bit[6:5]=op (00=SUB,01=XOR,10=OR,11=AND)
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd_creg,rs2_creg,v1,v2,op_bits",
         [
@@ -538,10 +466,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SUBW / C.ADDW  ←->  subw / addw
-    #  RV64C only: sf=11, bit[6:5]=00->SUBW, 01->ADDW
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd_creg,rs2_creg,v1,v2,op_bit5",
         [
@@ -601,10 +525,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.LW  ←->  LW rd, uimm(rs1)
-    #  C0: funct3=010, uimm[6]=bit6, uimm[5:3]=bits[12:10], uimm[2]=bit5
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd_creg,rs1_creg,init_rs1,uimm,mem_val",
         [
@@ -649,10 +569,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SW  ←->  SW rs2, uimm(rs1)
-    #  C0: funct3=110, uimm same layout as C.LW, rs2' at bits[4:2]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rs2_creg,rs1_creg,init_rs1,init_rs2,uimm",
         [
@@ -703,10 +619,6 @@ class TestCompressedDifferential:
         )
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.LD  ←->  LD rd, uimm(rs1)
-    #  C0: funct3=011, uimm[7:6]=bits[6:5], uimm[5:3]=bits[12:10]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd_creg,rs1_creg,init_rs1,uimm,mem_val",
         [
@@ -748,10 +660,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SD  ←->  SD rs2, uimm(rs1)
-    #  C0: funct3=111, uimm same layout as C.LD, rs2' at bits[4:2]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rs2_creg,rs1_creg,init_rs1,init_rs2,uimm",
         [
@@ -801,10 +709,6 @@ class TestCompressedDifferential:
         )
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SLLI  ←->  SLLI rd, rd, shamt
-    #  C2: funct3=000, rd[11:7], bit12=shamt[5], bits[6:2]=shamt[4:0]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd,init_val,shamt",
         [
@@ -838,10 +742,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.MV (rd≠0, rs2≠0)  ←->  ADD rd, x0, rs2
-    #  C2: funct3=100, bit12=0, rd[11:7], rs2[6:2]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd,rs2,init_rs2",
         [
@@ -880,11 +780,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.JR (rs1≠0)  ←->  JALR x0, rs1, 0
-    #  C2: funct3=100, bit12=0, rs2=0
-    #  Note: C.JR uses rs1 in bits[11:7], not _creg
-    # ===========================================================
     @pytest.mark.parametrize(
         "rs1,target",
         [
@@ -919,12 +814,6 @@ class TestCompressedDifferential:
         assert hc.pc == hn.pc, f"PC differs: C={hc.pc:#x}, NC={hn.pc:#x}"
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.JALR (rs1≠0)  ←->  JALR ra, rs1, 0
-    #  C2: funct3=100, bit12=1, rs2=0
-    #  Note: C.JALR saves pc+2 to ra. JALR saves pc+4 to ra.
-    #  These WILL differ: skip x1 in GPR comparison.
-    # ===========================================================
     @pytest.mark.parametrize(
         "rs1,target",
         [
@@ -965,10 +854,6 @@ class TestCompressedDifferential:
                 f"GPR x{i} differs: C={hc.gprs[i]:#018x}, NC={hn.gprs[i]:#018x}"
             )
 
-    # ===========================================================
-    #  C.LWSP (rd≠0)  ←->  LW rd, uimm(x2)
-    #  C2: funct3=010, rd[11:7]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd,init_sp,uimm,mem_val",
         [
@@ -1010,10 +895,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.LDSP  ←->  LD rd, uimm(x2)
-    #  C2: funct3=011, rd[11:7]
-    # ===========================================================
     @pytest.mark.parametrize(
         "rd,init_sp,uimm,mem_val",
         [
@@ -1053,10 +934,6 @@ class TestCompressedDifferential:
 
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SWSP  ←->  SW rs2, uimm(x2)
-    #  Note: rs2 is in bits[6:2], NOT bits[11:7]!
-    # ===========================================================
     @pytest.mark.parametrize(
         "rs2,init_sp,init_rs2,uimm",
         [
@@ -1102,10 +979,6 @@ class TestCompressedDifferential:
         )
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.SDSP  ←->  SD rs2, uimm(x2)
-    #  Note: rs2 is in bits[6:2], NOT bits[11:7]!
-    # ===========================================================
     @pytest.mark.parametrize(
         "rs2,init_sp,init_rs2,uimm",
         [
@@ -1151,10 +1024,6 @@ class TestCompressedDifferential:
         )
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.J  ←->  JAL x0, offset
-    #  C1: funct3=101, offset[11]=bit12, offset[10]=bit8,
-    # ===========================================================
     @pytest.mark.parametrize(
         "init_pc,offset",
         [
@@ -1198,10 +1067,6 @@ class TestCompressedDifferential:
         assert hc.pc == hn.pc, f"PC differs: C={hc.pc:#x}, NC={hn.pc:#x}"
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.BEQZ  ←->  BEQ rs1, x0, offset
-    #  C1: funct3=110, rs1' in bits[9:7] (C-register)
-    # ===========================================================
     @pytest.mark.parametrize(
         "rs1_creg,init_rs1,init_pc,offset",
         [
@@ -1245,10 +1110,6 @@ class TestCompressedDifferential:
         assert hc.pc == hn.pc, f"PC differs: C={hc.pc:#x}, NC={hn.pc:#x}"
         _assert_gprs_equal(_snapshot_gprs(hc), _snapshot_gprs(hn))
 
-    # ===========================================================
-    #  C.BNEZ  ←->  BNE rs1, x0, offset
-    #  C1: funct3=111, same offset encoding as C.BEQZ
-    # ===========================================================
     @pytest.mark.parametrize(
         "rs1_creg,init_rs1,init_pc,offset",
         [

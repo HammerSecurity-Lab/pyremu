@@ -69,10 +69,6 @@ def _symbol_predecessor(symbols: dict[str, int], addr: int) -> str | None:
 class SymLookupOps(SharedAttrs):
     """符号解析、内核符号加载、符号模块查找与段查找."""
 
-    # ----------------------------------------------------------
-    #  GPR / CSR 名称查找 (供 _resolve_addr 等使用)
-    # ----------------------------------------------------------
-
     def _read_gpr_by_name(self, name: str) -> int:
         """按名称读取 GPR (例: x12, t0, a0, sp)."""
         idx = gpr_idx_from_name(name)
@@ -82,10 +78,6 @@ class SymLookupOps(SharedAttrs):
         """按名称读取 CSR (例: mtvec, mstatus, mepc)."""
         addr = csr_addr_from_name(name)
         return 0 if addr is None else self.hart.read_csr(addr)
-
-    # ----------------------------------------------------------
-    #  符号解析
-    # ----------------------------------------------------------
 
     @staticmethod
     def _resolve_symbol(
@@ -215,10 +207,6 @@ class SymLookupOps(SharedAttrs):
             symbols, ranges = self._sym_symbols_pa, self._sym_ranges_pa
         return self._resolve_symbol(symbols, addr, ranges)
 
-    # ----------------------------------------------------------
-    #  符号模块查找
-    # ----------------------------------------------------------
-
     def _module_name_at(self, runtime_addr: int) -> str | None:
         """在已加载的符号模块中查找 *runtime_addr* 的符号名.
 
@@ -266,10 +254,6 @@ class SymLookupOps(SharedAttrs):
             return name
         return self._sym_lookup_name(runtime_addr)
 
-    # ----------------------------------------------------------
-    #  段查找
-    # ----------------------------------------------------------
-
     def _find_segment(self, addr: int) -> FirmwareSegment | None:
         """返回包含 *addr* 的固件段; 无精确匹配返回 None."""
         if self._image is None:
@@ -278,10 +262,6 @@ class SymLookupOps(SharedAttrs):
             if seg.vaddr <= addr < seg.vaddr + seg.memsz:
                 return seg
         return None
-
-    # ----------------------------------------------------------
-    #  代码地址校验
-    # ----------------------------------------------------------
 
     def _is_valid_code_va(self, addr: int) -> bool:
         """检查 *addr* 是否为合法代码地址 (canonical VA 或有效 PA).

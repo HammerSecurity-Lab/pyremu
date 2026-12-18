@@ -8,7 +8,7 @@ from pyremu.proto_diff.protocols.eth.fields import (
     register_transport_header,
     transport_offset,
 )
-from pyremu.proto_diff.protocols.udp.constants import UDP_PROTOCOL
+from pyremu.proto_diff.protocols.udp.consts import UDP_PROTOCOL
 
 UDP_HEADER_SIZE = 8
 

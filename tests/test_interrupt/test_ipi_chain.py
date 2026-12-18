@@ -37,10 +37,6 @@ from pyremu.platform import PlatformConfig
 from tests.conftest import make_test_emu
 from tests.hart_helpers import make_hart, make_pmp, set_mie, set_msip
 
-# ============================================================
-#  常量
-# ============================================================
-
 _IMSIC_M_BASE = 0x2400_0000
 
 # CSR addresses (RISC-V AIA spec)
@@ -48,11 +44,6 @@ _CSR_STOPEI = 0x15C
 _CSR_MTOPEI = 0x35C
 _CSR_MTOPI = 0xFB0
 _CSR_STOPI = 0xDB0
-
-
-# ============================================================
-#  IMSIC 单元级: 完整的 IPI 生命周期 (与 Rust imsic.rs 逻辑一致)
-# ============================================================
 
 
 class TestIpiLifecycle:
@@ -137,11 +128,6 @@ class TestIpiLifecycle:
         )
 
 
-# ============================================================
-#  跨 hart IPI (Python IMSIC 级别)
-# ============================================================
-
-
 class TestCrossHartIpi:
     """Cross-hart IPI delivery via IMSIC seteipnum."""
 
@@ -177,18 +163,11 @@ class TestCrossHartIpi:
             assert imsic.peek_topei(h, "S") == 0, f"Hart {h} unaffected"
 
 
-# ============================================================
-#  CSR 级别: hart.read_csr_by_name / write_csr_by_name
-# ============================================================
-
-
 class TestIpiCsrLevel:
     """Integration: hart CSR path for stopi / stopei / mtopi / mtopei.
 
     Native batch disabled by conftest.py -> CSR ops stay in Python.
     """
-
-    # ---- stopi (0xDB0, S-mode combined view) ----
 
     def test_stopi_read_after_ipi(self, make_aia_emu):
         """stopi (0xDB0) read -> IID=9 (SEI); write stopi to claim ->
@@ -269,8 +248,6 @@ class TestIpiCsrLevel:
         val = h.read_csr(_CSR_STOPI)
         assert val == 0, f"stopi with no interrupts should be 0, got {val}"
 
-    # ---- stopei (0x15C, IMSIC S-file only, auto-claim on read) ----
-
     def test_stopei_read_auto_claims(self, make_aia_emu):
         """stopei (0x15C) read auto-claims: second read returns 0."""
         emu = make_aia_emu(harts_num=1)
@@ -286,8 +263,6 @@ class TestIpiCsrLevel:
         v2 = h.read_csr(_CSR_STOPEI)
         assert v2 == 0, f"second stopei (auto-claimed): expected 0, got {v2}"
 
-    # ---- mtopi (0xFB0, M-mode combined view) ----
-
     def test_mtopi_read_after_mfile_ipi(self, make_aia_emu):
         """mtopi (0xFB0) sees IID=11 (MEI) for M-mode IPI (minor 3)."""
         emu = make_aia_emu(harts_num=1)
@@ -301,8 +276,6 @@ class TestIpiCsrLevel:
         val = h.read_csr(_CSR_MTOPI)
         iid = (val >> 16) & 0x7FF
         assert iid == 11, f"mtopi: expected IID=11 (MEI), got {iid}"
-
-    # ---- mtopei (0x35C, IMSIC M-file only, auto-claim on read) ----
 
     def test_mtopei_read_auto_claims(self, make_aia_emu):
         """mtopei (0x35C) read auto-claims IMSIC M-file."""
@@ -318,8 +291,6 @@ class TestIpiCsrLevel:
         assert v1 != 0
         v2 = h.read_csr(_CSR_MTOPEI)
         assert v2 == 0, "mtopei auto-claim: second read should be 0"
-
-    # ---- Integration: IPI -> trap ----
 
     def test_ipi_raises_seip_trap(self, make_aia_emu):
         """set_ip_number -> check_pending_interrupts fires for target hart."""
@@ -344,11 +315,6 @@ class TestIpiCsrLevel:
         assert (mcause & 0x7FFFFFFFFFFFFFFF) == 9, (
             f"mcause should be 9 (SEI), got {mcause}"
         )
-
-
-# ============================================================
-#  CSR 状态一致性 (eidelivery / eie / eip 通过 CSR 读写)
-# ============================================================
 
 
 class TestCsrStateConsistency:
@@ -395,11 +361,6 @@ class TestCsrStateConsistency:
         )
 
 
-# ============================================================
-#  DTB 布局验证: IMSIC 地址解码一致性
-# ============================================================
-
-
 class TestImsicAddressing:
     """IMSIC MMIO 地址解码: DTB reg 与 decode_imsic_addr 一致."""
 
@@ -433,11 +394,6 @@ class TestImsicAddressing:
                 f"S-file offset {off:#x} -> hart {hart_id}, expected {h}"
             )
             assert file_off == 0
-
-
-# ============================================================
-#  多 hart 间 IPI: Emulator 级投递与 trap 上下文
-# ============================================================
 
 
 class TestEmulatorIPI:

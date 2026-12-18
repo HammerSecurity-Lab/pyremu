@@ -68,7 +68,7 @@ fn check_op32_isa(exts: &IsaExtBits, func3: u8, func7: u8) -> bool {
 		(0b000, 0x04) | (0b010, 0x10) | (0b100, 0x10) | (0b110, 0x10) => {
 			exts.has(IsaExt::Zba)
 		}
-		(0b001, 0x30) | (0b101, 0x30) => exts.has(IsaExt::Zbb),
+		(0b001, 0x30) | (0b101, 0x30) | (0b100, 0x04) => exts.has(IsaExt::Zbb),
 		_ => true,
 	}
 }

@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
 
 from pyremu.defaults.boot import DEFAULT_INITRAMFS_BOOTARGS
 from pyremu.emu.hart import Hart
@@ -44,7 +43,11 @@ from pyremu.emu.wfi import WfiOps
 from pyremu.interrupt.fabric import InterruptFabric
 from pyremu.interrupt.irq_sink import DeviceIrqSink
 from pyremu.memory.assembly import create_bus
-from pyremu.nexus import FfiExtIrqCtx, kick_harts
+from pyremu.nexus import (
+    FfiExtIrqCtx,
+    HookContextBuilder,
+    kick_harts,
+)
 from pyremu.peripheral.assembly import DeviceSet
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from pyremu.preload.binaries import ImageKind, LoadedImage
@@ -66,12 +69,13 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
         """缺少时使用默认配置."""
         if not kwargs:
             return PlatformConfig.basic_machine()
-        periph_kw = {"clint_base": 0x0200_0000}
-        plat_kw: dict[str, Any] = {"periph": PeripheralConfig(**periph_kw)}
-        for field_name in PlatformConfig.__dataclass_fields__:
-            if field_name in kwargs:
-                plat_kw[field_name] = kwargs[field_name]
-        return PlatformConfig(**plat_kw)
+        raw_periph = kwargs.get("periph")
+        periph = (
+            raw_periph
+            if isinstance(raw_periph, PeripheralConfig)
+            else PeripheralConfig(clint_base=0x0200_0000)
+        )
+        return PlatformConfig.with_overrides(kwargs, periph=periph)
 
     def __init__(
         self,
@@ -152,6 +156,11 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
         # 加速执行引擎的状态, 由 NativeOps 与装配步骤共同建立.
         self._native = NativeState()
 
+        # 加速执行钩子构建器; None 表示不注册钩子.
+        self._hook_builder: HookContextBuilder | None = None
+        # 纯 Python 指令循环使用的追踪器; None 表示不追踪.
+        self._python_tracer = None
+
         # 断点地址表
         self._bp_addrs: list[int] = []
 
@@ -161,6 +170,19 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
     @property
     def config(self) -> PlatformConfig:
         return self._cfg
+
+    def set_hook(
+        self,
+        builder: HookContextBuilder | None,
+        python_tracer=None,
+    ) -> None:
+        """设置执行钩子构建器, 以及纯 Python 路径使用的追踪器."""
+        self._hook_builder = builder
+        self._python_tracer = python_tracer
+
+    def disable_native_execution(self) -> None:
+        """关闭原生批量执行, 使后续 run() 走纯 Python 指令循环."""
+        self._native.hart_states = None
 
     @property
     def peripherals(self) -> DeviceSet:
@@ -318,7 +340,7 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
             return
         if self._termio is not None:
             self._termio.stop()
-        for _kind, ops in self._native.device_ops:
+        for ops in self._native.device_ops:
             ops.stop()
         for dev in self.peripherals.stoppable:
             dev.stop()

@@ -7,7 +7,28 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class NativeDeviceOps(Protocol):
+    """可由加速执行引擎就地处理的设备操作接口.
+
+    ``kind`` 与 Rust 的 ``FFI_DEV_KIND_*`` 一致; ``ctx`` 为跨 FFI 传递的上下文
+    结构; ``build_ffi`` 在每轮编组前绑定共享中断上下文并返回上下文地址与
+    MMIO 基址. 其余方法对应执行边界上的宿主侧工作与资源释放.
+    """
+
+    kind: int
+    ctx: Any
+
+    def build_ffi(self, plic_ctx: int) -> tuple[int, int] | None: ...
+
+    def after_run(self) -> None: ...
+
+    def has_pending_event(self) -> bool: ...
+
+    def stop(self) -> None: ...
 
 
 @dataclass(slots=True)

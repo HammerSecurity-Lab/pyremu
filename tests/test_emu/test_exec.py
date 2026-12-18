@@ -93,9 +93,10 @@ class TestEmulatorExecution:
         # 写 CSR 后读取
         h.csrs["mtvec"].val = 0x378
         assert h.read_csr_by_name("mtvec") == 0x378
-        # mstatus: UXL 为只读派生位, 读出值为 0x1800 加上 UXL=2
+        # mstatus: UXL 与 SXL 为只读派生位, 读出值含两个字段的 2
         h.csrs["mstatus"].val = 0x1800
-        assert h.read_csr_by_name("mstatus") == 0x1800 | (2 << 32)
+        expected = 0x1800 | (2 << 32) | (2 << 34)
+        assert h.read_csr_by_name("mstatus") == expected
         # 不存在 -> 0
         assert h.read_csr_by_name("nonexistent") == 0
 

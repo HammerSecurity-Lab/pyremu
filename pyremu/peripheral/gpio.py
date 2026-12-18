@@ -48,8 +48,6 @@ class GPIO(Device):
         self._bank.set_read_hook("input_val", self._read_input_val)
         self._input_val: int = 0  # 外部驱动值
 
-    # ---- 公开方法 (模拟外部引脚) ----
-
     def set_pin(self, pin: int, high: bool) -> None:
         """设置外部引脚电平 (模拟外部设备驱动)."""
         if not (0 <= pin < self._pin_count):
@@ -78,8 +76,6 @@ class GPIO(Device):
     @property
     def pin_count(self) -> int:
         return self._pin_count
-
-    # ---- Device 接口 ----
 
     def read(
         self,

@@ -8,11 +8,13 @@
 //! 布局约束: 每个结构体在 Python 侧都有 ctypes 镜像, 两侧必须逐字段一致,
 //! 否则 Rust 在错误的偏移处读取字段而引发段错误.
 
+use crate::hook::FfiHookCtx;
 use crate::state::HartState;
 
 mod consts;
 mod interrupt;
 mod mem;
+mod pci;
 mod serial;
 mod spi;
 mod uart;
@@ -22,6 +24,7 @@ mod watchdog;
 pub use consts::*;
 pub use interrupt::*;
 pub use mem::*;
+pub use pci::*;
 pub use serial::*;
 pub use spi::*;
 pub use uart::*;
@@ -69,6 +72,8 @@ pub struct FfiHartCtx {
 	pub instr_group: *mut InstrToBeExec,
 	pub stop_flag: *const u8,
 	pub ext_irq: *mut FfiExtIrqCtx,
+	/// 通用执行钩子上下文; 为空表示不启用钩子.
+	pub hook: *const FfiHookCtx,
 }
 
 /// 跨 FFI 边界的设备登记项.

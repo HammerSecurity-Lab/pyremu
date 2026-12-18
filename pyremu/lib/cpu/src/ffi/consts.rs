@@ -10,3 +10,4 @@ pub const FFI_DEV_KIND_PLIC: u64 = 3;
 pub const FFI_DEV_KIND_WATCHDOG: u64 = 4;
 pub const FFI_DEV_KIND_SERIAL: u64 = 5;
 pub const FFI_DEV_KIND_SPI: u64 = 6;
+pub const FFI_DEV_KIND_PCI_ECAM: u64 = 7;

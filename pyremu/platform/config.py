@@ -12,27 +12,31 @@ from typing import Any, TYPE_CHECKING
 import yaml
 
 from pyremu import configs_gen
-from pyremu.check_configs import check_limits, DevRange, parse_dev_range
-from pyremu.platform.chip_config import periph_from_chip
+from pyremu.check_configs import (
+    AddrSpaceKind,
+    check_limits,
+    DevAddrAttrs,
+    DevAddrSpace,
+    parse_dev_range,
+    validate_addr_spaces,
+)
+from pyremu.interrupt.plic import plic_mem_range
+from pyremu.platform.chip_config import ChipPeripheralConfig
 from pyremu.platform.specs import DEVICE_SPECS
-from pyremu.platform.types import InterruptMode, PeripheralConfig
+from pyremu.platform.types import (
+    DeviceExposure,
+    DeviceKind,
+    InterruptMode,
+    MmioSlot,
+    PeripheralConfig,
+)
+from pyremu.utils.cast import cast_int, cast_str
 
 if TYPE_CHECKING:
     from pyremu.utils.dev_tree.passes.walk_dts import ChipDt
 
 
-def default_reserved_memory_ranges() -> list[tuple[int, int]]:
-    """平台默认保留的固件映像区与飞地内存池."""
-    return [
-        (
-            configs_gen.FW_RESERVED_MEM_BASE,
-            configs_gen.FW_RESERVED_MEM_SIZE,
-        ),
-        (configs_gen.RESERVED_MEM_BASE, configs_gen.RESERVED_MEM_SIZE),
-    ]
-
-
-@dataclass
+@dataclass(slots=True)
 class PlatformConfig:
     """模拟平台完整配置.
 
@@ -65,10 +69,19 @@ class PlatformConfig:
 
     # DTB /reserved-memory no-map 区域列表.
     # 默认值经 mk/memory-defs.mk 生成 pyremu/configs_gen.py 注入.
-    reserved_memory_ranges: list[tuple[int, int]] = field(
-        default_factory=default_reserved_memory_ranges
-    )
+    reserved_memory_ranges: list[tuple[int, int]] | None = None
     periph: PeripheralConfig = field(default_factory=PeripheralConfig)
+
+    @staticmethod
+    def default_reserved_memory_ranges() -> list[tuple[int, int]]:
+        """平台默认保留的固件映像区与飞地内存池."""
+        return [
+            (
+                configs_gen.FW_RESERVED_MEM_BASE,
+                configs_gen.FW_RESERVED_MEM_SIZE,
+            ),
+            (configs_gen.RESERVED_MEM_BASE, configs_gen.RESERVED_MEM_SIZE),
+        ]
 
     def __post_init__(self) -> None:
         """编译期 AIA 开关: PYREMU_AIA=1 时强制启用 IMSIC+APLIC.
@@ -77,6 +90,8 @@ class PlatformConfig:
         覆盖, 显式指定 AIA 的预设不受影响. 任何构造路径
         均经由此处统一解析, 故 Emulator 无需再对 interrupt_mode 做二次判断.
         """
+        if self.reserved_memory_ranges is None:
+            self.reserved_memory_ranges = self.default_reserved_memory_ranges()
         if (
             configs_gen.PYREMU_AIA
             and self.interrupt_mode == InterruptMode.LEGACY
@@ -95,7 +110,7 @@ class PlatformConfig:
         self.validate()
 
     def validate(self) -> None:
-        """检查配置取值与设备区间, 冲突的设备区间就地重新分配.
+        """检查配置取值与设备地址空间, 冲突的地址空间就地重新分配.
 
         构造时调用一次; 调用方在修改 ``periph`` 的基址之后可再次调用, 使
         ``Emulator`` 装配前拿到一致的布局. 重新分配过的基址写回本配置.
@@ -103,8 +118,8 @@ class PlatformConfig:
         self._check_limits()
         self._check_slot_names()
         self.periph.validate()
-        self._apply_dev_ranges()
-        self._check_overlap()
+        self._apply_addr_spaces()
+        validate_addr_spaces(self.addr_spaces())
 
     def _check_slot_names(self) -> None:
         """每个 MMIO 槽位的名字唯一, 且不与单实例外设的区间名相同.
@@ -126,46 +141,82 @@ class PlatformConfig:
             harts_num=self.harts_num,
         )
 
-    def _dev_ranges(self) -> list[DevRange]:
-        """按当前配置给出 RAM、引导只读存储器与各设备的地址区间.
-
-        单实例外设的区间名与其基址字段同名去掉 ``_base`` 后缀, 多实例设备取
-        槽位名; 重新分配时据此写回. 基址取 0 的设备不参与, 与注册规则一致.
-        """
-        ranges = [DevRange("ram", self.ram_base, self.ram_size, is_fixed=True)]
-        if self.rom_base:
-            ranges.append(
-                DevRange("rom", self.rom_base, self.rom_size, is_fixed=True)
+    def addr_spaces(self) -> tuple[DevAddrSpace, ...]:
+        """返回当前配置的完整设备地址空间集合, 按基址升序排列."""
+        spaces: list[DevAddrSpace] = [
+            DevAddrSpace(
+                name="ram",
+                kind=AddrSpaceKind.MAIN_MEMORY,
+                base_addr=self.ram_base,
+                size=self.ram_size,
+                owner="platform",
+                attrs=DevAddrAttrs(is_cacheable=True),
+                is_fixed=True,
             )
-        for spec in DEVICE_SPECS:
-            entry = spec.dev_range(self)
-            if entry is not None:
-                ranges.append(entry)
-        for slot in self.periph.slots:
-            if slot.base == 0:
-                continue
-            ranges.append(
-                DevRange(
-                    slot.name,
-                    slot.base,
-                    slot.size,
-                    align=slot.align,
+        ]
+        if self.rom_base:
+            spaces.append(
+                DevAddrSpace(
+                    name="rom",
+                    kind=AddrSpaceKind.BOOT_ROM,
+                    base_addr=self.rom_base,
+                    size=self.rom_size,
+                    owner="platform",
+                    is_fixed=True,
                 )
             )
-        return ranges
+        for spec in DEVICE_SPECS:
+            space = spec.addr_space(self)
+            if space is not None:
+                spaces.append(space)
+        spaces.extend(
+            self._slot_addr_space(slot)
+            for slot in self.periph.slots
+            if slot.base
+        )
+        return tuple(
+            sorted(spaces, key=lambda space: (space.base_addr, space.name))
+        )
 
-    def _apply_dev_ranges(self) -> None:
-        """检查设备区间是否冲突; 冲突者重新分配并把新基址写回配置."""
-        ranges = self._dev_ranges()
+    def _slot_addr_space(self, slot: MmioSlot) -> DevAddrSpace:
+        kind = (
+            AddrSpaceKind.PCIE_ECAM
+            if slot.kind is DeviceKind.PCI_HOST_BRIDGE
+            else AddrSpaceKind.PLATFORM_MMIO
+        )
+        attrs = slot.attrs
+        is_private = slot.exposure is DeviceExposure.PRIVATE
+        if is_private and not attrs.is_firmware_only:
+            attrs = replace(attrs, is_firmware_only=True)
+        return DevAddrSpace(
+            name=slot.name,
+            kind=kind,
+            base_addr=slot.base,
+            size=slot.size,
+            align=slot.align,
+            owner=slot.kind.value,
+            attrs=attrs,
+        )
+
+    def _apply_addr_spaces(self) -> None:
+        """把冲突的地址空间重新分配, 并把新基址写回配置或槽位."""
+        spaces = self.addr_spaces()
+        ranges = [space.to_dev_range() for space in spaces]
         resolved = parse_dev_range(ranges)
+        slot_names = {slot.name for slot in self.periph.slots}
         moved_slots: dict[str, int] = {}
-        for wanted, got in zip(ranges, resolved, strict=True):
-            if wanted.base_addr == got.base_addr:
+        for space, got in zip(spaces, resolved, strict=True):
+            if space.base_addr == got.base_addr:
                 continue
-            if any(slot.name == wanted.name for slot in self.periph.slots):
-                moved_slots[wanted.name] = got.base_addr
+            if space.kind in (
+                AddrSpaceKind.MAIN_MEMORY,
+                AddrSpaceKind.BOOT_ROM,
+            ):
+                continue
+            if space.name in slot_names:
+                moved_slots[space.name] = got.base_addr
             else:
-                setattr(self.periph, f"{wanted.name}_base", got.base_addr)
+                self.periph.set_device_base(space.name, got.base_addr)
         if moved_slots:
             self.periph.slots = tuple(
                 replace(slot, base=moved_slots[slot.name])
@@ -174,28 +225,25 @@ class PlatformConfig:
                 for slot in self.periph.slots
             )
 
-    def _check_overlap(self) -> None:
-        """断言 RAM、引导只读存储器与启动地址寄存器的地址范围两两不重叠.
-
-        外设由 Bus.add_device 在注册时与全部已注册的地址范围一并校验.
-        """
-        addr_ranges = [("RAM", self.ram_base, self.ram_size)]
-        if self.rom_base:
-            addr_ranges.append(("引导只读存储器", self.rom_base, self.rom_size))
-        if self.periph.boot_addr_base:
-            addr_ranges.append(
-                (
-                    "启动地址寄存器",
-                    self.periph.boot_addr_base,
-                    self.periph.boot_addr_size,
-                )
+    def device_window_size(self, name: str) -> int:
+        """返回随平台参数变化的设备窗口字节数."""
+        if name == "watchdog":
+            return self.harts_num * 0x10
+        if name == "plic":
+            return plic_mem_range(2 * max(1, self.harts_num))
+        if name == "imsic_m":
+            power = (
+                (self.harts_num - 1).bit_length() if self.harts_num > 1 else 0
             )
-        for index, (name_a, base_a, size_a) in enumerate(addr_ranges):
-            for name_b, base_b, size_b in addr_ranges[index + 1 :]:
-                assert base_a + size_a <= base_b or base_a >= base_b + size_b, (
-                    f"{name_a} [0x{base_a:x}, 0x{base_a + size_a:x}) 与 "
-                    f"{name_b} [0x{base_b:x}, 0x{base_b + size_b:x}) 重叠"
-                )
+            bits = (
+                self.periph.imsic_geilen.bit_length()
+                if self.periph.imsic_geilen
+                else 0
+            )
+            return (1 + (1 << bits)) * (1 << power) * 0x1000
+        if name == "boot_addr":
+            return self.periph.boot_addr_size
+        raise KeyError(name)
 
     @classmethod
     def from_chip(
@@ -218,7 +266,7 @@ class PlatformConfig:
             pmp_entries=chip.pmp_entries or configs_gen.PMP_ENTRIES,
             timebase_freq=chip.timebase_freq or configs_gen.TIMER_FREQ,
             isa=chip.isa or configs_gen.ISA,
-            periph=periph_from_chip(chip, is_aia=is_aia),
+            periph=ChipPeripheralConfig.from_chip(chip, is_aia=is_aia),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -247,23 +295,96 @@ class PlatformConfig:
         cls,
         d: dict[str, Any],
     ) -> PlatformConfig:
-        """从嵌套字典构建模拟器配置.
-
-        ``periph`` 子字典映射到 PeripheralConfig 字段,
-        其余键映射到 PlatformConfig 字段.
-        """
+        """从嵌套字典构建模拟器配置."""
+        if not isinstance(d, dict):
+            raise ValueError("平台配置须为映射")
         periph = PeripheralConfig.from_dict(d.get("periph", {}))
+        raw_mode = d.get("interrupt_mode", InterruptMode.LEGACY.value)
+        interrupt_mode = (
+            raw_mode
+            if isinstance(raw_mode, InterruptMode)
+            else InterruptMode(cast_str(raw_mode))
+        )
+        raw_ranges = d.get(
+            "reserved_memory_ranges",
+            cls.default_reserved_memory_ranges(),
+        )
+        if not isinstance(raw_ranges, (list, tuple)):
+            raise ValueError("reserved_memory_ranges 须为序列")
+        reserved_ranges: list[tuple[int, int]] = []
+        for entry in raw_ranges:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                raise ValueError("reserved_memory_ranges 的每项须为二元组")
+            reserved_ranges.append((cast_int(entry[0]), cast_int(entry[1])))
+        raw_disk = d.get("disk_image")
+        disk_image = None if raw_disk is None else cast_str(raw_disk)
+        return cls(
+            harts_num=cast_int(d.get("harts_num", configs_gen.NUM_HARTS)),
+            ram_size=cast_int(d.get("ram_size", configs_gen.RAM_SIZE)),
+            ram_base=cast_int(d.get("ram_base", configs_gen.RAM_BASE)),
+            rom_base=cast_int(d.get("rom_base", configs_gen.ROM_BASE)),
+            rom_size=cast_int(d.get("rom_size", configs_gen.ROM_SIZE)),
+            prog_cnt=cast_int(d.get("prog_cnt", configs_gen.PROG_CNT)),
+            l2_size=cast_int(d.get("l2_size", configs_gen.L2_SIZE)),
+            isa=cast_str(d.get("isa", configs_gen.ISA)),
+            timebase_freq=cast_int(
+                d.get("timebase_freq", configs_gen.TIMER_FREQ)
+            ),
+            pmp_entries=cast_int(d.get("pmp_entries", configs_gen.PMP_ENTRIES)),
+            interrupt_mode=interrupt_mode,
+            disk_image=disk_image,
+            reserved_memory_ranges=reserved_ranges,
+            periph=periph,
+        )
 
-        plat_fields = set(cls.__dataclass_fields__) - {"periph"}
-        plat_kw: dict[str, Any] = {
-            k: v for k, v in d.items() if k in plat_fields
-        }
-        # 枚举转换: interrupt_mode 从 string 反序列化
-        if "interrupt_mode" in plat_kw and isinstance(
-            plat_kw["interrupt_mode"], str
-        ):
-            plat_kw["interrupt_mode"] = InterruptMode(plat_kw["interrupt_mode"])
-        return cls(periph=periph, **plat_kw)
+    @classmethod
+    def with_overrides(
+        cls,
+        overrides: dict[str, Any],
+        periph: PeripheralConfig | None = None,
+    ) -> PlatformConfig:
+        """构造带字段覆盖的平台配置, 供 Emulator 的简化构造入口使用."""
+        raw_mode = overrides.get("interrupt_mode", InterruptMode.LEGACY)
+        interrupt_mode = (
+            raw_mode
+            if isinstance(raw_mode, InterruptMode)
+            else InterruptMode(cast_str(raw_mode))
+        )
+        raw_ranges = overrides.get("reserved_memory_ranges")
+        if raw_ranges is None:
+            reserved_ranges = cls.default_reserved_memory_ranges()
+        elif isinstance(raw_ranges, (list, tuple)):
+            reserved_ranges = []
+            for entry in raw_ranges:
+                if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                    raise ValueError("reserved_memory_ranges 的每项须为二元组")
+                reserved_ranges.append((cast_int(entry[0]), cast_int(entry[1])))
+        else:
+            raise ValueError("reserved_memory_ranges 须为序列")
+        raw_disk = overrides.get("disk_image")
+        disk_image = None if raw_disk is None else cast_str(raw_disk)
+        return cls(
+            harts_num=cast_int(
+                overrides.get("harts_num", configs_gen.NUM_HARTS)
+            ),
+            ram_size=cast_int(overrides.get("ram_size", configs_gen.RAM_SIZE)),
+            ram_base=cast_int(overrides.get("ram_base", configs_gen.RAM_BASE)),
+            rom_base=cast_int(overrides.get("rom_base", configs_gen.ROM_BASE)),
+            rom_size=cast_int(overrides.get("rom_size", configs_gen.ROM_SIZE)),
+            prog_cnt=cast_int(overrides.get("prog_cnt", configs_gen.PROG_CNT)),
+            l2_size=cast_int(overrides.get("l2_size", configs_gen.L2_SIZE)),
+            isa=cast_str(overrides.get("isa", configs_gen.ISA)),
+            timebase_freq=cast_int(
+                overrides.get("timebase_freq", configs_gen.TIMER_FREQ)
+            ),
+            pmp_entries=cast_int(
+                overrides.get("pmp_entries", configs_gen.PMP_ENTRIES)
+            ),
+            interrupt_mode=interrupt_mode,
+            disk_image=disk_image,
+            reserved_memory_ranges=reserved_ranges,
+            periph=periph if periph is not None else PeripheralConfig(),
+        )
 
     @classmethod
     def from_json(
@@ -292,7 +413,6 @@ class PlatformConfig:
         with open(path, "r") as fh:
             return cls.from_dict(yaml.safe_load(fh))
 
-    # ---- 预设平台 ----
     @classmethod
     def sifive_u54(cls) -> PlatformConfig:
         """SiFive Freedom U54 风格布局.
@@ -343,3 +463,6 @@ class PlatformConfig:
         cfg = cls.basic_machine()
         cfg.interrupt_mode = InterruptMode.AIA
         return cfg
+
+
+__all__ = ["PlatformConfig"]

@@ -14,6 +14,7 @@ from bsp.trig_proto import (
     EndpointImage,
     UnsupportedDeploymentError,
 )
+from bsp.trig_proto.args import parse_launch_args
 from bsp.trig_proto.config import EndpointAddressing
 from bsp.trig_proto.deploy import build_launch_command
 from bsp.trig_proto.types import LaunchOptions
@@ -124,6 +125,19 @@ def test_launch_command_carries_snapshot_dir(tmp_path: Path) -> None:
     assert command[index + 1] == str(snapshot_dir)
 
 
+def test_launch_command_carries_trace_output(tmp_path: Path) -> None:
+    image = _image("linux", tmp_path)
+    trace_path = tmp_path / "traces" / "tx.trace"
+    command = build_launch_command(
+        image,
+        "tx",
+        tmp_path / "broker.sock",
+        LaunchOptions(trace_path=trace_path),
+    )
+    index = command.index("--trace-output")
+    assert command[index + 1] == str(trace_path)
+
+
 def test_linux_launch_commands_use_roles(tmp_path: Path) -> None:
     deployment = Deployment(
         _image("linux", tmp_path),
@@ -133,3 +147,19 @@ def test_linux_launch_commands_use_roles(tmp_path: Path) -> None:
     assert sender[sender.index("--role") + 1] == "tx"
     assert receiver[receiver.index("--role") + 1] == "rx"
     assert sender[sender.index("--link") + 1] == str(tmp_path / "broker.sock")
+
+
+def test_parse_launch_args_sets_trace_output(tmp_path: Path) -> None:
+    trace_path = tmp_path / "traces" / "rx.trace"
+    endpoint_launch, link = parse_launch_args(
+        [
+            "--role",
+            "rx",
+            "--initrd",
+            str(tmp_path / "initrd"),
+            "--trace-output",
+            str(trace_path),
+        ]
+    )
+    assert link is None
+    assert endpoint_launch.trace_path == trace_path

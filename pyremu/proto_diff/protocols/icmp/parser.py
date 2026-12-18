@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.protocols.icmp.constants import (
+from pyremu.proto_diff.protocols.icmp.consts import (
     ICMP_PROTOCOL,
     ICMPV6_PROTOCOL,
 )

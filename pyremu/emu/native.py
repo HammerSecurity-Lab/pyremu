@@ -25,6 +25,7 @@ from pyremu.nexus import (
     InstrToBeExec,
     InterruptRunConfig,
     MemRunConfig,
+    PciEcamInfo,
     PlicInfo,
     PmpInfo,
     run_parallel,
@@ -37,11 +38,11 @@ from pyremu.nexus import (
 )
 from pyremu.nexus.hart_ffi import ExitReason
 from pyremu.nexus.mem import RomInfo
-from pyremu.nexus.peripheral import (
-    FFI_DEV_KIND_SERIAL,
-    FFI_DEV_KIND_SPI,
-)
 from pyremu.nexus.peripheral.virtio import VIRTIO_MAX_QUEUES
+from pyremu.peripheral.pci import PciHostBridge
+from pyremu.peripheral.spi.master import SpiMaster
+from pyremu.peripheral.uart.serial_port import SerialPortUART
+from pyremu.peripheral.virtio.blk import VirtIOBlock
 from pyremu.peripheral.virtio.net import VirtIONet
 from pyremu.utils.mask import mask64
 
@@ -62,7 +63,7 @@ class NativeOps:
         try:
             advance = hart.exec_instr(instr)
         except NotImplementedError, MemoryAccessError:
-            hart.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
+            hart.deliver_trap(TrapType.IllInstr, tval=instr)
             advance = 0
         if advance != 0 and hart.pc == saved_pc:
             hart.pc = mask64(hart.pc + advance)
@@ -96,7 +97,7 @@ class NativeOps:
         instr = int.from_bytes(instr_bytes, "little", signed=False)
         if instr == 0:
             # 全零编码为非法指令, 不能按 0 条指令跳过.
-            hart.deliver_trap(TrapType.IllInstr, tval=0, is_interrupt=False)
+            hart.deliver_trap(TrapType.IllInstr, tval=0)
             return 1
         return self._handle_native_sys_exit(hart, instr)
 
@@ -149,7 +150,7 @@ class NativeOps:
                     windows=windows,
                     rom=rom,
                     uart=uart_info,
-                    extra_ops=tuple(self._native.device_ops),
+                    native_ops=tuple(self._native.device_ops),
                     virtio=virtio_info,
                     plic=plic_info,
                     watchdog_timeout_ns=self._watchdog_timeout_ns(),
@@ -158,6 +159,7 @@ class NativeOps:
                     clint=clint_info,
                     ext_irq=self._native_ext_irq,
                 ),
+                hook=self._hook_builder,
             )
         )
 
@@ -171,8 +173,7 @@ class NativeOps:
         uart = self.peripherals.get("uart")
         fifo_empty = uart is not None and len(uart._rx_fifo) == 0
         devices_empty = all(
-            not ops.has_pending_event()
-            for _kind, ops in self._native.device_ops
+            not ops.has_pending_event() for ops in self._native.device_ops
         )
         if ring_empty and fifo_empty and devices_empty:
             self._native_ext_irq.pending = 0
@@ -200,6 +201,10 @@ class NativeOps:
         self._advance_mcycle()
         self._native_unmarshall_virtio(virtio_ffi, virtio_info)
 
+        # 退出指令由 Python 执行; 先把本批已执行的指令数计入 minstret, 使
+        # 退出指令读取计数器时看到批内进度.
+        for hart in self.harts:
+            self._sync_hart_instret(hart)
         all_exec_cnt = self._native_handle_exit(result, result.total_instrs)
         if self.peripherals.get("virtio_blk") is not None:
             self.peripherals.get("virtio_blk").clear_notify_served()
@@ -422,10 +427,12 @@ class NativeOps:
         self._native.device_ops = []
         for name in self.peripherals:
             port = self.peripherals[name]
-            if hasattr(port, "set_rx_handler"):
+            if isinstance(port, SerialPortUART):
                 self._init_serial_ops(port)
-            elif hasattr(port, "native_radio"):
+            elif isinstance(port, SpiMaster):
                 self._init_spi_ops(port)
+            elif isinstance(port, PciHostBridge):
+                self._init_pci_ops(port)
 
     def _init_serial_ops(self, port) -> None:
         """登记串行外设串口的发送环形缓冲区与接收入口."""
@@ -434,7 +441,7 @@ class NativeOps:
             return
         info = SerialPortInfo(port, self._native_ext_irq, self.wake)
         info.attach()
-        self._native.device_ops.append((FFI_DEV_KIND_SERIAL, info))
+        self._native.device_ops.append(info)
 
     def _init_spi_ops(self, port) -> None:
         """登记 SPI 主控制器与 AT86RF230 的收发状态与发送帧环形缓冲区."""
@@ -446,11 +453,17 @@ class NativeOps:
             return
         info = SpiMasterInfo(port, radio, self._native_ext_irq, self.wake)
         info.attach()
-        self._native.device_ops.append((FFI_DEV_KIND_SPI, info))
+        self._native.device_ops.append(info)
+
+    def _init_pci_ops(self, bridge: PciHostBridge) -> None:
+        """登记 PCIe ECAM 主机桥的共享配置空间上下文."""
+        if bridge.base_addr == 0:
+            return
+        self._native.device_ops.append(PciEcamInfo(bridge))
 
     def _native_service_devices(self) -> None:
         """取出引擎写入的发送字节, 并在接收缓冲区有空位时恢复投递."""
-        for _kind, ops in self._native.device_ops:
+        for ops in self._native.device_ops:
             ops.after_run()
 
     def _native_marshall_uart(self) -> UartInfo:
@@ -493,8 +506,6 @@ class NativeOps:
             return
         self._termio.drain_tx_logs()
 
-    # ---- virtio-blk 的状态复制与结果同步 ----
-
     def _native_marshall_virtio(self) -> tuple[VirtIOInfo, ...]:
         """构造全部 virtio 设备的运行时 MMIO 寄存器状态.
 
@@ -506,7 +517,9 @@ class NativeOps:
         infos: list[VirtIOInfo] = []
         for name in self.peripherals:
             device = self.peripherals[name]
-            if not hasattr(device, "mmio") or device.base_addr == 0:
+            if not isinstance(device, (VirtIONet, VirtIOBlock)):
+                continue
+            if device.base_addr == 0:
                 continue
             mmio = device.mmio
             queues = tuple(
@@ -603,7 +616,7 @@ class NativeOps:
             return
         ffi.notify_pending = 0
         # 块设备在此分批处理队列; 网卡通知由随后重放的存储指令交给设备处理.
-        if hasattr(device, "mark_notify_served"):
+        if isinstance(device, VirtIOBlock):
             self._drain_virtio_blk_notify(device, ffi)
 
     def _drain_virtio_blk_notify(self, device, ffi) -> None:
@@ -642,6 +655,9 @@ class NativeOps:
             all_exec_cnt += self._handle_native_sys_exit(
                 exit_hart, result.exit_instr
             )
+            # 退回 Python 执行的指令不计入本 hart 的指令数, 写入 minstret 的
+            # 抑制标记不会在同步时被消费.
+            exit_hart._instret_suppress = False
         elif result.exit_reason == ExitReason.NOT_MAINRAM:
             all_exec_cnt += self._native_exec_outside_ram_fetch(exit_hart)
         elif result.exit_reason == ExitReason.TRAP:

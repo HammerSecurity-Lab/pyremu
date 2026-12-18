@@ -1,5 +1,5 @@
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 #[path = "../src/prim/mod.rs"]
 mod prim;

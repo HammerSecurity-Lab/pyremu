@@ -9,8 +9,8 @@
 
 #![allow(dead_code)]
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 #[path = "../src/syscall/errno.rs"]
 mod errno;

@@ -5,7 +5,7 @@
 ## Context
 
 [rvdbg 调试器](../../pyremu/debug/) 与被调试的 `Emulator` 处于同一进程:
-[pyremu/debug/cli.py](../../pyremu/debug/cli.py) 解析参数、装载固件并启动 REPL,
+[pyremu/debug/cli/](../../pyremu/debug/cli/) 解析参数、装载固件并启动 REPL,
 各操作类直接读写 `Emulator` 持有的 hart、`Bus`、中断控制器与符号表。
 [pyremu/emulator.py](../../pyremu/emulator.py) 是纯执行引擎,
 [pyremu/emu/run.py](../../pyremu/emu/run.py) 的 `run()` 负责连续执行,
@@ -86,7 +86,7 @@
 ```
 pyremu/debug/                  # 命令层与显示层, 与目标位置无关
   backend.py                   # TargetBackend 接口与请求、响应数据类型
-  cli.py                       # 参数解析, 不导入 pyremu.sock 与 Emulator
+  cli/                         # 参数解析, 不导入 pyremu.sock 与 Emulator
   dispatch.py, reg.py, mem.py, ...   # 现有命令模块, 经 backend 访问目标
   local/                       # 本地模式
     backend.py                 # LocalBackend, 直接持有 Emulator
@@ -296,7 +296,7 @@ tcpip 模块, 这些层在 pyremu 内没有实现与状态.
     `Z`/`z`、`s`、`c`、`C`、`vCont` 映射到 `msg.py` 的同一组消息;
     `features.py` 给出 `qXfer:features` 与 `qXfer:memory-map` 的 XML. 多 hart
     映射为 GDB 的线程。调试服务与传输不随协议修改。
-11. 故障注入与资源验证。`tests/test_remote/` 覆盖半帧、多帧拼接、非法长度、
+11. 故障注入与资源验证。`tests/test_remote_debug.py` 覆盖半帧、多帧拼接、非法长度、
     校验和错误、未知操作码、握手版本不符、令牌错误、执行中断开、重复请求编号
     与队列满; 对两种适配器的增量解码与分帧差异增加用例, 并对编解码增加随机
     字节输入的边界用例。每个用例结束比较 `/proc/self/fd` 的条目数, 确认监听
@@ -325,7 +325,7 @@ tcpip 模块, 这些层在 pyremu 内没有实现与状态.
 | pyremu/debug/bins.py | 映像与物理地址范围经后端 |
 | pyremu/debug/disk.py | 磁盘映像摘要由客户端解析, 路径由后端给出 |
 | pyremu/debug/sym/ | 符号索引留在客户端, 模块元数据与内存读取经后端 |
-| pyremu/debug/cli.py | 增加 `--connect`、`--listen` 与令牌参数, 不导入套接字模块 |
+| pyremu/debug/cli/ | 增加 `--connect`、`--listen` 与令牌参数, 不导入套接字模块 |
 | pyremu/debugger.py | 按参数选择本地、远程与监听模式 |
 | pyremu/sock/errors.py | 新增错误码与 SockError |
 | pyremu/sock/frame/layout.py | 新增帧头、长度与校验码的字节布局 |
@@ -345,7 +345,7 @@ tcpip 模块, 这些层在 pyremu 内没有实现与状态.
 | pyremu/sock/rdp/gdb/features.py | 后续阶段新增 qXfer 的目标描述 XML |
 | pyremu/emulator.py | 提供执行状态查询, 不改变 `notify_processor()` 语义 |
 | tests/test_sock.py | 新增帧与安全配置用例 |
-| tests/test_remote/ | 新增协议、服务、传输与回环集成用例 |
+| tests/test_remote_debug.py | 新增协议、服务、传输与回环集成用例 |
 | tests/test_dbg/ | 本地模式经后端后的行为回归 |
 
 ## 依赖与前置
@@ -357,7 +357,7 @@ tcpip 模块, 这些层在 pyremu 内没有实现与状态.
   映射。
 - 模式包与 `pyremu/sock` 的依赖方向由静态用例检查, 与
   [tests/test_ops/test_cyclic_deps.py](../../tests/test_ops/test_cyclic_deps.py)
-  检查 `generic_ops` 的做法相同。
+  检查 `nexus` 的做法相同。
 - 快照与回滚在首版只支持目标侧快照句柄: 客户端取得句柄、按句柄回滚, 不传输
   整份内存副本。该选择取决于 `HartSnapshot` 与内存变更表的大小, 实施前需按
   实际固件测量。

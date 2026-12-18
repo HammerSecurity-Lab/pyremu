@@ -88,8 +88,6 @@ class At86rf230(SpiSlave):
         self._frame_pos = 0
         self._cmd: int | None = None
 
-    # ---- 与链路的接口 ----
-
     def set_transmit(
         self,
         transmit: Callable[[bytes], None] | None,
@@ -184,8 +182,6 @@ class At86rf230(SpiSlave):
         """当前挂起的中断位."""
         return self._irq_status
 
-    # ---- SPI 从设备接口 ----
-
     def select(self) -> None:
         self._cmd = None
         self._frame_pos = 0
@@ -199,8 +195,6 @@ class At86rf230(SpiSlave):
 
     def deselect(self) -> None:
         self._cmd = None
-
-    # ---- SPI 事务 ----
 
     def _transfer_data(self, mosi: int) -> int:
         command = self._cmd
@@ -231,8 +225,6 @@ class At86rf230(SpiSlave):
         value = self._frame[self._frame_pos]
         self._frame_pos += 1
         return value
-
-    # ---- 寄存器语义 ----
 
     def _read_reg(self, address: int) -> int:
         if address == RG_TRX_STATUS:
@@ -289,8 +281,6 @@ class At86rf230(SpiSlave):
                 self._transmit(psdu)
         self._frame.clear()
         self._frame_pos = 0
-
-    # ---- 中断 ----
 
     def _raise_irq(self, bit: int) -> None:
         self._irq_status |= bit

@@ -3,7 +3,7 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
-use crate::constants::{CHUNK_2M_SIZE, ENCLAVE_MAN_VA_START};
+use crate::consts::{CHUNK_2M_SIZE, ENCLAVE_MAN_VA_START};
 use crate::paging::Pte;
 
 #[derive(Debug, Clone, Copy)]
@@ -181,7 +181,7 @@ pub fn init_context(
 		(*ptr).data_pa = boot_pa + CHUNK_2M_SIZE;
 		(*ptr).granted_end_pa = granted_end_pa;
 		(*ptr).enclave_module_load_va = enclave_module_load_va;
-		(*ptr).time_quota = crate::constants::TIME_QUOTA;
+		(*ptr).time_quota = crate::consts::TIME_QUOTA;
 		// 其余字段 = 0 (umode_heap_top, smode_pool, ticks_consumed, shared_buffer, ...)
 		// BSS 已保证全零, 无需显式清零
 	});

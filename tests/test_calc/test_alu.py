@@ -103,8 +103,6 @@ class TestAluEdgeCases:
     INT64_MIN = 0x8000_0000_0000_0000
     UINT64_MAX = 0xFFFF_FFFF_FFFF_FFFF
 
-    # -- helpers --
-
     @pytest.fixture
     def h(self):
         bus = Bus(ram_size=0x10000, ram_base=0x80000000)
@@ -129,17 +127,14 @@ class TestAluEdgeCases:
         instr = r_type(0b0110011, rd, pack_funct(funct7, funct3), src_regs)
         return TestAluEdgeCases._exec(hart, instr)
 
-    # ============================================================
-    #  shift by 64 -- shamt[5:0] = 0, same as shift by 0
-    # ============================================================
-
-    # fmt: off
-    @pytest.mark.parametrize("funct6,funct3,desc", [
-        (0b000000, 0b001, "SLLI"),
-        (0b000000, 0b101, "SRLI"),
-        (0b010000, 0b101, "SRAI"),
-    ])
-    # fmt: on
+    @pytest.mark.parametrize(
+        "funct6,funct3,desc",
+        [
+            (0b000000, 0b001, "SLLI"),
+            (0b000000, 0b101, "SRLI"),
+            (0b010000, 0b101, "SRAI"),
+        ],
+    )
     def test_shift_by_64_is_nop(self, h, funct6, funct3, desc):
         """Shift by 64: shamt[5:0]=0, acts as NOP."""
         val = 0xABCD_0000_1234_5678
@@ -155,10 +150,6 @@ class TestAluEdgeCases:
         h.gprs[11] = 64
         self._exec_r(h, 0, pack_src_regs(10, 11), 0b001, 10)  # SLL
         assert h.gprs[10] == val
-
-    # ============================================================
-    #  ADD/SUB wrap-around
-    # ============================================================
 
     def test_uint64_max_add_1_wraps_to_zero(self, h):
         """UINT64_MAX + 1 = 0 (wrap)."""
@@ -177,10 +168,6 @@ class TestAluEdgeCases:
         assert result == TestAluEdgeCases.UINT64_MAX, (
             f"0 - 1 should be UINT64_MAX, got 0x{result:x}"
         )
-
-    # ============================================================
-    #  INT64_MAX boundary
-    # ============================================================
 
     def test_int64_max_add_self(self, h):
         """INT64_MAX + INT64_MAX = 0xFFFFFFFFFFFFFFFE (wraps)."""
@@ -219,10 +206,6 @@ class TestAluEdgeCases:
             f"got 0x{result_hi:x}"
         )
 
-    # ============================================================
-    #  INT64_MIN boundary
-    # ============================================================
-
     def test_int64_min_add_self_wraps_to_zero(self, h):
         """INT64_MIN + INT64_MIN = 0 (wraps)."""
         val = TestAluEdgeCases.INT64_MIN
@@ -258,10 +241,6 @@ class TestAluEdgeCases:
             f"got 0x{result_hi:x}"
         )
 
-    # ============================================================
-    #  DIV overflow -- INT64_MIN / -1
-    # ============================================================
-
     def test_div_overflow_int64_min_div_neg1(self, h):
         """INT64_MIN / -1 overflows; RISC-V spec returns dividend."""
         h.gprs[10] = TestAluEdgeCases.INT64_MIN
@@ -277,10 +256,6 @@ class TestAluEdgeCases:
         h.gprs[11] = TestAluEdgeCases.UINT64_MAX  # -1
         result = self._exec_r(h, 1, pack_src_regs(10, 11), 0b110, 10)  # REM
         assert result == 0, f"INT64_MIN % -1 should be 0, got 0x{result:x}"
-
-    # ============================================================
-    #  32-bit word ops -- ADDIW / SLLIW truncation + sign-extend
-    # ============================================================
 
     def test_addiw_sign_extends_negative(self, h):
         """ADDIW: 0x7FFFFFFF + 1 = 0xFFFFFFFF80000000 (sign-extended)."""
@@ -329,8 +304,6 @@ class TestRegValueCanonicalization:
         hart.bus = bus
         hart.pc = 0x80000000
         return hart
-
-    # -- helpers --
 
     @staticmethod
     def _addi(rd, rs1, imm12):
@@ -410,8 +383,6 @@ class TestRegValueCanonicalization:
         # advance is 0 and we don't touch PC.
         if advance != 0 and hart.pc == saved_pc:
             hart.pc = (saved_pc + advance) & 0xFFFF_FFFF_FFFF_FFFF
-
-    # -- tests --
 
     def test_slliw_produces_64bit_canonical(self, h):
         """SLLIW 结果应为规范化的 64-bit 无符号值, 不是负 Python int."""

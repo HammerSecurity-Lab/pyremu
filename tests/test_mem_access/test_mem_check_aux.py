@@ -124,11 +124,6 @@ def hart(bus: Bus) -> HartWithRegs:
     return _make_hart(bus)
 
 
-# ============================================================
-#  counteren 计数器门控
-# ============================================================
-
-
 class TestCounterEnable:
     def test_counter_high_half_illegal_on_rv64(self, hart):
         """0xC80-0xC9F 的高半计数器在 RV64 上不存在, 访问触发 IllInstr."""
@@ -153,11 +148,6 @@ class TestCounterEnable:
 
         hart.csrs["scounteren"].val = 1
         hart.validate_csr(0xC00)
-
-
-# ============================================================
-#  PTE 权限判定
-# ============================================================
 
 
 class TestPtePermissions:
@@ -197,11 +187,6 @@ class TestPtePermissions:
         assert not hart.translate_addr(DATA_VA, is_write=True)[0]
 
 
-# ============================================================
-#  有效特权级 (MPRV / D 模式)
-# ============================================================
-
-
 class TestEffectiveMode:
     def test_debug_mode_bypasses_translation(self, hart):
         _install_tables(hart, _identity_leaves(1))
@@ -223,11 +208,6 @@ class TestEffectiveMode:
         hart.mstatus_val = (1 << 17) | (RiscvMode.M.value << 11)
         ok, pa = hart.translate_addr(DATA_VA)
         assert ok and pa == DATA_VA
-
-
-# ============================================================
-#  页表遍历被 PMP 拒绝
-# ============================================================
 
 
 class TestPageWalkDenied:
@@ -372,11 +352,6 @@ class TestSvaduAbsent:
         hart.mem_write(DATA_VA, bytes(8))
 
 
-# ============================================================
-#  TLB 命中与缺少物理内存后端
-# ============================================================
-
-
 class TestTranslateEdges:
     def test_tlb_hit_without_write_permission_fails(self, hart):
         """TLB 命中后按本次访问重新校验权限, 只读条目拒绝写入."""
@@ -420,11 +395,6 @@ class TestTranslateEdges:
         assert not ok and pa == 0
         assert hart.mcause_val == 12
         assert hart.mtval_val == DATA_VA
-
-
-# ============================================================
-#  跨页访问
-# ============================================================
 
 
 class TestCrossPage:
@@ -485,11 +455,6 @@ class TestCrossPage:
             hart.mem_read(DATA_VA, 0x2000)
         assert hart.mcause_val == 5
         assert hart.mtval_val == DATA_VA
-
-
-# ============================================================
-#  Sstc 扩展的 CSR 存在性
-# ============================================================
 
 
 STIMECMP = 0x14D

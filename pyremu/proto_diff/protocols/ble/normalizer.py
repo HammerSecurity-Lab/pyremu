@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.protocols.ble.constants import L2CAP_SIGNALING_CID
+from pyremu.proto_diff.protocols.ble.consts import L2CAP_SIGNALING_CID
 from pyremu.proto_diff.protocols.common import payload_digest
 from pyremu.proto_diff.trace import TraceEvent, TraceNormalizer
 

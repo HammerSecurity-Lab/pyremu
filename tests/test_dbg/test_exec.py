@@ -31,11 +31,6 @@ def _request_shutdown(emu: Emulator) -> None:
     emu.bus.write(POWER_BASE, PowerRequest.SHUTDOWN.to_bytes(4, "little"))
 
 
-# ============================================================
-#  Mini 测试类
-# ============================================================
-
-
 class _TestExecDbg(DbgTestBase, ExecutionOps):
     """最小聚合类供 ExecutionOps 测试."""
 
@@ -89,11 +84,6 @@ def _make_edbg(harts_num=1, ram_size=0x10000):
     emu.config.reserved_memory_ranges = []
     emu.load_code(0x8000_0000, b"\x13\x00\x00\x00")  # NOP
     return _TestExecDbg(emu)
-
-
-# ============================================================
-#  快照
-# ============================================================
 
 
 class TestSnapshot:
@@ -157,11 +147,6 @@ class TestSnapshot:
         assert "mstatus" in snap.csr_vals
 
 
-# ============================================================
-#  回滚
-# ============================================================
-
-
 class TestRollback:
     """rollback: 撤销最近一条指令."""
 
@@ -195,11 +180,6 @@ class TestRollback:
         edbg.rollback()
         restored = edbg._emu.bus.try_read(addr, 8)
         assert restored == old_val
-
-
-# ============================================================
-#  单步执行
-# ============================================================
 
 
 class TestStepOne:
@@ -287,11 +267,6 @@ class TestStepOne:
         assert (h.mcause_val & ~(1 << 63)) == 3
 
 
-# ============================================================
-#  写监控
-# ============================================================
-
-
 class TestCmdWatch:
     """cmd_watch: 内存写监控."""
 
@@ -312,11 +287,6 @@ class TestCmdWatch:
         edbg.cmd_watch("0x80001000", "16")
         assert len(edbg._watch_ranges) == 1
         assert edbg._watch_ranges[0] == (0x80001000, 0x80001010)
-
-
-# ============================================================
-#  重启
-# ============================================================
 
 
 class TestCmdRestart:

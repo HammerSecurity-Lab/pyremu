@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.event_log.constants import (
+from pyremu.basic_types.exceptions import LogFormatError
+from pyremu.proto_diff.event_log.consts import (
     ACTIONS,
     CAPTURES,
     LOG_VERSION,
@@ -17,7 +18,6 @@ from pyremu.proto_diff.event_log.records import (
     EventLog,
     FeedbackRecord,
     FrameRecord,
-    LogFormatError,
     Patch,
     ReplaySource,
 )

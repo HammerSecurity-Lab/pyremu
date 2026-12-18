@@ -16,10 +16,6 @@ from tests.conftest import (
     TEST_PT_L3_BASE,
 )
 
-# ============================================================
-#  Mini 测试类
-# ============================================================
-
 
 class _TestMmuDbg(DbgTestBase, MmuViewOps):
     """最小聚合类供 MmuViewOps 测试."""
@@ -35,11 +31,6 @@ def _make_mmudbg(**kwargs):
     emu = Emulator(ram_size=0x10000, ram_base=0, prog_cnt=0x1000, **kwargs)
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestMmuDbg(emu)
-
-
-# ============================================================
-#  PMP cfg 解码
-# ============================================================
 
 
 class TestDecodePmpCfgByte:
@@ -66,11 +57,6 @@ class TestDecodePmpCfgByte:
         cfg_val = 0xFF00000000000000
         val = MmuViewOps._decode_pmp_cfg_byte(cfg_val, 7)
         assert val == 0xFF
-
-
-# ============================================================
-#  PMP / SATP / PT 命令
-# ============================================================
 
 
 class TestCmdPmp:

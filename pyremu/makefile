@@ -62,6 +62,7 @@ $(CONFIG_GEN): $(wildcard ../mk/*.mk) FORCE
 	@echo 'PYREMU_NO_L2 = $(PYREMU_NO_L2)' >> $@.tmp
 	@echo 'PYREMU_NO_TLB = $(PYREMU_NO_TLB)' >> $@.tmp
 	@echo 'PYREMU_HAS_SEMIHOSTING = $(PYREMU_HAS_SEMIHOSTING)' >> $@.tmp
+	@echo 'PYREMU_EXEC_TRACE = $(PYREMU_EXEC_TRACE)' >> $@.tmp
 	@echo '' >> $@.tmp
 	@echo 'BINS_DIR = "$(bins_dir)"' >> $@.tmp
 	@echo 'ELF_DIR = "$(elf_dir)"' >> $@.tmp

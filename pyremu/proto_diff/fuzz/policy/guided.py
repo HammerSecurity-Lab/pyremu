@@ -50,6 +50,8 @@ class GuidedPolicy(PolicyHooks):
         self._sample_cursor = 0
         self._feedback_signatures: set[tuple] = set()
         self._has_new_feedback = False
+        self._seen_block_coverage: set[str] = set()
+        self._has_new_block_coverage = False
 
     @property
     def seed(self) -> int:
@@ -78,6 +80,7 @@ class GuidedPolicy(PolicyHooks):
         self._has_applied_mutation = False
         self._sample_cursor = 0
         self._has_new_feedback = False
+        self._has_new_block_coverage = False
         self._active = self._build_active()
         self._active.start_round()
 
@@ -192,11 +195,20 @@ class GuidedPolicy(PolicyHooks):
             self._has_new_feedback = True
         self._delegate().on_feedback(feedback)
 
+    def on_block_coverage(self, tokens: frozenset[str]) -> None:
+        """新基本块覆盖与语义反馈一样视为本轮有效探索."""
+        if any(token not in self._seen_block_coverage for token in tokens):
+            self._seen_block_coverage.update(tokens)
+            self._has_new_block_coverage = True
+
     def on_round_outcome(self, is_changed: bool) -> None:
         """按本轮是否产生新的结果变化或语义反馈决定下一轮的方案与方向."""
         if self._has_new_feedback:
             is_changed = True
             self._has_new_feedback = False
+        if self._has_new_block_coverage:
+            is_changed = True
+            self._has_new_block_coverage = False
         self._direction += 1
         if not is_changed:
             self._arm_index = (self._arm_index + 1) % len(self._arms)
@@ -211,6 +223,7 @@ class GuidedPolicy(PolicyHooks):
             "template": self._template.to_json(),
             "walk_window": self._walk_window,
             "walk_step": self._walk_step,
+            "block_coverage": len(self._seen_block_coverage),
         }
 
     def _delegate(self) -> PolicySource:

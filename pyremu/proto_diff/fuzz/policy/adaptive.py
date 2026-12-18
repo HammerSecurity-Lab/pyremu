@@ -44,6 +44,7 @@ class AdaptivePolicy(PolicyHooks):
         self._pulls = [0 for _ in arms]
         self._seen_feedback: set[tuple] = set()
         self._seen_records: set[str] = set()
+        self._seen_blocks: set[str] = set()
         self._frame_arms: dict[tuple[str, int], int] = {}
         self._active_arm: int | None = None
         self._automaton = automaton or TraceAutomaton()
@@ -143,6 +144,15 @@ class AdaptivePolicy(PolicyHooks):
         if arm_index is not None:
             self._reward(arm_index)
 
+    def on_block_coverage(self, tokens: frozenset[str]) -> None:
+        """按新一轮基本块覆盖奖励当前活跃策略臂."""
+        novel = tokens - self._seen_blocks
+        if not novel:
+            return
+        self._seen_blocks.update(novel)
+        if self._active_arm is not None:
+            self._reward(self._active_arm)
+
     def to_json(self) -> dict:
         return {
             "mode": "adaptive",
@@ -153,6 +163,7 @@ class AdaptivePolicy(PolicyHooks):
             "pulls": list(self._pulls),
             "automaton_edges": len(self._automaton.edges),
             "automaton_states": len(self._automaton.states),
+            "block_coverage": len(self._seen_blocks),
         }
 
     def _feedback_arm(self, feedback: SemanticFeedback) -> int | None:

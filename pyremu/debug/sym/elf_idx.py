@@ -16,6 +16,7 @@ import bisect
 import struct
 
 from pyremu.basic_types.exceptions import ElfFormatError
+from pyremu.utils.math.hash import fnv1a_32
 from pyremu.utils.parse_bin.elf import (
     ELF64_SYM_FMT,
     ELF64_SYM_SIZE,
@@ -41,15 +42,6 @@ NAME_INDEX_BYTES_PER_SYMBOL = 8
 
 _PREDECESSOR_LIMIT = 0x10000
 _LOCAL_NAME_PREFIXES = ("$", ".L")
-
-
-def _name_hash(raw: bytes) -> int:
-    """FNV-1a 32 位散列, 供名称索引使用."""
-    value = 0x811C9DC5
-    for byte in raw:
-        value ^= byte
-        value = (value * 0x01000193) & 0xFFFFFFFF
-    return value
 
 
 class ElfSymbolIndex:
@@ -83,10 +75,6 @@ class ElfSymbolIndex:
     @property
     def elf(self) -> ElfFile:
         return self._elf
-
-    # ----------------------------------------------------------
-    #  建立索引
-    # ----------------------------------------------------------
 
     def _iter_symtab_chunks(self):
         """按块产出符号表数据, 每项为 (起始序号, 条目数, 字节)."""
@@ -158,10 +146,6 @@ class ElfSymbolIndex:
             return None
         return st_name, st_info, st_value, st_size
 
-    # ----------------------------------------------------------
-    #  符号记录与名称
-    # ----------------------------------------------------------
-
     def _symbol_record(self, sym_index: int) -> tuple[int, int, int] | None:
         """读取一个符号的 (名称偏移, 值, 大小)."""
         data = self._elf.pread(
@@ -195,10 +179,6 @@ class ElfSymbolIndex:
         self._name_cache[st_name] = name
         return name
 
-    # ----------------------------------------------------------
-    #  地址到名称
-    # ----------------------------------------------------------
-
     def resolve_addr(self, addr: int) -> str | None:
         """在链接地址 *addr* 上解析符号名.
 
@@ -228,10 +208,6 @@ class ElfSymbolIndex:
                 return name
             pos -= 1
         return None
-
-    # ----------------------------------------------------------
-    #  名称到地址
-    # ----------------------------------------------------------
 
     def _ensure_name_index(self) -> array:
         if self._name_index is not None:
@@ -296,9 +272,7 @@ class ElfSymbolIndex:
             if local >= 0:
                 raw = self._name_bytes(chunk, local, st_name)
                 if raw:
-                    entries.append(
-                        (_name_hash(raw) << 32) | (item & 0xFFFFFFFF)
-                    )
+                    entries.append((fnv1a_32(raw) << 32) | (item & 0xFFFFFFFF))
             # 释放临时列表中的大整数, 保留列表槽位供后续遍历
             packed[pos] = 0
             pos += 1
@@ -316,7 +290,7 @@ class ElfSymbolIndex:
         """按名称查找符号值; 同名符号取符号表中靠后的一个."""
         index = self._ensure_name_index()
         raw = name.encode("utf-8", errors="replace")
-        target = _name_hash(raw)
+        target = fnv1a_32(raw)
         lo = bisect.bisect_left(index, target << 32)
         hi = bisect.bisect_left(index, (target + 1) << 32)
         found: int | None = None

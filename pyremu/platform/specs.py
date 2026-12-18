@@ -8,15 +8,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyremu.check_configs import DevRange
+from pyremu.check_configs import (
+    AddrSpaceKind,
+    DevAddrAttrs,
+    DevAddrSpace,
+    DevRange,
+)
 from pyremu.interrupt.consts import CLINT_SIZE
-from pyremu.interrupt.plic import plic_mem_range
 from pyremu.peripheral.consts import VIRTIO_MMIO_SIZE
-from pyremu.platform.types import InterruptMode
+from pyremu.platform.types import DeviceKind, InterruptMode
 
 if TYPE_CHECKING:
     from pyremu.platform.config import PlatformConfig
@@ -27,37 +30,15 @@ _PAGE_SIZE = 0x1000
 _APLIC_RANGE_SIZE = 0x6000
 
 
-def _watchdog_window(
-    cfg: PlatformConfig,
-) -> int:
-    """看门狗窗口字节数: 每个 hart 一段 16 字节的寄存器."""
-    return cfg.harts_num * 0x10
-
-
-def _plic_window(
-    cfg: PlatformConfig,
-) -> int:
-    """PLIC 窗口字节数: 到最后一个 context 末尾再加一页."""
-    return plic_mem_range(2 * max(1, cfg.harts_num))
-
-
-def _imsic_window(
-    cfg: PlatformConfig,
-) -> int:
-    """IMSIC 窗口字节数: M 区与 S 区各按 2 的幂对齐."""
-    power = (cfg.harts_num - 1).bit_length() if cfg.harts_num > 1 else 0
-    return 2 * (1 << power) * _PAGE_SIZE
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DeviceSpec:
     """一种外设的配置字段与它在总线上的窗口.
 
-    name 给出区间名: 配置中的基址字段为 ``f"{name}_base"``, 窗口大小字段为
-    ``f"{name}_size"``, 中断源字段为 ``f"{name}_irq"``.
+    name 为区间名, 配置中的基址与中断源通过 PeripheralConfig 的按名访问方法
+    读写.
 
-    size 为窗口字节数; 取 None 时读配置中的大小字段, 取可调用对象时按配置计算.
-    align 为区间重新分配时的对齐字节数, 同样可为可调用对象.
+    size 为窗口字节数; 取 None 时按设备名向配置查询. align 为区间重新分配时
+    的对齐字节数; 取 None 时与窗口字节数相同.
 
     chip_source 给出芯片设备树中的来源, 形如 ``("periph", 字段名)`` 或
     ``("chip", 字段名)``; 取 None 表示树中没有对应节点. irq_source 为
@@ -68,41 +49,46 @@ class DeviceSpec:
     """
 
     name: str
-    size: int | Callable[[PlatformConfig], int] | None = _PAGE_SIZE
-    align: int | Callable[[PlatformConfig], int] = _PAGE_SIZE
+    size: int | None = _PAGE_SIZE
+    align: int | None = _PAGE_SIZE
     chip_source: tuple[str, str] | None = None
     irq_source: str | None = None
     modes: frozenset[InterruptMode] | None = None
     requires_disk_image: bool = False
+
+    def __post_init__(self) -> None:
+        DeviceKind(self.name)
 
     def base_of(
         self,
         cfg: PlatformConfig,
     ) -> int:
         """该设备在配置中的基址."""
-        return getattr(cfg.periph, f"{self.name}_base")
+        return cfg.periph.device_base(self.name)
 
     def window_size(
         self,
         cfg: PlatformConfig,
     ) -> int:
-        """该设备的窗口字节数."""
+        """该设备的窗口字节数; size 取 None 时按设备名向配置查询."""
         if self.size is None:
-            return getattr(cfg.periph, f"{self.name}_size")
-        return self.size(cfg) if callable(self.size) else self.size
+            return cfg.device_window_size(self.name)
+        return self.size
 
     def alignment(
         self,
         cfg: PlatformConfig,
     ) -> int:
-        """区间重分配时的对齐字节数."""
-        return self.align(cfg) if callable(self.align) else self.align
+        """区间重分配时的对齐字节数; align 取 None 时取窗口大小."""
+        if self.align is None:
+            return self.window_size(cfg)
+        return self.align
 
-    def dev_range(
+    def addr_space(
         self,
         cfg: PlatformConfig,
-    ) -> DevRange | None:
-        """该设备的地址区间; 未启用或不属于当前模式时返回 None."""
+    ) -> DevAddrSpace | None:
+        """该设备的地址空间; 未启用或不属于当前模式时返回 None."""
         if self.modes is not None and cfg.interrupt_mode not in self.modes:
             return None
         if self.requires_disk_image and cfg.disk_image is None:
@@ -110,9 +96,35 @@ class DeviceSpec:
         base = self.base_of(cfg)
         if not base:
             return None
-        return DevRange(
-            self.name, base, self.window_size(cfg), align=self.alignment(cfg)
+        return DevAddrSpace(
+            name=self.name,
+            kind=AddrSpaceKind.PLATFORM_MMIO,
+            base_addr=base,
+            size=self.window_size(cfg),
+            align=self.alignment(cfg),
+            owner=self.name,
+            attrs=DevAddrAttrs(),
         )
+
+    def dev_range(
+        self,
+        cfg: PlatformConfig,
+    ) -> DevRange | None:
+        """该设备的临时区间视图; 未启用或不属于当前模式时返回 None."""
+        space = self.addr_space(cfg)
+        return None if space is None else space.to_dev_range()
+
+    @property
+    def kind(self) -> DeviceKind:
+        """该设备对应的种类标识."""
+        return DeviceKind(self.name)
+
+    @classmethod
+    def named(cls, name: str) -> DeviceSpec:
+        """按区间名取设备定义."""
+        if name not in DEVICE_SPEC_MAP:
+            raise KeyError(name)
+        return DEVICE_SPEC_MAP[name]
 
 
 # 各外设的区间、芯片设备树来源与中断源字段.
@@ -126,10 +138,14 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
     # 芯片设备树没有关机与复位请求设备的节点.
     DeviceSpec("power"),
     DeviceSpec("clint", CLINT_SIZE, chip_source=("periph", "clint")),
-    DeviceSpec("boot_addr", None, chip_source=("chip", "boot_addr")),
+    DeviceSpec(
+        "boot_addr",
+        None,
+        chip_source=("chip", "boot_addr"),
+    ),
     DeviceSpec(
         "watchdog",
-        _watchdog_window,
+        None,
         chip_source=("periph", "watchdog"),
         irq_source="watchdog",
     ),
@@ -142,14 +158,14 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
     ),
     DeviceSpec(
         "plic",
-        _plic_window,
+        None,
         chip_source=("periph", "plic"),
         modes=frozenset({InterruptMode.LEGACY}),
     ),
     DeviceSpec(
         "imsic_m",
-        _imsic_window,
-        align=_imsic_window,
+        None,
+        align=None,
         modes=frozenset({InterruptMode.AIA}),
     ),
     DeviceSpec(
@@ -161,11 +177,9 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
 )
 
 
-def spec_named(
-    name: str,
-) -> DeviceSpec:
-    """按区间名取设备定义."""
-    for spec in DEVICE_SPECS:
-        if spec.name == name:
-            return spec
-    raise KeyError(name)
+DEVICE_SPEC_MAP: dict[str, DeviceSpec] = {
+    spec.name: spec for spec in DEVICE_SPECS
+}
+
+
+__all__ = ["DEVICE_SPECS", "DeviceSpec"]

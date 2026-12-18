@@ -4,7 +4,7 @@
 //! 64 字节 ECDSA 签名`. 全部整数按小端存放, 签名对象是签名之前的全部字节.
 //! 本模块只做有界的结构解析, 不校验签名; 调用方取得视图后交给 attest 模块.
 
-use crate::constants::{SHA256_DIGEST, SIG_LEN};
+use crate::consts::{SHA256_DIGEST, SIG_LEN};
 
 /// 清单的魔数, 即按小端读出的 ASCII "TABM".
 pub const MAGIC: u32 = 0x4D42_4154;

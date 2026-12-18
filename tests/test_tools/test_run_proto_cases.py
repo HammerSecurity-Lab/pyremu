@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "tools" / "run_proto_cases.sh"
+SCRIPT = REPO_ROOT / "tools" / "run" / "run_proto_cases.sh"
 
 
 def test_failed_case_does_not_stop_gradient(tmp_path: Path) -> None:

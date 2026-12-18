@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""tools.perf_profile 的调用栈解析、火焰图与测量汇总."""
+"""tools.run.perf_profile 的调用栈解析、火焰图与测量汇总."""
 
 from collections import Counter
 import xml.etree.ElementTree as ET
 
-from tools import perf_profile
+from tools.run import perf_profile
 
 SCRIPT = """\
 python 100/101 1.0: 10 cpu-clock:

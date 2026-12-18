@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
-
+from pyremu.crypto import sha256_hex
 from pyremu.proto_diff.actions import reverse_direction
 from pyremu.proto_diff.event_log import FrameRecord
 from pyremu.proto_diff.protocols.common import (
     payload_bytes,
     payload_digest,
 )
-from pyremu.proto_diff.protocols.tcp.constants import (
+from pyremu.proto_diff.protocols.tcp.consts import (
     TCP_FLAG_ACK,
     TCP_FLAG_SYN,
 )
@@ -85,7 +84,7 @@ class TcpNormalizer(TraceNormalizer):
             reassembler.assemble_available()
             for _direction, reassembler in sorted(streams.items())
         )
-        return hashlib.sha256(ordered).hexdigest()
+        return sha256_hex(ordered)
 
     @staticmethod
     def _event(

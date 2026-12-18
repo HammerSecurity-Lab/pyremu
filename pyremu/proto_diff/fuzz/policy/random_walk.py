@@ -70,6 +70,14 @@ class RandomWalkPolicy(PolicyHooks):
     def on_feedback(self, feedback: SemanticFeedback) -> None:
         del feedback
 
+    def to_json(self) -> dict:
+        return {
+            "mode": "walk",
+            "window": self.window,
+            "step": self.step,
+            "base": self.base.to_json(),
+        }
+
     def current_weights(self, direction: str, index: int) -> tuple[float, ...]:
         """给出指定帧所处窗口的各权重, 顺序与归一化输入一致."""
         target = (max(index, 1) - 1) // self.window

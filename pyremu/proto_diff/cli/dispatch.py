@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-import json
 
 from loguru import logger
 
@@ -18,6 +17,7 @@ from pyremu.proto_diff.frame_link import FrameSchedule
 from pyremu.proto_diff.protocols import registry
 from pyremu.proto_diff.trace import normalize
 from pyremu.sock.net_link import SocketNetLink
+from pyremu.utils.txt_fmt import encode_json
 
 
 class DispatchOps:
@@ -40,16 +40,10 @@ class DispatchOps:
     def cmd_dump(self) -> int:
         """转储事件日志为 JSON 行."""
         log = read_log(self._args.log)
-        print(json.dumps(log.header, ensure_ascii=False, sort_keys=True))
+        print(encode_json(log.header, is_sorted=True))
         for record in (*log.frames, *log.feedback):
-            print(
-                json.dumps(
-                    record.to_json(),
-                    ensure_ascii=False,
-                    sort_keys=True,
-                )
-            )
-        print(json.dumps(log.footer, ensure_ascii=False, sort_keys=True))
+            print(encode_json(record.to_json(), is_sorted=True))
+        print(encode_json(log.footer, is_sorted=True))
         return 0
 
     def cmd_compare(self) -> int:
@@ -65,7 +59,7 @@ class DispatchOps:
             profile.comparators(args.profile),
         )
         if args.json:
-            print(json.dumps(report.as_dict(), ensure_ascii=False))
+            print(encode_json(report.as_dict()))
             return 1
         elif report.is_match:
             print("轨迹一致")

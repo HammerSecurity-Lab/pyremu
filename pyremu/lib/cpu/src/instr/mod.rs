@@ -14,6 +14,8 @@ pub mod op_dispatcher;
 use std::sync::atomic::AtomicU64;
 
 use crate::ffi::FfiExtIrqCtx;
+#[cfg(feature = "trace")]
+use crate::hook::ExecHooks;
 use crate::mem::pmp::PmpCtx;
 use crate::mem::translate::WalkCtx;
 use crate::peripheral::bus::BusCtx;
@@ -75,6 +77,8 @@ pub(crate) struct ExecCtx<'a> {
 	pub bus: &'a BusCtx<'a>,
 	pub module: &'a ModuleState,
 	pub hart_id: u8,
+	#[cfg(feature = "trace")]
+	pub hooks: Option<&'a ExecHooks>,
 }
 
 /// 单条指令执行完毕后由工作线程采取的下一步动作.

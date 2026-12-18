@@ -31,21 +31,21 @@ build/elf/custom_opensbi_fw_payload.elf # 这个需要自己建opensbi或者别�
 python ex./demo_emulator.py
 
 # 项目根目录下
-make test                         # 仅运行对pyremu的测试项
+make test                         # 构建固件与加速库后运行 sittim 与全部 pytest 用例
 make cov-test                     # 带覆盖率的测试
 
 uv run pytest tests/              # 全部测试
 uv run pytest tests/test_trap/    # 单个套件
 uv run ruff check .               # 代码风格
 uv run ruff format .              # 自动格式化
-uv run python tools/dump_dtb.py   # 导出当前平台的 DTB
-uv run python tools/jmp_instr_counter.py  # 统计基本块终结指令的静态条数
+uv run python tools/gen/dump_dtb.py   # 导出当前平台的 DTB
+uv run python tools/parse/jmp_instr_counter.py  # 统计基本块终结指令的静态条数
 
 ```
 
 ## 提交前检查 (pre-commit)
 
-仓库自带的 [tools/git-hooks/pre-commit](tools/git-hooks/pre-commit) 在每次 `git commit` 前
+仓库自带的 [tools/git-hooks/pre-commit](../tools/git-hooks/pre-commit) 在每次 `git commit` 前
 运行检查与格式化: 逐个文件做格式检查, 需要格式化的文件由挂载函数(hook)格式化并加入索引, 格式化
 失败或静态检查不通过时中止提交. 格式化与静态检查全部通过后, 挂载函数在仓库根目录执行 `make test`,
 用例失败同样中止提交. `make test` 需要 `llvm-mc`、`ld.lld`、`cargo` 与 `uv`.
@@ -72,7 +72,7 @@ git config core.hooksPath tools/git-hooks
 | **缓存** | 共享 L2 缓存，MESI 一致性协议 |
 | **中断** | CLINT：`mtime`/`mtimecmp` 定时器与 MSIP 核间中断；PLIC：电平语义，每 hart 一对 M/S context；AIA：每 hart 一个 IMSIC M 文件与一个 S 文件，APLIC 的 S 域与 M 域把有线中断转为 MSI；投递优先级 MEI > MSI > MTI > SEI > SSI > STI |
 | **外设** | UART、SPI、I2C、GPIO、看门狗、随机数发生器、关机与复位请求设备；virtio-mmio 块设备与网卡，网卡分宿主侧与飞地侧两个实例；终端输入输出桥接 |
-| **平台** | FDT 设备树生成；PlatformConfig 预设 qemu\_virt 与 sifive\_u54，支持从 JSON、TOML、YAML 反序列化 |
+| **平台** | FDT 设备树生成；PlatformConfig 预设 `basic_machine`、`minimal`、`sifive_u54` 与 `basic_aia_machine`，支持从芯片设备树、JSON、TOML、YAML 反序列化 |
 
 未实现：
 - RVV 1.0 向量扩展（opcode 0x57）
@@ -93,11 +93,17 @@ pyremu/                       模拟器包
     devices.py                设备集合、能力视图与 build_peripherals
   configs_aux.py              配置读取, 环境变量优先, 回退到 configs_gen
   configs_gen.py              由 mk/ 下配置自动生成的定义
+  basic_types/                地址区间、有限状态自动机、计数器、共享队列、Trie 与异常
+  cli/                        命令行公共参数与日志初始化
+  defaults/                   启动与路径默认值
   emu/                        执行循环、状态同步与装配的拆分实现
     setup.py                  总线、中断控制器、外设与 hart 的装配
     load.py                   固件、设备树与初始内存盘的装载
     run.py                    执行循环、时钟推进与 WFI 休眠
+    wfi.py                    全部 hart 等待时的宿主侧空闲等待
     native.py                 加速执行引擎的状态同步与退出处理
+    state.py                  ExecutionState 与 NativeState
+    hart.py                   32 位指令执行与分发
   debug/                      调试器实现, 由多个操作类组合而成
     backend.py                TargetBackend 接口与调试数据类型
     local/                    LocalBackend: 本地模式直接访问 Emulator
@@ -115,6 +121,9 @@ pyremu/                       模拟器包
     device_map.py             主存、存储区间与虚拟设备的总线区间列表
     bins.py                   已装入映像的物理地址范围
     disk.py                   磁盘映像的格式摘要与块布局
+    snapshot.py               快照保存与恢复命令
+    local/                    LocalBackend: 本地模式直接访问 Emulator
+    remote/                   远程调试的客户端、服务端与协议适配
     sym/                      多来源符号的解析、加载与登记
   core/                       处理器核心
     priv_defs.py              特权级枚举与 mstatus 位常量
@@ -128,26 +137,31 @@ pyremu/                       模拟器包
   decoder/                    纯 Python 解码定义
     alu.py, compressed_imm.py, sys_instr.py, mem_instr.py
   nexus/                      后端无关的操作入口与 FFI 状态编组
-    instr/, mem/, interrupt/, peripheral/, engine.py, hart_ffi.py, ext_isa.py
+    instr/, mem/, interrupt/, peripheral/, config.py, engine.py, parts.py,
+    hart_ffi.py, ext_isa.py
   memory/                     内存子系统
-    assembly.py, mmu.py, tlb.py, cache_base.py, l2cache.py, bus.py, pmp.py
+    assembly.py, consts.py, mmu.py, tlb.py, cache_base.py, l2cache.py,
+    bus.py, pmp.py
   interrupt/                  中断子系统
-    fabric.py, clint.py, plic.py, imsic.py, aplic.py, aia.py, irq_sink.py
+    consts.py, controller.py, fabric.py, clint.py, plic.py, imsic.py,
+    aplic.py, irq_sink.py
   peripheral/                 内存映射外设
-    assembly.py, uart/, spi/, virtio/, model/, link.py
+    assembly.py, consts/, model/, spi/, uart/, virtio/, link.py
     watchdog.py, crng.py, i2c.py, gpio.py, power_ctrl.py, boot_addr.py
   disasm/                     RV64 反汇编器 (按指令类别分模块)
   termio/                     终端输入输出: TerminalIO、环形缓冲区与 Python 回退
   disk/                       磁盘映像格式的只读解析, 每种文件系统格式一个模块
   snapshot/                   模拟器状态快照: 文件头、平台指纹、设备状态与恢复
+  trace/                      基本块物理内存执行轨迹、导出与离线覆盖率分析
   proto_diff/                 协议报文解析、事件日志、帧链路、Broker 与模糊测试
   sock/                       套接字字节流、帧编解码、安全与远程协议
-  crypto/                     跨子系统密码学原语
+  crypto/                     跨子系统密码学原语 (散列、密码学随机源、令牌)
   utils/                      工具
     parse_bin/                ELF、PE、Mach-O 与纯二进制的固件解析 (LIEF 延迟导入)
     dev_tree/                 设备树: 文本格式解析、读取、改写与生成
     compression/              稀疏页压缩与恢复
-    type_aux/, math/, mask.py, wrapper.py, tick.py, counter.py, file_ops.py
+    type_aux/, math/, rand/, cast.py, checksum.py, compare.py, export.py,
+    file_ops.py, isa.py, mask.py, tick.py, txt_fmt.py, wrapper.py
   preload/                    运行时注入与已加载映像登记
     preloader.py              把预置代码片段写入 RAM
     binaries.py               登记各装载入口装入的映像
@@ -229,18 +243,19 @@ cargo test --manifest-path pyremu/lib/Cargo.toml   # Rust 侧单元测试
 
 ### 状态结构体布局
 
-`HartState` 和 `BatchResult` 通过 `#[repr(C)]` 锁定内存布局，Rust 和 Python ctypes
+`HartState` 等 FFI 结构体通过 `#[repr(C)]` 锁定内存布局，Rust 和 Python ctypes
 两侧必须逐字节一致。修改字段时需同步更新:
 
 | 文件 | 作用 |
 |------|------|
-| [state.rs](pyremu/lib/cpu/src/state.rs) | Rust `#[repr(C)]` 结构体定义 |
-| [hart.py](pyremu/core/hart.py) | Python ctypes `_fields_` + `marshal_hart`/`unmarshal_hart` |
+| [state.rs](../pyremu/lib/cpu/src/state.rs) | Rust `#[repr(C)]` 结构体定义 |
+| [defs_gen.py](../pyremu/lib/defs_gen.py) | 由 `defs_aux.py` 生成的 Python ctypes 结构体与函数签名 |
+| [hart_ffi.py](../pyremu/nexus/hart_ffi.py) | hart 状态与 `HartState` 的编组和写回 |
 
 验证命令:
 ```bash
-cargo test --manifest-path pyremu/lib/Cargo.toml   # sizeof/align
-uv run pytest tests/test_ops/test_ffi_layout.py::TestNativeBatchLayout   # Python 侧
+make ffi-defs
+uv run pytest tests/test_ops/test_ffi_layout.py   # Python 侧布局与 FFI 用例
 ```
 
 ## 运行模拟器期间可用的快捷键

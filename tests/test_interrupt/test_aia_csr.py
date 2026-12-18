@@ -48,11 +48,6 @@ _AIA_NAMES: dict[int, str] = {
 }
 
 
-# ============================================================
-#  check_csr_access 层: 直接验证 CSR 权限
-# ============================================================
-
-
 class TestAiaCsrGateCheckAccess:
     """验证 check_csr_access 对 AIA CSR 的门控."""
 
@@ -102,11 +97,6 @@ class TestAiaCsrGateCheckAccess:
         check_csr_access(0x105, s_mode, is_write=True)
 
 
-# ============================================================
-#  指令执行层: 通过 Hart.exec_instr 验证
-# ============================================================
-
-
 class TestAiaCsrGateInstruction:
     """通过执行 CSR 指令验证门控 (Python 指令解码路径)."""
 
@@ -141,8 +131,6 @@ class TestAiaCsrGateInstruction:
             | ((rd & 0x1F) << 7)
             | 0x73
         )
-
-    # ---- write tests ----
 
     # mtopi / stopi are read-only even when AIA is enabled.
     _RDONLY_AIA = frozenset({0xFB0, 0xDB0})
@@ -181,8 +169,6 @@ class TestAiaCsrGateInstruction:
                     f"{_AIA_NAMES[addr]} (0x{addr:03X}): AIA=0 must trigger "
                     "IllInstr"
                 )
-
-    # ---- probe pattern (OpenSBI csr_read_allowed) ----
 
     def test_mtopi_probe(self, h: Hart) -> None:
         """csrrs t0, mtopi, x0: OpenSBI 的 csr_read_allowed(CSR_MTOPI) 探测.

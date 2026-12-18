@@ -9,17 +9,20 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-import hashlib
 import json
 from pathlib import Path
 import random
 from typing import Any
 
 from pyremu.basic_types.automaton import START_STATE
+from pyremu.crypto import blake2s_hex
 from pyremu.proto_diff.event_log import FrameRecord
 from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
 from pyremu.proto_diff.fuzz.seed_sequence import SeedFrame
+from pyremu.trace.archive import BlockTraceData
+from pyremu.trace.coverage import CoverageReport
 from pyremu.utils.file_ops import write_text_atomic
+from pyremu.utils.txt_fmt import encode_json
 from pyremu.utils.wrapper import raise_as
 
 CORPUS_VERSION = 2
@@ -59,6 +62,17 @@ class CoverageTracker:
             f"{feedback.kind.value}:{feedback.rule}"
         )
 
+    def add_block_coverage(self, report: CoverageReport) -> bool:
+        """登记离线轨迹覆盖到的基本块."""
+        is_new = False
+        for token in report.block_tokens:
+            is_new |= self.add(token)
+        return is_new
+
+    def add_block_trace(self, data: BlockTraceData) -> bool:
+        """登记一份基本块执行轨迹覆盖到的基本块."""
+        return self.add_block_coverage(CoverageReport.from_trace(data))
+
     def _walk(self, prefix: str, value: Any) -> bool:
         if isinstance(value, dict):
             result = False
@@ -82,15 +96,15 @@ class CoverageTracker:
         if isinstance(value, str):
             if len(value) <= 64:
                 return f"{prefix}={value}"
-            return f"{prefix}=text:{_digest(value)}"
+            return f"{prefix}=text:{blake2s_hex(value, 8)}"
         if isinstance(value, int):
             if -1 <= value <= 255:
                 return f"{prefix}={value}"
-            return f"{prefix}=int:{_digest(str(value))}"
+            return f"{prefix}=int:{blake2s_hex(str(value), 8)}"
         return f"{prefix}=other"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CorpusEntry:
     """一条产生新覆盖的语料条目."""
 
@@ -213,8 +227,7 @@ class CoverageCorpus:
         }
         write_text_atomic(
             self._path,
-            json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2)
-            + "\n",
+            encode_json(data, indent=2, is_sorted=True) + "\n",
         )
 
     def _load(self) -> bool:
@@ -327,8 +340,20 @@ def _migrate_coverage_token(token: str) -> tuple[str, ...]:
     return (token,)
 
 
-def _digest(text: str) -> str:
-    return hashlib.blake2s(text.encode("utf-8"), digest_size=8).hexdigest()
+def block_coverage_tokens(
+    reports: Iterable[CoverageReport | None],
+) -> frozenset[str]:
+    """合并多份覆盖报告的已覆盖基本块 token."""
+    tokens: set[str] = set()
+    for report in reports:
+        if report is not None:
+            tokens.update(report.block_tokens)
+    return frozenset(tokens)
 
 
-__all__ = ["CorpusEntry", "CoverageCorpus", "CoverageTracker"]
+__all__ = [
+    "CorpusEntry",
+    "CoverageCorpus",
+    "CoverageTracker",
+    "block_coverage_tokens",
+]

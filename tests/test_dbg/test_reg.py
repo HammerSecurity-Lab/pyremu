@@ -24,10 +24,6 @@ from tests.conftest import (
     make_test_emu,
 )
 
-# ============================================================
-#  Mini 测试类: RegisterOps + 必要属性
-# ============================================================
-
 
 class _TestRegDbg(DbgTestBase, AddrOps, RegisterOps):
     """最小聚合类供 RegisterOps 命令测试."""
@@ -42,11 +38,6 @@ def _make_tdbg(harts_num=1, ram_size=0x10000):
     )
     emu.load_code(0x1000, b"\x13\x00\x00\x00")  # NOP
     return _TestRegDbg(emu)
-
-
-# ============================================================
-#  GPR 查找
-# ============================================================
 
 
 class TestFindGpr:
@@ -123,11 +114,6 @@ class TestFindGpr:
         dbg = _make_tdbg()
         idx = dbg._find_gpr("x0")
         assert idx == 0
-
-
-# ============================================================
-#  GPR 命令
-# ============================================================
 
 
 class TestCmdRegs:
@@ -246,11 +232,6 @@ class TestCmdSet:
         dbg = _make_tdbg()
         dbg.cmd_set("a0", "0xDEADBEEF_DEADBEEF_DEAD")
         assert dbg.hart.gprs[10] == 0xBEEF_DEADBEEF_DEAD
-
-
-# ============================================================
-#  CSR 命令
-# ============================================================
 
 
 class TestCmdCsr:

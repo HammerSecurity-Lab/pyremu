@@ -116,8 +116,6 @@ class TestBusPMA:
     def bus(self) -> Bus:
         return Bus(ram_size=16 * 1024 * 1024, ram_base=self.RAM_BASE)  # 16 MiB
 
-    # -------- RAM 范围 --------
-
     def test_ram_read_write_in_range(self, bus):
         """RAM 范围内的读写正常工作."""
         addr = self.RAM_BASE + 0x1000
@@ -135,8 +133,6 @@ class TestBusPMA:
         assert bus.read(self.RAM_BASE - 4, 4) == b"\x00\x00\x00\x00"
         # 高于 RAM 末尾
         assert bus.read(self.RAM_BASE + 0x1000_0000, 4) == b"\x00\x00\x00\x00"
-
-    # -------- PMA 查询 --------
 
     def test_is_ram_addr(self, bus):
         """is_ram_addr 正确判断地址是否在 RAM 范围内."""
@@ -179,8 +175,6 @@ class TestBusPMA:
         assert not bus.pma_check(0x0200_0FFC, 8)
         assert not bus.pma_check(0x0200_0FF4, 16)
 
-    # -------- 存储区间 --------
-
     def test_storage_intervals_include_ram(self, bus):
         """主存在构造时即登记为存储区间."""
         assert bus.storage_intervals == (
@@ -194,10 +188,6 @@ class TestBusPMA:
             ("主存", self.RAM_BASE, 16 * 1024 * 1024),
             ("引导只读存储器", 0x4000_0000, 0x10000),
         )
-
-    # -------- 设备 DMA 的主存读 --------
-
-    # -------- 设备区间列举 --------
 
     def test_device_entries_empty(self, bus):
         """未注册设备时返回空元组."""
@@ -226,8 +216,6 @@ class TestBusPMA:
         assert bus.is_storage_range(0x4000_FF00, 0x100)
         assert not bus.is_storage_range(0x4000_FFFF, 2)
         assert not bus.is_storage_range(0x3FFF_FF00, 0x100)
-
-    # -------- 存储区间可访问性 --------
 
     def test_is_accessible_accepts_ram_range(self, bus):
         """主存内的区间可访问, 越过主存两端则否."""
@@ -289,8 +277,6 @@ class TestBusPMA:
             assert bus.is_storage_range(addr, size) == bus.is_accessible(
                 addr, size
             )
-
-    # -------- ram_base 可配置 --------
 
     def test_ram_base_zero(self):
         """ram_base=0 的配置: RAM 覆盖 [0, ram_size), 兼容嵌入式布局."""
@@ -359,11 +345,6 @@ class TestDeviceNarrowRead:
         val1 = g.read(0, 1)
         assert len(val1) == 1
         assert val1 == b"\x00"
-
-
-# ============================================================
-#  SPI / I2C / GPIO 外设注册
-# ============================================================
 
 
 class TestPeripheralInit:

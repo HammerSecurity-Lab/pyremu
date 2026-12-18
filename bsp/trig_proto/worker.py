@@ -26,9 +26,12 @@ from pyremu.peripheral.virtio.net import VirtIONet
 from pyremu.platform import PlatformConfig
 from pyremu.proto_diff.shm_link import SharedNetLink
 from pyremu.snapshot import SnapshotArchive, SnapshotError
+from pyremu.trace import BlockTraceAccumulator, BlockTracer
 from pyremu.utils.wrapper import seize_err_if_any
 
 _WORKER_SLICE_S = 0.05
+# 启用轨迹时缩短单段执行时间, 使一段内产生的基本块不超过缓冲区容量.
+_TRACE_SLICE_S = 0.01
 
 
 def run_shared_endpoint(
@@ -101,6 +104,7 @@ class EndpointWorkerRuntime:
         self._platform_config: dict | None = None
         self._emu: Emulator | None = None
         self._query_pair = None
+        self._tracer: BlockTracer | None = None
 
     def run(self) -> None:
         _redirect_stdio_to_devnull()
@@ -186,10 +190,11 @@ class EndpointWorkerRuntime:
             self._run_command(message)
 
     def _run_command(self, message: tuple) -> None:
-        _, round_id, log_path, timeout_s = message
+        _, round_id, log_path, timeout_s, trace_path = message
         returncode = self._run_round(
             Path(log_path),
             timeout_s,
+            Path(trace_path) if trace_path is not None else None,
         )
         try:
             self._event.send(("done", round_id, returncode))
@@ -200,10 +205,11 @@ class EndpointWorkerRuntime:
         self,
         log_path: Path,
         timeout_s: float,
+        trace_path: Path | None = None,
     ) -> int:
         if self._stop_requested.is_set():
             return -15
-        returncode = self._execute_round(log_path, timeout_s)
+        returncode = self._execute_round(log_path, timeout_s, trace_path)
         return 1 if returncode is None else returncode
 
     @seize_err_if_any()
@@ -211,6 +217,7 @@ class EndpointWorkerRuntime:
         self,
         log_path: Path,
         timeout_s: float,
+        trace_path: Path | None = None,
     ) -> int:
         emu = self._emu
         snapshot_path = self._snapshot_path
@@ -221,14 +228,45 @@ class EndpointWorkerRuntime:
             stack.callback(self._link.close)
             self._reset_offload()
             SnapshotArchive(snapshot_path).load(emu)
-            protocol_link = launch.attach_protocol_link(
-                emu,
-                self._link,
-                self._launch,
+            tracer = self._attach_tracer(emu, trace_path)
+            accumulator = (
+                BlockTraceAccumulator() if tracer is not None else None
             )
-            if protocol_link is not None:
-                stack.callback(protocol_link.stop)
-            return self._run_emulator(emu, timeout_s)
+            try:
+                protocol_link = launch.attach_protocol_link(
+                    emu,
+                    self._link,
+                    self._launch,
+                )
+                if protocol_link is not None:
+                    stack.callback(protocol_link.stop)
+                return self._run_emulator(
+                    emu,
+                    timeout_s,
+                    tracer,
+                    accumulator,
+                )
+            finally:
+                if (
+                    tracer is not None
+                    and accumulator is not None
+                    and trace_path is not None
+                ):
+                    self._drain_trace(tracer, accumulator)
+                    accumulator.export(trace_path)
+
+    def _attach_tracer(
+        self,
+        emu: Emulator,
+        trace_path: Path | None,
+    ) -> BlockTracer | None:
+        if trace_path is None:
+            return None
+        if self._tracer is None:
+            self._tracer = BlockTracer()
+        self._tracer.reset()
+        self._tracer.attach(emu)
+        return self._tracer
 
     def _reset_offload(self) -> None:
         emu = self._emu
@@ -241,25 +279,50 @@ class EndpointWorkerRuntime:
         if offload is not None:
             offload.reset()
 
-    def _run_emulator(self, emu: Emulator, timeout_s: float) -> int:
+    def _run_emulator(
+        self,
+        emu: Emulator,
+        timeout_s: float,
+        tracer: BlockTracer | None = None,
+        accumulator: BlockTraceAccumulator | None = None,
+    ) -> int:
         deadline = time.monotonic() + timeout_s if timeout_s > 0 else None
+        max_slice = (
+            _TRACE_SLICE_S if accumulator is not None else _WORKER_SLICE_S
+        )
         while not self._stop_requested.is_set():
-            slice_s = self._next_slice(deadline)
+            slice_s = self._next_slice(deadline, max_slice)
             if slice_s is None:
                 print("endpoint: timeout", flush=True)
                 return 0
-            if self._run_slice(emu, slice_s):
+            try:
+                is_done = self._run_slice(emu, slice_s)
+            finally:
+                if tracer is not None and accumulator is not None:
+                    self._drain_trace(tracer, accumulator)
+            if is_done:
                 return 0
         return -15
 
     @staticmethod
-    def _next_slice(deadline: float | None) -> float | None:
+    def _drain_trace(
+        tracer: BlockTracer,
+        accumulator: BlockTraceAccumulator,
+    ) -> None:
+        accumulator.add_data(tracer.data())
+        tracer.reset()
+
+    @staticmethod
+    def _next_slice(
+        deadline: float | None,
+        max_slice: float = _WORKER_SLICE_S,
+    ) -> float | None:
         if deadline is None:
-            return _WORKER_SLICE_S
+            return max_slice
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None
-        return min(_WORKER_SLICE_S, remaining)
+        return min(max_slice, remaining)
 
     @staticmethod
     def _run_slice(emu: Emulator, slice_s: float) -> bool:
@@ -345,6 +408,7 @@ class EndpointWorker:
         self,
         log_path: Path,
         timeout_s: float,
+        trace_path: Path | None = None,
     ) -> WorkerRound:
         if not self.is_alive:
             raise RuntimeError(
@@ -365,7 +429,13 @@ class EndpointWorker:
             self._current_round = worker_round
         try:
             self._command.send(
-                ("run", round_id, str(log_path), timeout_s)
+                (
+                    "run",
+                    round_id,
+                    str(log_path),
+                    timeout_s,
+                    None if trace_path is None else str(trace_path),
+                )
             )
         except OSError, EOFError:
             worker_round.mark_worker_exited(-1)

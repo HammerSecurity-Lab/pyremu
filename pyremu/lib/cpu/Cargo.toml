@@ -12,3 +12,7 @@ name = "decode"
 libc = "0.2"
 rand = "0.10.2"
 softfloat_pure = { git = "https://github.com/HarryR/softfloat-pure.git" }
+
+[features]
+default = []
+trace = []

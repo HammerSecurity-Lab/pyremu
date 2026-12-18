@@ -556,19 +556,26 @@ fn read_mcycle_from_per_hart_instr_count() {
 	assert_eq!(v, 5 * CYCLES_PER_INSTR);
 }
 
-/// minstret 与 instret 直接给出本 hart 已执行完成的指令数.
+/// 写入只读编码的 CSR 返回 IllInstr; 写入掩码为 0 时不算写入.
 #[test]
-fn read_minstret_from_per_hart_instr_count() {
+fn write_read_only_csr_checks_write_mask() {
+	let mut s = test_state();
+	let clint = test_clint(0);
+	let mut ctx = test_csr_ctx(&mut s, &clint);
+	assert_eq!(csr_write(&mut ctx, CYCLE, 0), CSR_ILL);
+	assert_eq!(csr_write(&mut ctx, MVENDORID, 0), CSR_ILL);
+	assert_eq!(csr_write_masked(&mut ctx, CYCLE, 0, 0), CSR_OK);
+}
+
+/// minstret 与 instret 的读取退回 Python 侧, 由软件写入偏移决定取值.
+#[test]
+fn read_minstret_exits_to_python() {
 	let mut s = test_state();
 	s.total_instrs = 0x1_2345_6789;
 	let clint = test_clint(0);
 	let mut ctx = test_csr_ctx(&mut s, &clint);
-	let (v, st) = csr_read(&mut ctx, MINSTRET);
-	assert_eq!(st, CSR_OK);
-	assert_eq!(v, 0x1_2345_6789);
-	let (v, st) = csr_read(&mut ctx, INSTRET);
-	assert_eq!(st, CSR_OK);
-	assert_eq!(v, 0x1_2345_6789);
+	assert_eq!(csr_read(&mut ctx, MINSTRET), (0, CSR_EXIT));
+	assert_eq!(csr_read(&mut ctx, INSTRET), (0, CSR_EXIT));
 }
 
 /// 高半计数器 CSR 仅 RV32 存在, RV64 上读取触发 IllInstr.
@@ -683,7 +690,7 @@ fn counter_read_in_m_mode_ignores_counteren() {
 	s.scounteren = 0;
 	let mut ctx = test_csr_ctx(&mut s, &clint);
 	assert_eq!(csr_read(&mut ctx, CYCLE).1, CSR_OK);
-	assert_eq!(csr_read(&mut ctx, INSTRET).1, CSR_OK);
+	assert_ne!(csr_read(&mut ctx, INSTRET).1, CSR_ILL);
 }
 
 /// ``csrrs a0, mcycle, x0`` 必须在一轮加速执行内完成:
@@ -989,8 +996,14 @@ fn aia_csr_write_status() {
 	let mut ctx = test_csr_ctx(&mut s, &clint);
 	let expected = aia_expected_status();
 	for (addr, name) in &AIA_CSRS {
+		// mtopi 与 stopi 的 CSR 地址编码为只读, 有写入掩码时触发 IllInstr.
+		let want = if *addr == 0xFB0 || *addr == 0xDB0 {
+			CSR_ILL
+		} else {
+			expected
+		};
 		let st = csr_write(&mut ctx, *addr, 0xDEAD_BEEFu64);
-		assert_eq!(st, expected, "{name} (0x{addr:X}) write status mismatch");
+		assert_eq!(st, want, "{name} (0x{addr:X}) write status mismatch");
 	}
 }
 
@@ -1024,8 +1037,8 @@ fn stopi_write_back_does_not_claim_external_eip() {
 		"stopi must report SEI major identity"
 	);
 
-	// 必须不执行任何操作并保持 eip 挂起.
-	let wst = csr_write(&mut ctx, 0xDB0, val);
+	// 读改写回写的写入掩码为 0; 必须不执行任何操作并保持 eip 挂起.
+	let wst = csr_write_masked(&mut ctx, 0xDB0, val, 0);
 	assert_eq!(wst, CSR_OK);
 	assert_ne!(
 		ctx.state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << 10),
@@ -1058,7 +1071,7 @@ fn mtopi_write_back_does_not_claim_external_eip() {
 		"mtopi must report MEI major identity"
 	);
 
-	let wst = csr_write(&mut ctx, 0xFB0, val);
+	let wst = csr_write_masked(&mut ctx, 0xFB0, val, 0);
 	assert_eq!(wst, CSR_OK);
 	assert_ne!(
 		ctx.state.imsic_m.eip[0].load(Ordering::Acquire) & (1 << 10),

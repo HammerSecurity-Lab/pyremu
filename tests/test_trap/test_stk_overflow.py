@@ -151,8 +151,6 @@ class TestStackOverflowSmode:
         h.pc = 0x1000
         return h
 
-    # -- helpers --
-
     @staticmethod
     def _write_pte(ram: bytearray, table_base: int, index: int, pte_val: int):
         addr = table_base + index * 8

@@ -15,10 +15,6 @@ from tests.conftest import (
     make_test_dbg,
 )
 
-# ============================================================
-#  Mini 测试类
-# ============================================================
-
 
 class _TestStatusDbg(DbgTestBase, StatusOps):
     """最小聚合类供 StatusOps 测试."""
@@ -39,11 +35,6 @@ def _make_sdbg(harts_num=1, ram_size=0x10000):
     return _TestStatusDbg(emu, hart_id=0)
 
 
-# ============================================================
-#  模式 / mstatus
-# ============================================================
-
-
 class TestCmdMode:
     def test_shows_mode(self):
         dbg = _make_sdbg()
@@ -55,11 +46,6 @@ class TestCmdMstatus:
         dbg = _make_sdbg()
         dbg.hart.csrs["mstatus"].val = 0x1800
         dbg.cmd_mstatus()
-
-
-# ============================================================
-#  mcause / scause
-# ============================================================
 
 
 class TestCmdMcause:
@@ -74,11 +60,6 @@ class TestCmdScause:
         dbg = _make_sdbg()
         dbg.hart.csrs["scause"].val = 8  # Ecall from U
         dbg.cmd_scause()
-
-
-# ============================================================
-#  mtvec / stvec
-# ============================================================
 
 
 class TestCmdMtvec:
@@ -98,11 +79,6 @@ class TestCmdStvec:
         dbg = _make_sdbg()
         dbg.hart.csrs["stvec"].val = 0x80200000
         dbg.cmd_stvec()
-
-
-# ============================================================
-#  mip / mie / sip / sie
-# ============================================================
 
 
 class TestCmdMip:
@@ -140,11 +116,6 @@ class TestCmdSie:
         assert "0x0000000000000022" in buf.getvalue()
 
 
-# ============================================================
-#  medeleg / mideleg
-# ============================================================
-
-
 class TestCmdMedeleg:
     def test_shows_delegation(self):
         dbg = _make_sdbg()
@@ -157,11 +128,6 @@ class TestCmdMideleg:
         dbg = _make_sdbg()
         dbg.hart.csrs["mideleg"].val = 1 << 5  # STIP
         dbg.cmd_mideleg()
-
-
-# ============================================================
-#  status
-# ============================================================
 
 
 class TestCmdStatus:

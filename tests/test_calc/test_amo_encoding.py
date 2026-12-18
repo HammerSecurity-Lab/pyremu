@@ -17,10 +17,6 @@ from pyremu.platform import PlatformConfig
 # 执行路径上被递增或递减的内存初值
 _AMO_TEST_INITIAL = 1
 
-# ============================================================
-#  编码: amoadd.w rd, rs2, (rs1) : funct5=00000, func7 含 aq/rl
-# ============================================================
-
 
 def _encode_amoadd_w(rd=5, rs1=10, rs2=11, aq=0, rl=0):
     return (
@@ -52,11 +48,6 @@ class TestAmoaddWFunct5:
         instr = _encode_amoadd_w(aq=1, rl=1)
         f = decode_fields(instr)
         assert f.func7 == 0b0000011
-
-
-# ============================================================
-#  Python 执行路径: 验证 amoadd.w.aqrl 正确递减 tlb_sync
-# ============================================================
 
 
 @pytest.fixture

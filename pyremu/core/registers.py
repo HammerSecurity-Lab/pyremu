@@ -235,7 +235,7 @@ _DMmodeCSR = partial(CSR, access=CsrAccess.dm_rw)
 
 csr_bank: dict[int, CSR] = {
     # 000 status
-    0x001: _UmodeCSR(name="fflags", xlen=32).strip_w(),
+    0x001: _UmodeCSR(name="fflags", xlen=32),
     0x002: _UmodeCSR(name="frm", xlen=32),
     0x003: _UmodeCSR(name="fcsr", xlen=32),
     # 向量扩展 CSR
@@ -279,7 +279,7 @@ csr_bank: dict[int, CSR] = {
     0x204: _HmodeCSR(name="vsie"),
     0x205: _HmodeCSR(name="vstvec"),
     0x214: _HmodeCSR(name="vsieh", xlen=32),
-    0x240: _HmodeCSR(name="vsscratch", xlen=32),
+    0x240: _HmodeCSR(name="vsscratch"),
     0x241: _HmodeCSR(name="vsepc"),
     0x242: _HmodeCSR(name="vscause"),
     0x243: _HmodeCSR(name="vstval"),
@@ -343,7 +343,7 @@ csr_bank: dict[int, CSR] = {
     0x602: _HmodeCSR(name="hedeleg"),
     0x603: _HmodeCSR(name="hideleg"),
     0x604: _HmodeCSR(name="hie"),
-    0x605: _HmodeCSR(name="htvec"),
+    0x605: _HmodeCSR(name="htimedelta"),
     0x606: _HmodeCSR(name="hcounteren", xlen=32),
     0x607: _HmodeCSR(name="hgeie"),
     0x608: _HmodeCSR(name="hvien"),
@@ -351,7 +351,7 @@ csr_bank: dict[int, CSR] = {
     0x60A: _HmodeCSR(name="henvcfg"),
     0x612: _HmodeCSR(name="hedelegh", xlen=32),
     0x613: _HmodeCSR(name="hidelegh", xlen=32),
-    0x615: _HmodeCSR(name="htimedelta"),
+    0x615: _HmodeCSR(name="htimedeltah", xlen=32),
     0x618: _HmodeCSR(name="hvienh", xlen=32),
     0x61A: _HmodeCSR(name="henvcfgh", xlen=32),
     0x643: _HmodeCSR(name="htval"),
@@ -369,13 +369,13 @@ csr_bank: dict[int, CSR] = {
     0x6A8: _HmodeCSR(name="hcontext"),
     0x721: _MmodeCSR(name="mcyclecfgh", xlen=32),
     0x722: _MmodeCSR(name="minstretcfgh", xlen=32),
-    # 调试 / 触发 CSR
-    0x7A0: _DMmodeCSR(name="tselect"),
-    0x7A1: _DMmodeCSR(name="tdata1"),
-    0x7A2: _DMmodeCSR(name="tdata2"),
-    0x7A3: _DMmodeCSR(name="tdata3"),
-    0x7A4: _DMmodeCSR(name="tinfo").strip_w(),
-    0x7A5: _DMmodeCSR(name="tcontrol"),
+    # 调试 / 触发 CSR: 未实现时在 M 模式可访问, 读出为 0, 写入被忽略
+    0x7A0: _MmodeCSR(name="tselect"),
+    0x7A1: _MmodeCSR(name="tdata1"),
+    0x7A2: _MmodeCSR(name="tdata2"),
+    0x7A3: _MmodeCSR(name="tdata3"),
+    0x7A4: _MmodeCSR(name="tinfo"),
+    0x7A5: _MmodeCSR(name="tcontrol"),
     0x7A8: _MmodeCSR(name="mcontext"),
     0x7B0: _DmodeCSR(name="dcsr"),
     0x7B1: _DmodeCSR(name="dpc"),
@@ -534,6 +534,7 @@ RV32_ONLY_CSR_ADDRS: frozenset[int] = (
         0x354,  # miph
         0x612,  # hedelegh
         0x613,  # hidelegh
+        0x615,  # htimedeltah
         0x618,  # hvienh
         0x61A,  # henvcfgh
         0x655,  # hviph
@@ -560,6 +561,8 @@ _CSR_ACCESSIBLE: dict[int, frozenset[CsrAccess]] = {
             CsrAccess.u_rw,
             CsrAccess.s_ro,
             CsrAccess.s_rw,
+            CsrAccess.h_ro,
+            CsrAccess.h_rw,
         }
     ),
     2: frozenset(
@@ -614,6 +617,7 @@ def check_csr_access(
     csr_id: int,
     mode_val: int,
     is_write: bool,
+    has_h: bool = False,
 ) -> None:
     """检查当前特权级是否可访问指定 CSR; 违例时抛出 CsrAccessError.
 
@@ -631,7 +635,7 @@ def check_csr_access(
         raise CsrAccessError(csr_id, "unknown")
 
     csr = csr_bank[csr_id]
-    if not csr.implemented:
+    if not csr.implemented and not (has_h and csr.access.name.startswith("h_")):
         raise CsrAccessError(csr_id, "unknown")
 
     access: CsrAccess = csr.access

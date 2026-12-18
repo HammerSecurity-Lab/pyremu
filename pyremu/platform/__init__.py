@@ -20,14 +20,18 @@ Usage:
     emu = Emulator(cfg)
 """
 
-from pyremu.platform.chip_config import periph_from_chip
-from pyremu.platform.config import (
-    default_reserved_memory_ranges,
-    PlatformConfig,
+from pyremu.check_configs import (
+    AddrSpaceKind,
+    DevAddrAttrs,
+    DevAddrSpace,
+    validate_addr_spaces,
 )
+from pyremu.platform.chip_config import ChipPeripheralConfig
+from pyremu.platform.config import PlatformConfig
 from pyremu.platform.specs import DEVICE_SPECS, DeviceSpec
 from pyremu.platform.types import (
     DeviceExposure,
+    DeviceKind,
     InterruptMode,
     IrqDomain,
     MmioSlot,
@@ -38,17 +42,21 @@ from pyremu.platform.types import (
 )
 
 __all__ = [
+    "AddrSpaceKind",
+    "ChipPeripheralConfig",
+    "DevAddrAttrs",
+    "DevAddrSpace",
     "DEVICE_SPECS",
-    "default_reserved_memory_ranges",
     "DeviceExposure",
+    "DeviceKind",
     "DeviceSpec",
     "InterruptMode",
     "IrqDomain",
     "MmioSlot",
-    "periph_from_chip",
     "PeripheralConfig",
     "PlatformConfig",
     "PlatformParams",
     "ReservedMemoryRequest",
     "SpiDevice",
+    "validate_addr_spaces",
 ]

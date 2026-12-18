@@ -23,7 +23,7 @@ mod proc;
 mod rand;
 mod types;
 
-use crate::constants::LINEAR_MAP_OFFSET;
+use crate::consts::LINEAR_MAP_OFFSET;
 #[cfg(feature = "diagnostic")]
 use crate::diag;
 use crate::mem;

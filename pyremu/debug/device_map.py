@@ -17,8 +17,8 @@ class DeviceMapOps(SharedAttrs):
     def cmd_devices(self) -> None:
         """列出主存、存储区间与全部虚拟设备的总线区间.
 
-        区间按基址升序排列; 基址取 0 而未注册的设备不出现. 设备持有公开的
-        ``irq`` 属性时在中断源一列给出其编号, 未持有者写 ``-``.
+        区间按基址升序排列; 基址取 0 而未注册的设备不出现. 设备默认
+        ``irq`` 为 0, 中断源一列给出非零的编号.
         芯片设备树中声明、但本模拟器未提供模型的设备按 ``未支持`` 类别列出.
 
         引导只读存储器同时属于存储区间与设备表, 只按存储区间列出一次.
@@ -31,7 +31,7 @@ class DeviceMapOps(SharedAttrs):
         for base, dev in self._emu.bus.device_entries():
             if (base, dev.size) in listed:
                 continue
-            irq = getattr(dev, "irq", 0)
+            irq = dev.irq
             rows.append(
                 (
                     type(dev).__name__,
@@ -41,11 +41,10 @@ class DeviceMapOps(SharedAttrs):
                     str(irq) if irq else "-",
                 )
             )
-        config = getattr(self._emu, "config", None)
-        periph = getattr(config, "periph", None)
+        config = self._emu.config
         rows.extend(
             (item.path, "未支持", item.base, item.size, "-")
-            for item in getattr(periph, "unsupported_devices", ())
+            for item in config.periph.unsupported_devices
         )
         rows.sort(key=lambda row: row[2])
 

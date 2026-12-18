@@ -8,6 +8,8 @@ from dataclasses import dataclass, replace
 from typing import TypeVar
 
 T = TypeVar("T")
+_BYTE_CHUNK = 1 << 16
+_DEFAULT_MAX_RANGES = 256
 
 
 @dataclass(frozen=True)
@@ -71,10 +73,6 @@ def strict_compare(
     return mismatches
 
 
-_BYTE_CHUNK = 1 << 16
-_DEFAULT_MAX_RANGES = 256
-
-
 @dataclass(frozen=True)
 class DiffRange:
     """一段连续不同的下标区间 [start, end)."""
@@ -95,7 +93,6 @@ class DiffRanges:
 def iter_diff_entries(
     left: Sequence[T],
     right: Sequence[T],
-    *,
     chunk_size: int = _BYTE_CHUNK,
 ) -> Iterator[tuple[int, T | None, T | None]]:
     """按分块比较两侧序列, 逐项给出不同下标与两侧取值."""
@@ -122,7 +119,6 @@ def iter_diff_entries(
 def diff_ranges(
     left: Sequence[T],
     right: Sequence[T],
-    *,
     chunk_size: int = _BYTE_CHUNK,
     max_ranges: int = _DEFAULT_MAX_RANGES,
 ) -> DiffRanges:

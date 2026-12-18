@@ -12,6 +12,7 @@ RISC-V 特权架构定义的 trap 类型及对应的 mcause/scause 编码。
 """
 
 from contextlib import suppress
+from dataclasses import dataclass
 from enum import Enum
 import os
 
@@ -21,7 +22,7 @@ from pyremu.interrupt.controller import INT_SOURCE_MIP_MASK, IntSource
 TrapType = Enum(
     "TrapType",
     (
-        # === 异常 (Exception) ===
+        # 异常
         "InstrAddrMisaligned",  # 0: 指令地址未对齐
         "InstrAccessFault",  # 1: 指令访问错误
         "IllInstr",  # 2: 非法指令
@@ -42,7 +43,7 @@ TrapType = Enum(
         "LdGuestPageFault",  # 21: 载入 guest-physical 地址页错误
         "VirtualInstruction",  # 22: 虚拟指令 (HLVID emulation)
         "StGuestPageFault",  # 23: 存储 guest-physical 地址页错误
-        # === 中断 (Interrupt): mcause bit 63 置 1 ===
+        # 中断 (Interrupt): mcause bit 63 置 1
         "SoftInterrupt",  # 软件中断 (通用)
         "UmodeSoftInterrupt",  # 0: U 模式软件中断
         "SmodeSoftInterrupt",  # 1: S 模式软件中断
@@ -53,6 +54,7 @@ TrapType = Enum(
         "UmodeExternInterrupt",  # 8: U 模式外部中断
         "SmodeExternInterrupt",  # 9: S 模式外部中断
         "MmodeExternInterrupt",  # 11: M 模式外部中断
+        "SmodeGuestExternInterrupt",  # 12: S 模式客户外部中断
         "HmodeSoftInterrupt",  # 2 (interrupt):  HS-mode 软件中断
         "HmodeTimerInterrupt",  # 6 (interrupt):  HS-mode 定时器中断
         "HmodeExternInterrupt",  # 10 (interrupt): HS-mode 外部中断
@@ -101,9 +103,25 @@ _TRAP_CAUSE_CODE: dict[TrapType, int] = {
     TrapType.UmodeExternInterrupt: 8 | (1 << 63),
     TrapType.SmodeExternInterrupt: 9 | (1 << 63),
     TrapType.MmodeExternInterrupt: 11 | (1 << 63),
+    TrapType.SmodeGuestExternInterrupt: 12 | (1 << 63),
     TrapType.HmodeExternInterrupt: 10 | (1 << 63),
     TrapType.VSmodeExternInterrupt: 10 | (1 << 63),
 }
+
+
+@dataclass(frozen=True, slots=True)
+class TrapInfo:
+    """一次 trap 除 cause 与 tval 之外的属性.
+
+    is_interrupt 表示中断. guest_gpa 为 guest-page fault 的 guest physical
+    address. tinst 为写入 htinst/mtinst 的转换指令. is_gva 表示 tval 是
+    guest virtual address.
+    """
+
+    is_interrupt: bool = False
+    guest_gpa: int | None = None
+    tinst: int = 0
+    is_gva: bool = False
 
 
 def trap_cause_code(trap: TrapType) -> int:

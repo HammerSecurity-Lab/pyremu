@@ -223,6 +223,12 @@ pub extern "C" fn exec_op32(funct3: u8, funct7: u8, v1: u64, v2: u64) -> Alu64 {
 		_ => {}
 	}
 
+	// packw: 低 16 位取自 rs1, 高 16 位取自 rs2; rs2 为 x0 即 zext.h
+	if (funct3, funct7) == (0b100, 0x04) {
+		let packed = ((v1 & 0xFFFF) | ((v2 & 0xFFFF) << 16)) as u32;
+		return Alu64::ok((packed as i32 as i64) as u64);
+	}
+
 	let w1 = (v1 & 0xFFFF_FFFF) as i32;
 	let w2 = (v2 & 0xFFFF_FFFF) as i32;
 
@@ -801,6 +807,16 @@ mod tests {
 		assert_eq!(
 			v(exec_op32(6, 0x10, 0x1_0000_0001, 0x1_0000_0000)),
 			0x1_0000_0008
+		);
+	}
+	#[test]
+	fn test_packw_and_zext_h() {
+		// zext.h: rs2=x0 时低 16 位零扩展, 不能按有符号扩展
+		assert_eq!(v(exec_op32(4, 0x04, 0x1234_5678_9ABC_8001, 0)), 0x8001);
+		// packw: rs2 低 16 位放到高半部并按 bit31 符号扩展
+		assert_eq!(
+			v(exec_op32(4, 0x04, 0xFFFF_FFFF, 0x0000_ABCD)),
+			0xFFFF_FFFF_ABCD_FFFF
 		);
 	}
 	#[test]

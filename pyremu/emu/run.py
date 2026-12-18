@@ -16,7 +16,6 @@ from pyremu.basic_types.exceptions import MemoryAccessError, TimeoutError
 from pyremu.configs_aux import cfg_int
 from pyremu.configs_gen import CPU_FREQ_HZ
 from pyremu.core.trap_def import TrapType
-from pyremu.peripheral.assembly import stop_request
 from pyremu.peripheral.power_ctrl import PowerRequest
 from pyremu.utils.mask import mask64
 
@@ -76,13 +75,17 @@ class RunOps:
             self.interrupts.clint.tick(ticks)
 
     def _watchdog_timeout_ns(self) -> int:
-        """剩余时钟源超时时间 (纳秒), 注入 FfiWatchdogCtx; 取 0 表示禁用."""
+        """剩余时钟源超时时间 (纳秒), 注入 FfiWatchdogCtx; 取 0 表示禁用.
+
+        已配置超时但截止时刻已过或剩余时间不足 1 纳秒时返回 1, 避免换算为 0
+        后被加速执行引擎当作未设置超时而无限执行.
+        """
         if self._exec.timeout_deadline <= 0.0:
             return 0
         remaining = self._exec.timeout_deadline - time.monotonic()
         if remaining <= 0.0:
-            return 0
-        return int(remaining * 1_000_000_000)
+            return 1
+        return max(1, int(remaining * 1_000_000_000))
 
     def sync_counters(self, instr_delta: int = 0) -> None:
         """同步CSR硬件计数器 mcycle/cycle/minstret/instret/time.
@@ -105,9 +108,22 @@ class RunOps:
             cycle_val = mask64(h._total_instrs * CYCLES_PER_INSTR)
             h._csr_write_raw("mcycle", cycle_val)
             h._csr_write_raw("cycle", cycle_val)
-            h._csr_write_raw("minstret", mask64(h._total_instrs))
-            h._csr_write_raw("instret", mask64(h._total_instrs))
+            self._sync_hart_instret(h)
             h._csr_write_raw("time", time_val)
+
+    @staticmethod
+    def _sync_hart_instret(hart) -> None:
+        """按本 hart 新增的退休指令数推进 minstret 与 instret 视图."""
+        delta = hart._total_instrs - hart._instret_last_total
+        hart._instret_last_total = hart._total_instrs
+        if delta and hart._instret_suppress:
+            hart._instret_suppress = False
+            delta -= 1
+        is_inhibited = bool(hart.csrs["mcountinhibit"].val & 0x4)
+        if delta and not is_inhibited:
+            value = mask64(hart.csrs["minstret"].val + delta)
+            hart._csr_write_raw("minstret", value)
+        hart._csr_write_raw("instret", hart.csrs["minstret"].val)
 
     def _step_hart(self, hart) -> int:
         """对一个 hart 执行一条指令或处理 WFI 唤醒; 返回计入的指令数."""
@@ -146,11 +162,13 @@ class RunOps:
         else:
             instr_bytes = self.bus.read(fetch_pa, 4)
         instr = int.from_bytes(instr_bytes, "little", signed=False)
+        if self._python_tracer is not None:
+            self._python_tracer.record_fetch(hart.id, fetch_pa, instr)
 
         try:
             advance = hart.exec_instr(instr)
         except NotImplementedError, MemoryAccessError:
-            hart.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
+            hart.deliver_trap(TrapType.IllInstr, tval=instr)
             advance = 0
 
         # 顺序执行时由调用方推进 PC
@@ -238,7 +256,7 @@ class RunOps:
 
         请求一经置位即保持, 下一次连续执行在同一处停止.
         """
-        request = stop_request(self.peripherals)
+        request = self.peripherals.stop_request
         if request is PowerRequest.SHUTDOWN:
             return RunStopReason.SHUTDOWN
         if request is PowerRequest.REBOOT:
@@ -317,6 +335,8 @@ class RunOps:
         self._native_flush_uart()
         if self.peripherals.get("uart") is not None:
             self.peripherals.get("uart").flush_tx_pending()
+        if self._python_tracer is not None:
+            self._python_tracer.finish()
         return self._exec.cycles
 
     def _check_run_timeout(self, timeout: float, instr_start: int) -> None:
@@ -339,6 +359,7 @@ class RunOps:
     def _run_one_round(self, active, timeout: float, instr_start: int) -> bool:
         """执行一轮; 返回 True 表示应结束连续执行."""
         if self._native.hart_states is not None:
+            self._check_run_timeout(timeout, instr_start)
             self._native_ext_irq.host_work = 0
             self.drain_link_rx()
             self._speedup_for_cmd_step(active)

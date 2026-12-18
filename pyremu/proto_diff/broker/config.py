@@ -13,7 +13,7 @@ from pyremu.proto_diff.frame_link.semantics import SemanticModel
 from pyremu.proto_diff.packet import FrameParser
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BrokerConfig:
     """Broker 的监听地址、动作表与日志参数."""
 

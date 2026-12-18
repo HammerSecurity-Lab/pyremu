@@ -4,13 +4,13 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-import hashlib
 import json
 from pathlib import Path
 from typing import ClassVar, TYPE_CHECKING
 
 from bsp.trig_proto.consts import SNAPSHOT_STATE_VERSION
 from bsp.trig_proto.initrd import read_initrd_init
+from pyremu.crypto import sha256_hex
 from pyremu.snapshot import VERSION
 from pyremu.utils.file_ops import file_digest, file_signature
 from pyremu.utils.parse_bin import parse_elf_entry
@@ -40,7 +40,7 @@ class SnapshotFileCache:
         identity = cls._identities.get(key)
         if identity is None:
             elf = read_initrd_init(initrd)
-            identity = (parse_elf_entry(elf), hashlib.sha256(elf).hexdigest())
+            identity = (parse_elf_entry(elf), sha256_hex(elf))
             cls._identities[key] = identity
         return identity
 
@@ -92,8 +92,8 @@ def cache_key(launch: EndpointLaunch, init_digest: str) -> str:
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
+    )
+    return sha256_hex(raw)
 
 
 __all__ = ["cache_key", "initrd_identity", "read_initrd_init"]

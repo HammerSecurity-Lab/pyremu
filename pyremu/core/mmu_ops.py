@@ -12,6 +12,7 @@ MMUOps 由 MemoryAccessOps 组合, 方法以 hart 自身为接收者. 组合类�
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pyremu.basic_types.exceptions import (
@@ -20,11 +21,12 @@ from pyremu.basic_types.exceptions import (
     PageWalkDeniedError,
 )
 from pyremu.core.priv_defs import (
+    HSTATUS_SPVP,
     MSTATUS_MXR,
     MSTATUS_SUM,
     RiscvMode,
 )
-from pyremu.core.trap_def import TrapType
+from pyremu.core.trap_def import TrapInfo, TrapType
 from pyremu.core.trap_handler import TrapOps
 from pyremu.memory.consts import (
     PAGE_SIZE,
@@ -36,13 +38,31 @@ from pyremu.memory.consts import (
     PTE_X,
     SATP_MODE_BARE,
 )
-from pyremu.memory.mmu import PageWalkAccess, reject_ad_update, translate_va
+from pyremu.memory.mmu import (
+    IMPLICIT_LOAD_PSEUDOINSTR_RV64,
+    IMPLICIT_STORE_PSEUDOINSTR_RV64,
+    PageWalkAccess,
+    reject_ad_update,
+    translate_va,
+    TwoStageRoots,
+    TwoStageTranslator,
+)
 from pyremu.memory.pmp import PmpAccessInfo
 from pyremu.memory.tlb import TlbAttrs
 from pyremu.utils.mask import mask16, mask64
 
 if TYPE_CHECKING:
     from pyremu.memory.tlb import TLB
+
+
+@dataclass(frozen=True, slots=True)
+class _GuestAccess:
+    """一次两阶段访问的权限与故障类型上下文."""
+
+    is_write: bool
+    is_execute: bool
+    eff_mode: int | None = None
+    status: int | None = None
 
 
 def _check_pte_perm(
@@ -114,7 +134,165 @@ class MMUOps(TrapOps):
             if not mprv or mpp == RiscvMode.M.value:
                 return None
             return mpp
+        if self.mode == RiscvMode.H:
+            return RiscvMode.S.value
         return self.mode.value
+
+    def _translation_active(self) -> bool:
+        """当前地址翻译是否启用; 虚拟模式检查 vsatp 与 hgatp."""
+        if self.is_virtual:
+            return (
+                self.vs_mmu_mode != SATP_MODE_BARE
+                or self.hgatp_mode != SATP_MODE_BARE
+            )
+        return self.mmu_mode != SATP_MODE_BARE
+
+    def _guest_status(self) -> int:
+        """虚拟模式下的状态 CSR, 提供 SUM/MXR 与权限视图.
+
+        MXR 取 vsstatus 与 mstatus 的并集, 与 H 扩展下两级权限检查一致.
+        """
+        return self.csrs["vsstatus"].val | (self.mstatus_val & MSTATUS_MXR)
+
+    @staticmethod
+    def _page_fault_type(
+        is_write: bool,
+        is_execute: bool,
+        is_guest: bool,
+    ) -> TrapType:
+        if is_execute:
+            return (
+                TrapType.InstrGuestPageFault
+                if is_guest
+                else TrapType.InstrPageFault
+            )
+        if is_write:
+            return (
+                TrapType.StGuestPageFault if is_guest else TrapType.StPageFault
+            )
+        return TrapType.LdGuestPageFault if is_guest else TrapType.LdPageFault
+
+    def _deliver_access_fault(
+        self,
+        va: int,
+        trap: TrapType,
+        gpa: int = 0,
+        tinst: int = 0,
+        is_gva: bool = False,
+    ) -> None:
+        """投递取指或访存翻译故障; guest 故障把 GPA 与转换指令交给投递入口."""
+        is_guest = trap in (
+            TrapType.InstrGuestPageFault,
+            TrapType.LdGuestPageFault,
+            TrapType.StGuestPageFault,
+        )
+        self.deliver_trap(
+            trap,
+            tval=va,
+            info=TrapInfo(
+                guest_gpa=gpa if is_guest else None,
+                tinst=tinst if is_guest else 0,
+                is_gva=is_gva,
+            ),
+        )
+
+    def _deliver_data_fault(self, va: int, is_write: bool) -> None:
+        """按最近一次数据翻译失败记录投递缺页故障."""
+        trap = self._last_translation_fault
+        if trap is None:
+            trap = self._page_fault_type(is_write, False, is_guest=False)
+        self._deliver_access_fault(
+            va,
+            trap,
+            self._last_guest_fault_gpa,
+            self._last_guest_fault_tinst,
+            self._last_translation_is_gva,
+        )
+
+    def _check_g_stage_perm(
+        self,
+        perm: int,
+        is_write: bool,
+        is_execute: bool,
+        status: int,
+    ) -> bool:
+        """G-stage 权限检查: U 位忽略, 权限由 R/W/X 与 MXR 判定."""
+        if is_execute:
+            return bool(perm & PTE_X)
+        if is_write:
+            return bool((perm & PTE_R) and (perm & PTE_W))
+        if perm & PTE_R:
+            return True
+        return bool(status & MSTATUS_MXR) and bool(perm & PTE_X)
+
+    def _two_stage_walk(
+        self,
+        va: int,
+        reader: Callable[[int, int], bytes],
+        access: _GuestAccess,
+    ) -> tuple[bool, int, int, TrapType | None, int, int]:
+        """执行 VS-stage 与 G-stage 两阶段遍历并检查两级权限.
+
+        Returns:
+            (ok, pa, perm, fault, guest_gpa, tinst)
+        """
+        roots = TwoStageRoots(
+            vs_root_ppn=self.vsatp_ppn,
+            g_root_ppn=self.hgatp_ppn,
+            vs_mode=self.vs_mmu_mode,
+            g_mode=self.hgatp_mode,
+        )
+        eff_mode = (
+            self._effective_mode()
+            if access.eff_mode is None
+            else access.eff_mode
+        )
+        status = (
+            self._guest_status() if access.status is None else access.status
+        )
+        translator = TwoStageTranslator(
+            roots,
+            reader,
+            self._page_walk_writer(),
+            access=self._page_access(is_write=access.is_write),
+            is_g_mxr=bool((self.mstatus_val | status) & MSTATUS_MXR),
+        )
+        result = translator.translate(va)
+        is_write = access.is_write
+        is_execute = access.is_execute
+        if not result.is_success:
+            is_guest = result.is_g_stage_fault
+            trap = self._page_fault_type(is_write, is_execute, is_guest)
+            if not result.is_implicit_fault:
+                tinst = 0
+            elif result.is_implicit_store_fault:
+                tinst = IMPLICIT_STORE_PSEUDOINSTR_RV64
+            else:
+                tinst = IMPLICIT_LOAD_PSEUDOINSTR_RV64
+            return False, 0, 0, trap, result.gpa, tinst
+        is_vs_bare = self.vs_mmu_mode == SATP_MODE_BARE
+        if not is_vs_bare and (
+            eff_mode is None
+            or not _check_pte_perm(
+                eff_mode,
+                result.vs_perm,
+                status,
+                is_write=is_write,
+                is_execute=is_execute,
+            )
+        ):
+            trap = self._page_fault_type(is_write, is_execute, False)
+            return False, 0, 0, trap, 0, 0
+        if not self._check_g_stage_perm(
+            result.g_perm,
+            is_write,
+            is_execute,
+            status,
+        ):
+            trap = self._page_fault_type(is_write, is_execute, True)
+            return False, 0, 0, trap, result.gpa, 0
+        perm = (result.perm & ~PTE_U) | (result.vs_perm & PTE_U)
+        return True, result.pa, perm, None, result.gpa, 0
 
     def _page_walk_reader(self) -> Callable[[int, int], bytes]:
         """构造页表遍历使用的物理读回调, 每次读取先经 PMP 检查.
@@ -195,6 +373,7 @@ class MMUOps(TrapOps):
         va: int,
         is_write: bool,
         is_execute: bool,
+        is_gva: bool = False,
     ) -> None:
         """按原访问的类型投递访问故障, tval 取原访问的虚拟地址.
 
@@ -208,7 +387,11 @@ class MMUOps(TrapOps):
             trap = TrapType.StAccessFault
         else:
             trap = TrapType.LdAccessFault
-        self.deliver_trap(trap, tval=va, is_interrupt=False)
+        self.deliver_trap(
+            trap,
+            tval=va,
+            info=TrapInfo(is_gva=is_gva),
+        )
 
     def _translate_tlb_hit(
         self,
@@ -223,14 +406,25 @@ class MMUOps(TrapOps):
         平台未声明 Svadu 时还须复核条目保存的 A/D 位: 读访问建立的条目可能
         尚未置位 D 位, 写访问据此按缺页处理.
         """
-        asid = mask16(self.satp_val >> 44)
-        hit, ppn, perm = self.dtlb.lookup(va >> 12, asid=asid)
+        if self.is_virtual:
+            asid = mask16(self.vsatp_val >> 44)
+            hit, ppn, perm = self.dtlb.lookup(
+                va >> 12,
+                asid=asid,
+                vmid=self.vmid,
+                is_virtual=True,
+            )
+            status = self._guest_status()
+        else:
+            asid = mask16(self.satp_val >> 44)
+            hit, ppn, perm = self.dtlb.lookup(va >> 12, asid=asid)
+            status = self.mstatus_val
         if not hit:
             return None
         if not _check_pte_perm(
             eff_mode,
             perm,
-            self.mstatus_val,
+            status,
             is_write=is_write,
             is_execute=is_execute,
         ):
@@ -255,36 +449,61 @@ class MMUOps(TrapOps):
         eff_mode = self._effective_mode()
         if eff_mode is None:
             return False, 0
-
-        try:
-            ok, pa, perm = translate_va(
-                va,
-                self.satp_val,
-                reader,
-                self._page_walk_writer(),
-                access=self._page_access(is_write=is_write),
-            )
-        except PageWalkDeniedError:
-            self._deliver_page_walk_fault(
-                va, is_write=is_write, is_execute=is_execute
-            )
-            raise AccessFaultError
-        if not ok or not _check_pte_perm(
-            eff_mode,
-            perm,
-            self.mstatus_val,
-            is_write=is_write,
-            is_execute=is_execute,
-        ):
-            return False, 0
+        if self.is_virtual:
+            try:
+                ok, pa, perm, fault, gpa, tinst = self._two_stage_walk(
+                    va,
+                    reader,
+                    _GuestAccess(is_write, is_execute),
+                )
+            except PageWalkDeniedError:
+                self._deliver_page_walk_fault(
+                    va, is_write=is_write, is_execute=is_execute
+                )
+                raise AccessFaultError
+            if not ok:
+                self._last_translation_fault = fault
+                self._last_guest_fault_gpa = gpa
+                self._last_guest_fault_tinst = tinst
+                self._last_translation_is_gva = self.is_virtual
+                return False, 0
+        else:
+            try:
+                ok, pa, perm = translate_va(
+                    va,
+                    self.satp_val,
+                    reader,
+                    self._page_walk_writer(),
+                    access=self._page_access(is_write=is_write),
+                )
+            except PageWalkDeniedError:
+                self._deliver_page_walk_fault(
+                    va, is_write=is_write, is_execute=is_execute
+                )
+                raise AccessFaultError
+            if not ok or not _check_pte_perm(
+                eff_mode,
+                perm,
+                self.mstatus_val,
+                is_write=is_write,
+                is_execute=is_execute,
+            ):
+                self._last_translation_fault = self._page_fault_type(
+                    is_write, is_execute, is_guest=False
+                )
+                return False, 0
 
         # MMIO 地址不可缓存: 跳过 TLB 插入
         # 设备寄存器读写有副作用, 缓存会导致重复读写时绕过设备
         if self._is_device_addr(pa):
             return True, pa
+        if self.is_virtual and self.vs_mmu_mode == SATP_MODE_BARE:
+            return True, pa
 
-        # 将翻译结果插入 TLB 缓存, 存真实 PTE 权限, 命中路径方可复用
-        # _check_pte_perm; 标记当前 hart 的 mdid, 供 mfence.did 按域刷新
+        asid = mask16(
+            (self.vsatp_val if self.is_virtual else self.satp_val) >> 44
+        )
+        vmid = self.vmid if self.is_virtual else 0
         self.dtlb.insert(
             va >> 12,
             pa >> 12,
@@ -292,7 +511,9 @@ class MMUOps(TrapOps):
             attrs=TlbAttrs(
                 level=0,
                 mdid=self.mdid_val,
-                asid=mask16(self.satp_val >> 44),
+                asid=asid,
+                vmid=vmid,
+                is_virtual=self.is_virtual,
             ),
         )
 
@@ -320,7 +541,11 @@ class MMUOps(TrapOps):
             (success, pa): success=False 表示翻译失败或权限检查失败
             (调用方投递 trap).
         """
-        if self.mmu_mode == SATP_MODE_BARE:
+        self._last_translation_fault = None
+        self._last_guest_fault_gpa = 0
+        self._last_guest_fault_tinst = 0
+        self._last_translation_is_gva = self.is_virtual
+        if not self._translation_active():
             return True, mask64(va)
 
         # M 模式 (无 MPRV 或 MPP=M) 与 D 模式绕过 MMU, 走 Bare 直通。
@@ -346,6 +571,57 @@ class MMUOps(TrapOps):
             is_execute=is_execute,
         )
 
+    def _hlsv_status(self) -> tuple[int, int]:
+        """HLSV 访问的 VS-stage 权限模式与状态: 由 hstatus.SPVP 决定.
+
+        status 含 vsstatus 的 SUM 并合并 mstatus 的 MXR.
+        """
+        hstatus = self._csr_read_raw("hstatus")
+        eff_mode = (
+            RiscvMode.S.value if hstatus & HSTATUS_SPVP else RiscvMode.U.value
+        )
+        status = self._guest_status() | (self.mstatus_val & MSTATUS_MXR)
+        return eff_mode, status
+
+    def translate_hlsv_addr(
+        self,
+        va: int,
+        is_write: bool = False,
+        is_execute: bool = False,
+    ) -> tuple[bool, int]:
+        """HLV/HSV 的两阶段地址翻译; 失败时记录故障供调用方投递."""
+        self._last_translation_fault = None
+        self._last_guest_fault_gpa = 0
+        self._last_guest_fault_tinst = 0
+        self._last_translation_is_gva = True
+        eff_mode, status = self._hlsv_status()
+        access = _GuestAccess(
+            is_write=is_write,
+            is_execute=is_execute,
+            eff_mode=eff_mode,
+            status=status,
+        )
+        try:
+            ok, pa, _perm, fault, gpa, tinst = self._two_stage_walk(
+                va,
+                self._page_walk_reader(),
+                access,
+            )
+        except PageWalkDeniedError:
+            self._deliver_page_walk_fault(
+                va,
+                is_write=is_write,
+                is_execute=is_execute,
+                is_gva=True,
+            )
+            raise AccessFaultError
+        if not ok:
+            self._last_translation_fault = fault
+            self._last_guest_fault_gpa = gpa
+            self._last_guest_fault_tinst = tinst
+            return False, 0
+        return True, pa
+
     def _translate_for_debug(
         self,
         va: int,
@@ -362,6 +638,20 @@ class MMUOps(TrapOps):
         """
         if self.mem_read_phy is None:
             return False, 0
+        if self.is_virtual:
+            roots = TwoStageRoots(
+                vs_root_ppn=self.vsatp_ppn,
+                g_root_ppn=self.hgatp_ppn,
+                vs_mode=self.vs_mmu_mode,
+                g_mode=self.hgatp_mode,
+            )
+            result = TwoStageTranslator(
+                roots,
+                self.mem_read_phy,
+            ).translate(va)
+            if not result.is_success:
+                return False, 0
+            return True, mask64(result.pa)
         ok, pa, _perm = translate_va(va, self.satp_val, self.mem_read_phy)
         if not ok:
             return False, 0
@@ -382,7 +672,6 @@ class MMUOps(TrapOps):
         Returns:
             [(pa1, size1), (pa2, size2)] 供调用方拼接读取或分段写入.
         """
-        page_fault = TrapType.StPageFault if is_write else TrapType.LdPageFault
         access_fault = (
             TrapType.StAccessFault if is_write else TrapType.LdAccessFault
         )
@@ -400,7 +689,7 @@ class MMUOps(TrapOps):
                 va, is_write=is_write, is_execute=False
             )
             if not ok:
-                self.deliver_trap(page_fault, tval=va, is_interrupt=False)
+                self._deliver_data_fault(va, is_write)
                 raise PageFaultError
             if not self._pmp.check(
                 PmpAccessInfo(
@@ -413,10 +702,10 @@ class MMUOps(TrapOps):
                     mdid=self.mdid_val,
                 )
             ):
-                self.deliver_trap(access_fault, tval=addr, is_interrupt=False)
+                self.deliver_trap(access_fault, tval=addr)
                 raise AccessFaultError
             if self._is_bus_access_denied(pa, chunk_size, is_write):
-                self.deliver_trap(access_fault, tval=addr, is_interrupt=False)
+                self.deliver_trap(access_fault, tval=addr)
                 raise AccessFaultError
             chunks.append((pa, chunk_size))
         return chunks
@@ -430,69 +719,86 @@ class MMUOps(TrapOps):
     ) -> tuple[bool, int, int]:
         """通过 itlb 或页表遍历将取指虚拟地址翻译为物理地址.
 
-        若翻译失败, 内部投递 InstrPageFault 陷态并返回 (False, 0, 0).
-
+        若翻译失败, 内部投递相应缺页陷态并返回 (False, 0, 0).
         与数据侧的 ``translate_addr`` 平行: 取指用 itlb, 读写用 dtlb.
 
         Returns:
             (ok, pa, perm): perm 供调用方做 SUM 权限检查.
         """
         vpn = va >> 12
-        _asid = (
-            mask16(self.satp_val >> 44)
-            if self.mmu_mode != SATP_MODE_BARE
-            else 0
+        is_virtual = self.is_virtual
+        asid = mask16((self.vsatp_val if is_virtual else self.satp_val) >> 44)
+        vmid = self.vmid if is_virtual else 0
+        hit, ppn, perm = tlb.lookup(
+            vpn,
+            asid=asid,
+            vmid=vmid,
+            is_virtual=is_virtual,
         )
-        hit, ppn, perm = tlb.lookup(vpn, asid=_asid)
         if hit:
-            # 取指不写页面, 只要求条目已满足 A 位.
             if not self._is_ad_satisfied(perm, is_write=False):
-                self.deliver_trap(
-                    TrapType.InstrPageFault, tval=va, is_interrupt=False
+                self._deliver_access_fault(
+                    va,
+                    self._page_fault_type(False, True, is_guest=False),
+                    is_gva=is_virtual,
                 )
                 return False, 0, 0
             offset = va & (PAGE_SIZE - 1)
             pa = mask64((ppn << 12 | offset))
             return True, pa, perm
 
-        # itlb miss: 执行页表遍历
         if self.mem_read_phy is None:
-            self.deliver_trap(
-                TrapType.InstrPageFault, tval=va, is_interrupt=False
+            self._deliver_access_fault(
+                va,
+                self._page_fault_type(False, True, is_guest=False),
+                is_gva=is_virtual,
             )
             return False, 0, 0
 
-        satp = self.satp_val
+        tinst = 0
         try:
-            ok, pa, perm = translate_va(
-                va,
-                satp,
-                self._page_walk_reader(),
-                self._page_walk_writer(),
-                access=self._page_access(is_write=False),
-            )
+            if is_virtual:
+                ok, pa, perm, fault, gpa, tinst = self._two_stage_walk(
+                    va,
+                    self._page_walk_reader(),
+                    _GuestAccess(False, True),
+                )
+            else:
+                ok, pa, perm = translate_va(
+                    va,
+                    self.satp_val,
+                    self._page_walk_reader(),
+                    self._page_walk_writer(),
+                    access=self._page_access(is_write=False),
+                )
+                fault = self._page_fault_type(False, True, is_guest=False)
+                gpa = 0
         except PageWalkDeniedError:
             self._deliver_page_walk_fault(va, is_write=False, is_execute=True)
             return False, 0, 0
         if not ok:
-            self.deliver_trap(
-                TrapType.InstrPageFault, tval=va, is_interrupt=False
+            self._deliver_access_fault(
+                va,
+                fault or self._page_fault_type(False, True, False),
+                gpa,
+                tinst,
+                is_virtual,
             )
             return False, 0, 0
 
-        # 将翻译结果插入 itlb (标记当前 mdid, 供 mfence.did 按域刷新)
-        new_vpn = va >> 12
-        new_ppn = pa >> 12
-        # 跳过 MMIO 地址的缓存 (与 dtlb 策略一致)
-        if not self._is_device_addr(pa):
+        if not self._is_device_addr(pa) and not (
+            is_virtual and self.vs_mmu_mode == SATP_MODE_BARE
+        ):
             tlb.insert(
-                new_vpn,
-                new_ppn,
+                vpn,
+                pa >> 12,
                 perm=perm,
                 attrs=TlbAttrs(
                     level=0,
                     mdid=self.mdid_val,
-                    asid=_asid,
+                    asid=asid,
+                    vmid=vmid,
+                    is_virtual=is_virtual,
                 ),
             )
         return True, pa, perm
@@ -512,27 +818,38 @@ class MMUOps(TrapOps):
 
         调用方在 ok=True 时使用返回的 pa 读取指令字节.
         """
-        mode = self.mmu_mode
         # RISC-V 规范: M 模式取指始终走物理地址 (MPRV 不影响取指); D 模式同 M
         # 绕过 MMU.
-        if mode == SATP_MODE_BARE or self.mode in (RiscvMode.M, RiscvMode.D):
+        if (
+            self.mode in (RiscvMode.M, RiscvMode.D)
+            or not self._translation_active()
+        ):
             pa = mask64(va)
         else:
             ok, pa, perm = self._translate_instruction_addr(va, self.itlb)
             if not ok:
                 return False, 0
+            eff_mode = self._effective_mode()
+            if eff_mode is None:
+                eff_mode = RiscvMode.S.value
+            status = (
+                self._guest_status() if self.is_virtual else self.mstatus_val
+            )
             # PTE 权限: 取指要求 X=1; S 模式不得从 U=1 页取指
             # RISC-V §4.3.2 基础规则, 与 SUM 无关: 见 _check_pte_perm 的
             # is_execute 分支.
-            if not _check_pte_perm(
-                self.mode.value,
+            is_vs_bare = self.is_virtual and self.vs_mmu_mode == SATP_MODE_BARE
+            if not is_vs_bare and not _check_pte_perm(
+                eff_mode,
                 perm,
-                self.mstatus_val,
+                status,
                 is_write=False,
                 is_execute=True,
             ):
-                self.deliver_trap(
-                    TrapType.InstrPageFault, tval=va, is_interrupt=False
+                self._deliver_access_fault(
+                    va,
+                    TrapType.InstrPageFault,
+                    is_gva=self.is_virtual,
                 )
                 return False, 0
 
@@ -552,16 +869,12 @@ class MMUOps(TrapOps):
                 mdid=self.mdid_val,
             )
         ):
-            self.deliver_trap(
-                TrapType.InstrAccessFault, tval=va, is_interrupt=False
-            )
+            self.deliver_trap(TrapType.InstrAccessFault, tval=va)
             return False, 0
 
         # PMA 检查: 取指按 32 位指令的宽度要求整个区间落在同一范围内
         if self._is_bus_access_denied(pa, 4, is_write=False):
-            self.deliver_trap(
-                TrapType.InstrAccessFault, tval=va, is_interrupt=False
-            )
+            self.deliver_trap(TrapType.InstrAccessFault, tval=va)
             return False, 0
 
         return True, pa

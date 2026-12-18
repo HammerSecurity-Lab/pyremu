@@ -8,7 +8,7 @@ Linux 与 Linux 的部署默认由共享内存链路连接两个端点与 Broker
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import sys
 
@@ -18,7 +18,16 @@ from bsp.trig_proto.types import EndpointImage, LaunchOptions
 from pyremu import configs_gen
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class LaunchPaths:
+    """启动端点时使用的可写产物路径与快照目录."""
+
+    result_images: dict[str, Path] = field(default_factory=dict)
+    trace_paths: dict[str, Path] = field(default_factory=dict)
+    snapshot_dir: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Deployment:
     """发送端与接收端的组合."""
 
@@ -56,13 +65,12 @@ class Deployment:
         link: Path,
         protocol: str = "tcp",
         addressing: EndpointAddressing | None = None,
-        result_images: dict[str, Path] | None = None,
-        snapshot_dir: Path | None = None,
+        paths: LaunchPaths | None = None,
     ) -> tuple[list[str], list[str]]:
         """返回发送端与接收端的启动命令; 组合不受支持时抛出异常."""
         self.validate()
         addresses = addressing or EndpointAddressing()
-        images = result_images or {}
+        launch_paths = paths or LaunchPaths()
         return (
             build_launch_command(
                 self.sender,
@@ -71,8 +79,9 @@ class Deployment:
                 LaunchOptions(
                     protocol=protocol,
                     addressing=addresses,
-                    result_image=images.get("tx"),
-                    snapshot_dir=snapshot_dir,
+                    result_image=launch_paths.result_images.get("tx"),
+                    snapshot_dir=launch_paths.snapshot_dir,
+                    trace_path=launch_paths.trace_paths.get("tx"),
                 ),
             ),
             build_launch_command(
@@ -82,8 +91,9 @@ class Deployment:
                 LaunchOptions(
                     protocol=protocol,
                     addressing=addresses,
-                    result_image=images.get("rx"),
-                    snapshot_dir=snapshot_dir,
+                    result_image=launch_paths.result_images.get("rx"),
+                    snapshot_dir=launch_paths.snapshot_dir,
+                    trace_path=launch_paths.trace_paths.get("rx"),
                 ),
             ),
         )
@@ -163,4 +173,6 @@ def build_launch_command(
         command.extend(["--result-image", str(options.result_image)])
     if options.snapshot_dir is not None:
         command.extend(["--snapshot-dir", str(options.snapshot_dir)])
+    if options.trace_path is not None:
+        command.extend(["--trace-output", str(options.trace_path)])
     return command

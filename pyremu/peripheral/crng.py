@@ -27,10 +27,10 @@ DTB 绑定:
 
 from __future__ import annotations
 
-import os
 import random
 import struct
 
+from pyremu.crypto import secure_bytes
 from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
     CRNG_DEVICE_ID,
@@ -66,7 +66,7 @@ class CRNG(Device):
     ) -> bytes:
         """返回 ``n`` 字节随机数."""
         if self._rand is None:
-            return os.urandom(n)
+            return secure_bytes(n)
         return self._rand.getrandbits(n * 8).to_bytes(n, "little")
 
     def read(

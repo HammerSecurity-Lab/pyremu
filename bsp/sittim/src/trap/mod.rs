@@ -4,7 +4,7 @@ pub(crate) mod fatal;
 pub(crate) mod frame;
 pub(crate) mod hang;
 
-use crate::constants::*;
+use crate::consts::*;
 use crate::csr;
 use crate::ecall_aux;
 use crate::ext_mod::table;

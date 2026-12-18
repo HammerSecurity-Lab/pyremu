@@ -6,7 +6,7 @@
 pub mod mem;
 pub mod paging;
 
-use crate::constants::*;
+use crate::consts::*;
 use crate::context;
 
 /// 把运行时的虚拟地址换算为物理地址, 供按物理地址解释参数的调用使用.

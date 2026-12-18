@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from bsp.trig_proto.session import RunConfig
+from bsp.trig_proto.types import RunConfig
 from pyremu.utils.file_ops import file_signature
 
 

@@ -3,6 +3,18 @@
 已完成的计划不再占用编号, 只按完成时间记一条结果; 细节见当年变更记录与提交。
 条目数量继续增长时, 可按 changelogs 与 known_issues 的方式按时间归档为多个文件。
 
+- 精确设备地址空间定义与 SR-IOV — 已完成 2026-12-18: `DevAddrSpace`、
+  `AddrSpaceKind` 与 `DevAddrAttrs` 统一主存、引导 ROM、平台 MMIO、PCIe ECAM、
+  PCIe BAR、MSI-X 表/挂起位数组与 IOMMU 寄存器的地址空间与属性;
+  `PlatformConfig.addr_spaces()` 由 `validate_addr_spaces()` 校验重叠、对齐、
+  PMP NAPOT 与 PCIe BAR/MSI-X 布局. PCIe 侧完成类型 0/扩展配置空间、BAR 尺寸
+  探测、MSI-X 表项与向量投递、virtio-net PCIe 功能、SR-IOV VF Enable/Disable、
+  VF FLR、VF 资源原子分配与 BDF 绑定的 IOMMU 设备上下文; Rust `BusCtx` 就地处理
+  ECAM 读取与头部写入, 能力与扩展配置写入回到 Python 处理副作用. 用例见
+  [test_pci.py](../../tests/test_peripheral/test_pci.py),
+  [test_pci_runtime.py](../../tests/test_peripheral/test_pci_runtime.py) 与
+  [test_config.py](../../tests/test_config.py).
+
 - 网络协议测试端点的启动快照 — 已完成 2026-12-17: `pyremu/snapshot/` 提供快照归档、平台指纹、设备状态与稀疏页恢复, 端点首次运行在装载器 `/init` 入口保存快照, 后续复用跳过固件与内核启动; 使用通用装载器时载荷 ELF 与运行期参数由结果盘决定, 不进入快照缓存键; 限时模糊测试的常驻 worker 每轮恢复快照并重建链路. 用例见
   [tests/test_snapshot.py](../../tests/test_snapshot.py) 与
   [tests/test_proto_diff/test_boot_snapshot.py](../../tests/test_proto_diff/test_boot_snapshot.py).
@@ -134,13 +146,13 @@ restart 一致性:
 
 ## 加速执行常驻线程池的实施结果 (2026-11-26)
 
-- [concurrent/pool.rs](../../pyremu/_native/cpu/src/concurrent/pool.rs)：hart
+- [concurrent/pool.rs](../../pyremu/lib/cpu/src/concurrent/pool.rs)：hart
   线程、看门狗线程、时钟线程与 eventfd 在首次 `run_parallel` 时创建并跨批复用；
   每批只发布批次快照并用条件变量唤醒，批首清除遗留的唤醒计数。线程与 eventfd
   按需扩容，不再随 hart 数变化重建：上限为 256 个 hart 工作线程，池内另有
   看门狗与时钟两个线程，termio 守护线程不计入该上限。线程句柄与 eventfd 的
   缓冲区按上限预留容量，唤醒目标表只登记一次。
-- [peripheral/plic.rs](../../pyremu/_native/cpu/src/peripheral/plic.rs)：每个
+- [interrupt/plic.rs](../../pyremu/lib/cpu/src/interrupt/plic.rs)：每个
   hart 线程缓存 `plic_pending_mip` 的结果，缓存记录 PLIC 状态变更序号、PLIC
   地址与 hart 编号，三者任一不符才重新仲裁；claim、complete 与寄存器写入由
   `PLIC_OP_LOCK` 串行化。

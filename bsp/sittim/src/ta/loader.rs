@@ -6,7 +6,7 @@
 //! 指令类, 调用方再逐项装载.
 
 use crate::attest;
-use crate::constants::*;
+use crate::consts::*;
 use crate::ecall_aux;
 use crate::paging;
 use crate::println;

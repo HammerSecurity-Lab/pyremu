@@ -8,7 +8,7 @@ from pyremu.proto_diff.protocols.eth.fields import (
     register_transport_header,
     transport_offset,
 )
-from pyremu.proto_diff.protocols.icmp.constants import (
+from pyremu.proto_diff.protocols.icmp.consts import (
     ICMP_PROTOCOL,
     ICMPV6_ECHO_REPLY,
     ICMPV6_ECHO_REQUEST,

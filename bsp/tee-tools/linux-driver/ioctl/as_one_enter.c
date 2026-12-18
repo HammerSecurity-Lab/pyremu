@@ -22,10 +22,9 @@ long tee_ioctl_as_one_enter(unsigned long arg) {
 		return -EFAULT;
 	}
 
-	struct tee_guest_state guest_state = tee_guest_enter();
-	ret =
-		sbi_enclave_ecall_2(SBI_ENCLAVE_EXT_ENTER_BATCH, kargs.enclave_id, kargs.token);
-	tee_guest_exit(guest_state);
+	ret = sbi_enclave_ecall_2(
+		SBI_ENCLAVE_EXT_ENTER_BATCH, kargs.enclave_id, kargs.token
+	);
 
 	if ((long)ret.error < 0) {
 		pr_err("tee_enclave: ENTER_BATCH(516) failed, error=%ld\n", ret.error);

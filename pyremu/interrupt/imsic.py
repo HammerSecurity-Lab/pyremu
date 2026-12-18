@@ -353,10 +353,16 @@ class IMSIC(Device):
         m_base_addr: int = 0x2400_0000,
         s_base_addr: int = 0x2800_0000,
         routing: ImsicRouting | None = None,
+        geilen: int = 0,
     ) -> None:
+        if not 0 <= geilen <= 63:
+            raise ValueError(f"geilen={geilen} 须在 0..63 范围内")
         self.harts_num = harts_num
         self.m_base_addr = m_base_addr
         self.s_base_addr = s_base_addr
+        # 每 hart 的 guest interrupt file 数量; 编号 1..geilen.
+        self.geilen = geilen
+        self.guest_index_bits = geilen.bit_length() if geilen else 0
 
         # IPI 路由目标
         routing = routing or ImsicRouting()
@@ -368,16 +374,26 @@ class IMSIC(Device):
         self._files: list[tuple[_ImsicFile, _ImsicFile]] = [
             (_ImsicFile(), _ImsicFile()) for _ in range(harts_num)
         ]
-        # 总 MMIO 覆盖范围: M 区 + S 区, 每 hart stride 0x1000.
-        # M 区和 S 区大小均对齐到 2^ceil(log2(harts_num)) * 0x1000
-        # 以满足 OpenSBI imsic_data_check 的 power-of-2 对齐要求.
+        # 每 hart 的 guest interrupt files; 列表下标 0 对应编号 1.
+        self._guest_files: list[list[_ImsicFile]] = [
+            [_ImsicFile() for _ in range(geilen)] for _ in range(harts_num)
+        ]
+        # 总 MMIO 覆盖范围: M 区 + S 区, S 区每 hart 占
+        # 2^guest_index_bits 个页, 其中第 0 页为 S-file, 后续页为 guest files.
         if harts_num > 1:
             _hib = (harts_num - 1).bit_length()
         else:
             _hib = 0
         self._padded_file_count = 1 << _hib  # >= harts_num 的 2 的幂
+        self._guest_stride_pages = 1 << self.guest_index_bits
         self._padded_region = self._padded_file_count * IMSIC_PAGE_STRIDE
-        self.size = 2 * self._padded_region  # M 区 + S 区
+        self._m_region_size = self._padded_region
+        self._s_region_size = (
+            self._padded_file_count
+            * self._guest_stride_pages
+            * IMSIC_PAGE_STRIDE
+        )
+        self.size = self._m_region_size + self._s_region_size
         self.base_addr = m_base_addr  # 保留旧接口兼容
 
         # 并发安全: RX daemon 经 set_ip_number 写 eip, 主线程经 get_pending_mip/
@@ -395,30 +411,47 @@ class IMSIC(Device):
     ) -> tuple[int, _ImsicFile, int] | None:
         """
         根据 MMIO 偏移解析 (hart_id, file, offset_within_file).
-        contiguous layout (padded to power-of-2):
-          - M-files: offset [0,              padded_region)
-          - S-files: offset [padded_region,  2*padded_region)
-        padded_region = 2^ceil(log2(harts_num)) * 0x1000.
-        每范围内 stride = 0x1000 (IMSIC_MMIO_PAGE_SZ).
-        仅 hart_id < harts_num 有效; 补齐区域返回 None.
+        布局按 2^ceil(log2(harts_num)) 对应的补齐 hart 数排列:
+          - M-files: 每个 hart 一页
+          - S-files 与 guest files: 每个 hart 占 2^guest_index_bits 页,
+            第 0 页为 S-file, 第 1..geilen 页为 guest files
+        仅 hart_id < harts_num 且页号有效时返回, 补齐区域返回 None.
         """
-        region = self._padded_region
+        if 0 <= offset < self._m_region_size:
+            return self._resolve_m_file_ofs(offset)
+        rel = offset - self._m_region_size
+        if 0 <= rel < self._s_region_size:
+            return self._resolve_s_file_ofs(rel)
+        return None
 
-        if 0 <= offset < region:
-            # M-file 范围
-            hart_id = offset // IMSIC_PAGE_STRIDE
-            if hart_id >= self.harts_num:
-                return None  # padding slot
-            off = offset % IMSIC_PAGE_STRIDE
-            return (hart_id, self._files[hart_id][0], off)
-        if region <= offset < 2 * region:
-            # S-file 范围
-            rel = offset - region
-            hart_id = rel // IMSIC_PAGE_STRIDE
-            if hart_id >= self.harts_num:
-                return None  # padding slot
-            off = rel % IMSIC_PAGE_STRIDE
+    def _resolve_m_file_ofs(
+        self, offset: int
+    ) -> tuple[int, _ImsicFile, int] | None:
+        """解析 M-file 区域的 MMIO 偏移."""
+        hart_id = offset // IMSIC_PAGE_STRIDE
+        if hart_id >= self.harts_num:
+            return None
+        return (
+            hart_id,
+            self._files[hart_id][0],
+            offset % IMSIC_PAGE_STRIDE,
+        )
+
+    def _resolve_s_file_ofs(
+        self, rel: int
+    ) -> tuple[int, _ImsicFile, int] | None:
+        """解析 S-file 与 guest file 区域的相对 MMIO 偏移."""
+        block = self._guest_stride_pages * IMSIC_PAGE_STRIDE
+        hart_id = rel // block
+        if hart_id >= self.harts_num:
+            return None
+        within = rel % block
+        page = within // IMSIC_PAGE_STRIDE
+        off = within % IMSIC_PAGE_STRIDE
+        if page == 0:
             return (hart_id, self._files[hart_id][1], off)
+        if 1 <= page <= self.geilen:
+            return (hart_id, self._guest_files[hart_id][page - 1], off)
         return None
 
     def _file_for(
@@ -435,6 +468,18 @@ class IMSIC(Device):
         if priv == "S":
             return sf
         return None
+
+    def _guest_file(
+        self,
+        hart_id: int,
+        guest_index: int,
+    ) -> _ImsicFile | None:
+        """返回指定 hart 上编号为 guest_index 的 guest interrupt file."""
+        if not (0 <= hart_id < self.harts_num):
+            return None
+        if not (1 <= guest_index <= self.geilen):
+            return None
+        return self._guest_files[hart_id][guest_index - 1]
 
     def read(self, offset: int, size: int) -> bytes:
         """IMSIC MMIO 读: seteipnum/clreipnum 为只写, 返回 0."""
@@ -464,10 +509,70 @@ class IMSIC(Device):
 
             if file_off == IMSIC_EIPNUM_SET_OFF:
                 file.set_pending(val32)
-                priv = "M" if file is self._files[_hart_id][0] else "S"
-                self._publish_mip(_hart_id, priv)
+                priv = self._priv_for_file(_hart_id, file)
+                if priv is not None:
+                    self._publish_mip(_hart_id, priv)
             elif file_off == IMSIC_EIPNUM_CLR_OFF:
                 file.clear_pending(val32)
+
+    def _priv_for_file(
+        self,
+        hart_id: int,
+        file: _ImsicFile,
+    ) -> str | None:
+        """返回 M/S 文件对应的特权域; guest file 返回 None."""
+        if file is self._files[hart_id][0]:
+            return "M"
+        if file is self._files[hart_id][1]:
+            return "S"
+        return None
+
+    def guest_file_mask(self) -> int:
+        """guest interrupt file 编号对应的位掩码, bit 0 恒为 0."""
+        if self.geilen == 0:
+            return 0
+        return (1 << (self.geilen + 1)) - 2
+
+    def guest_pending_mask(self, hart_id: int) -> int:
+        """返回该 hart 上可投递 guest file 的位掩码 (hgeip 视图)."""
+        with self._lock:
+            if not (0 <= hart_id < self.harts_num):
+                return 0
+            bits = 0
+            for index, file in enumerate(self._guest_files[hart_id], 1):
+                if file.peek_topei() != 0:
+                    bits |= 1 << index
+            return bits
+
+    def guest_file_pending(self, hart_id: int, guest_index: int) -> bool:
+        """返回指定 guest file 当前是否有可投递的中断."""
+        with self._lock:
+            file = self._guest_file(hart_id, guest_index)
+            return file is not None and file.peek_topei() != 0
+
+    def set_guest_ip_number(
+        self,
+        hart_id: int,
+        guest_index: int,
+        eip_num: int,
+    ) -> None:
+        """向指定 guest interrupt file 注入 MSI."""
+        with self._lock:
+            file = self._guest_file(hart_id, guest_index)
+            if file is not None:
+                file.set_pending(eip_num)
+
+    def clear_guest_ip_number(
+        self,
+        hart_id: int,
+        guest_index: int,
+        eip_num: int,
+    ) -> None:
+        """清除指定 guest interrupt file 的挂起位."""
+        with self._lock:
+            file = self._guest_file(hart_id, guest_index)
+            if file is not None:
+                file.clear_pending(eip_num)
 
     def get_pending_mip(self, hart_id: int) -> int:
         """返回该 hart 的中断 pending bits.
@@ -556,9 +661,17 @@ class IMSIC(Device):
             self._wake()
 
     def reset(self) -> None:
-        """恢复上电复位状态: 清空每个 hart 的 M 文件与 S 文件."""
+        """恢复上电复位状态: 清空每个 hart 的 M/S 文件与 guest 文件."""
         for m_file, s_file in self._files:
             for f in (m_file, s_file):
+                for i in range(len(f.eip)):
+                    f.eip[i] = 0
+                    f.eie[i] = 0
+                f.eidelivery = 0
+                f.eithreshold = 0
+                f._update_any_ext()
+        for files in self._guest_files:
+            for f in files:
                 for i in range(len(f.eip)):
                     f.eip[i] = 0
                     f.eie[i] = 0
@@ -651,10 +764,36 @@ class IMSIC(Device):
                 return 0
             return file.csr_read(select)
 
+    def csr_read_guest(
+        self,
+        hart_id: int,
+        guest_index: int,
+        select: int,
+    ) -> int:
+        """按 guest interrupt file 编号读取 IMSIC 寄存器."""
+        with self._lock:
+            file = self._guest_file(hart_id, guest_index)
+            if file is None:
+                return 0
+            return file.csr_read(select)
+
     def csr_write(self, hart_id: int, priv: str, select: int, val: int) -> None:
         """根据 miselect/siselect 写 IMSIC 寄存器."""
         with self._lock:
             file = self._file_for(hart_id, priv)
+            if file is not None:
+                file.csr_write(select, val)
+
+    def csr_write_guest(
+        self,
+        hart_id: int,
+        guest_index: int,
+        select: int,
+        val: int,
+    ) -> None:
+        """按 guest interrupt file 编号写入 IMSIC 寄存器."""
+        with self._lock:
+            file = self._guest_file(hart_id, guest_index)
             if file is not None:
                 file.csr_write(select, val)
 

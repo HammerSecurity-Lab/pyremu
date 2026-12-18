@@ -49,10 +49,6 @@ class TestWfi:
             val.to_bytes(8, "little"),
         )
 
-    # ============================================================
-    # 中断已挂起时立即返回
-    # ============================================================
-
     def test_wfi_nop_when_interrupt_pending(self):
         """mip & mie ≠ 0 时 WFI 视作 NOP, PC 正常 +4, 不进入等待."""
         h = Hart(id=0)
@@ -84,10 +80,6 @@ class TestWfi:
         assert advance == 4
         assert not h._waiting
 
-    # ============================================================
-    #  等待状态
-    # ============================================================
-
     def test_wfi_enters_wait_when_no_interrupt(self):
         """无挂起且使能的中断时 WFI 进入等待状态."""
         h = Hart(id=0)
@@ -115,10 +107,6 @@ class TestWfi:
         advance = h.exec_instr(self.WFI_INSTR)
         assert advance == 4
         assert h._waiting, "中断未使能 -> 仍应进入等待"
-
-    # ============================================================
-    #  中断唤醒 (通过 CLINT)
-    # ============================================================
 
     def test_wfi_wake_by_timer(self):
         """WFI 等待后 CLINT 定时器中断唤醒 hart."""
@@ -273,10 +261,6 @@ class TestWfi:
         assert not taken
         assert h._waiting, "无中断应继续等待"
 
-    # ============================================================
-    #  TW (Timeout Wait): 非 M 模式下 mstatus.TW=1 -> IllInstr
-    # ============================================================
-
     def test_wfi_tw_trap_smode(self):
         """S 模式下 TW=1 -> WFI 触发 IllInstr."""
         h = Hart(id=0)
@@ -327,10 +311,6 @@ class TestWfi:
         assert advance == 4, "S-mode WFI (TW=0) 应正常"
         assert h._waiting
 
-    # ============================================================
-    #  其他 trap 也唤醒 WFI
-    # ============================================================
-
     def test_trap_wakes_wfi(self):
         """任何 trap (如 ECALL) 也应唤醒 WFI 等待中的 hart."""
         h = Hart(id=0)
@@ -350,15 +330,11 @@ class TestWfi:
         assert h._waiting
 
         # 注入 ECALL trap
-        h.deliver_trap(TrapType.EcallFromMmode, tval=0, is_interrupt=False)
+        h.deliver_trap(TrapType.EcallFromMmode, tval=0)
         assert not h._waiting, "trap 应清除等待状态"
         assert h.mcause_val == 11, (
             f"应为 EcallFromMmode(11), 实际={h.mcause_val}"
         )
-
-    # ============================================================
-    #  WFI 在 emulator 中的行为
-    # ============================================================
 
     def test_emulator_step_skips_waiting_hart(self):
         """Emulator.step 对等待中的 hart 不取指/执行, 但检查中断."""
@@ -453,10 +429,6 @@ class TestWfi:
         assert hart._wfi_woken, "唤醒后须置位 wfi_woken"
         # MIE=0 -> 中断不应投递, PC 保持在 WFI+4
         assert hart.pc == 0x80000004, "MIE=0 时中断不应投递, PC 保持在 WFI+4"
-
-    # ============================================================
-    #  多 hart WFI 交叉唤醒
-    # ============================================================
 
     def _make_msie_emu(self, harts_num: int) -> Emulator:
         """创建多 hart Emulator, 全部 hart 开启 MSIE + mtvec."""
@@ -685,10 +657,6 @@ class TestWfi:
         )
 
 
-# ============================================================
-#  栈溢出防护 -- 覆盖 M / S / U 三种特权级
-# ============================================================
-
 # 测试共用常量
 _SO_RAM_BASE = 0x8000_0000
 _SO_RAM_SIZE = 64 * 1024  # 64 KiB
@@ -801,8 +769,6 @@ class TestWfiWakeupByStimecmp:
         # 仅验证不会因为 stimecmp 而意外阻止唤醒.
         assert isinstance(woken, bool), "不应抛异常"
 
-    # ---- _wfi_ticks_until_wake 修复 (通过 Emulator 集成测试) ----
-
     def test_wfi_ticks_finds_stimecmp(self):
         """_wfi_ticks_until_wake 应检查 stimecmp 找到定时器.
 
@@ -871,8 +837,6 @@ class TestWfiWakeupByStimecmp:
         assert remaining == 50, (
             f"应返回最早到期者 (stimecmp=100), 剩余 50, 实际 {remaining}"
         )
-
-    # ---- 端到端: Emulator.step + stimecmp WFI wakeup ----
 
     def test_emulator_step_wakes_wfi_via_stimecmp(self, monkeypatch):
         """完整 Emulator.step 流程: WFI -> stimecmp 到期 -> 唤醒.

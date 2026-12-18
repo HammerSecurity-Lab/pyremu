@@ -20,6 +20,8 @@ PYREMU_H_EXT         ?= 0
 PYREMU_NO_L2         ?= 0
 # 1 = 关闭 TLB，查询与插入一并跳过, 每次地址翻译都完整遍历 Sv39 页表
 PYREMU_NO_TLB        ?= 0
+# 1 = 加速执行引擎启用基本块物理内存追踪 (Cargo feature trace)
+PYREMU_EXEC_TRACE    ?= 0
 
 # 1 = 带 marker 的 ebreak 由模拟器内联服务, 固件输出写标准错误
 # 0 = 不拦截该序列, ebreak 按普通断点投递, 固件控制台回落到 UART 并写入每 hart 的日志

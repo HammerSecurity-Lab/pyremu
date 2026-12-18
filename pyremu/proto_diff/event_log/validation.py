@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections import Counter
 
+from pyremu.basic_types.exceptions import LogFormatError
 from pyremu.proto_diff.actions import Action
-from pyremu.proto_diff.event_log.constants import ACTIONS, LOG_VERSION
+from pyremu.proto_diff.event_log.consts import ACTIONS, LOG_VERSION
 from pyremu.proto_diff.event_log.records import (
     EventLog,
     FrameRecord,
-    LogFormatError,
 )
 
 

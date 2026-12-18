@@ -67,13 +67,9 @@ class I2C(Device):
         # 模拟从设备寄存器 (简化: 单一目标地址)
         self._slave_data: dict[int, int] = {}  # reg_addr -> value
 
-    # ---- 公开方法 ----
-
     def set_slave_data(self, reg: int, val: int) -> None:
         """设置从设备寄存器的模拟值."""
         self._slave_data[reg] = mask08(val)
-
-    # ---- Device 接口 ----
 
     def read(
         self,

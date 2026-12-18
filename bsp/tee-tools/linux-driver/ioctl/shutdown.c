@@ -21,10 +21,8 @@ long tee_ioctl_shutdown(unsigned long arg) {
 	if (copy_from_user(&kargs, (void __user *)arg, sizeof(kargs))) {
 		return -EFAULT;
 	}
-	struct tee_guest_state guest_state = tee_guest_enter();
 	ret =
 		sbi_enclave_ecall_2(SBI_ENCLAVE_EXT_SHUTDOWN, kargs.enclave_id, kargs.token);
-	tee_guest_exit(guest_state);
 	if ((long)ret.error < 0) {
 		pr_err(
 			"tee_enclave: SHUTDOWN(403) id=%llu failed, error=%ld\n",

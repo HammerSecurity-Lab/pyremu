@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 
-use crate::constants::*;
+use crate::consts::*;
 
 /// 取回批量装载的清单: 返回 (物理地址, 字节数, 项数).
 #[inline]

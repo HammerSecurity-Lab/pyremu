@@ -1,11 +1,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 """稀疏页缓冲区的压缩编解码与恢复."""
 
-from pyremu.utils.compression.codec import (
-    CodecError,
-    CODECS,
-    PAGE_SIZE,
-)
+from pyremu.basic_types.exceptions import CodecError
+from pyremu.utils.compression.codec import CODECS, PAGE_SIZE
 from pyremu.utils.compression.encode import encode_pages
 from pyremu.utils.compression.restore import (
     apply_pages,

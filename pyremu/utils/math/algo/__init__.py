@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pyremu.utils.math.algo.covering import pairwise_combinations
 from pyremu.utils.math.algo.intervals import find_overlap
 from pyremu.utils.math.algo.myers import (
     compare_payloads,
@@ -27,5 +28,6 @@ __all__ = [
     "myers_diff_comparer",
     "myers_entries",
     "myers_opcodes",
+    "pairwise_combinations",
     "unified_diff",
 ]

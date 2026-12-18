@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-import os
 import struct
 from typing import TYPE_CHECKING
 
+from pyremu.crypto import secure_bytes
 from pyremu.utils.dev_tree.passes.pyremu.types import Initrd
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ class MemoryNodes:
 
         # 引导期熵种子使内核在启动时完成 CRNG 初始化, 避免早期阻塞在
         # getrandom()/wait_for_random_bytes().
-        writer.property("rng-seed", os.urandom(64))
+        writer.property("rng-seed", secure_bytes(64))
         if initrd is not None:
             writer.property(
                 "linux,initrd-start", struct.pack(">Q", initrd.start)

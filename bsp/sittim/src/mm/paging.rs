@@ -5,7 +5,7 @@
 //! - A/D 位始终置 1（无 swap）。
 //! - map / unmap 后 sfence.vma 刷新对应 VA。
 
-use crate::constants::*;
+use crate::consts::*;
 use crate::context;
 use crate::csr;
 use crate::mem;

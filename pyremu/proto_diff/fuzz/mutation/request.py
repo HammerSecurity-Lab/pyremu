@@ -24,7 +24,7 @@ from pyremu.proto_diff.fuzz.mutation.values import (
 from pyremu.utils.cast import cast_hex_bytes, cast_str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MutationRequest:
     """一次字段变异请求."""
 

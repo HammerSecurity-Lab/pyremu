@@ -39,9 +39,6 @@ def _c_unknown(c16: int) -> str:
     return f"c.?    0x{c16:04x}"
 
 
-# ---- 象限 0: CIW / CL / CS ----
-
-
 def _c0_addi4spn(c16: int) -> str:
     rd_p = _c_x8(c16 >> 2)
     # 基址寄存器固定为 sp (x2), bits[9:7] 属于立即数而非 rs1' 字段.
@@ -113,9 +110,6 @@ def _dis_c0(c16: int) -> str:
     if handler is None:
         return _c_unknown(c16)
     return handler(c16)
-
-
-# ---- 象限 1: CI / CJ / CB ----
 
 
 def _c1_imm6(c16: int) -> int:
@@ -266,9 +260,6 @@ def _dis_c1(c16: int, pc: int) -> str:
     if handler is None:
         return _c_unknown(c16)
     return handler(c16, pc)
-
-
-# ---- 象限 2: CR / CSS ----
 
 
 def _c2_slli(c16: int, pc: int) -> str:

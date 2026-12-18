@@ -22,7 +22,7 @@ class FeedbackKind(StrEnum):
     MISSING_RESPONSE = "miss_resp"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SemanticFeedback:
     """一次请求应答的语义判定."""
 
@@ -70,7 +70,7 @@ class SemanticFeedback:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PendingRequest:
     """等待反向应答的一条请求."""
 

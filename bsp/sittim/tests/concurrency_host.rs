@@ -18,8 +18,8 @@
 
 use core::sync::atomic::Ordering;
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 #[path = "../src/syscall/errno.rs"]
 mod errno;

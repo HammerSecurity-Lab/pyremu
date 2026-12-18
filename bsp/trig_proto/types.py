@@ -17,13 +17,15 @@ from bsp.trig_proto.consts import (
     DEFAULT_REORDER_WINDOW,
     DEFAULT_SEMANTIC_TIMEOUT_S,
 )
+from pyremu.basic_types import AddrRange
 from pyremu.proto_diff.fuzz.policy import PolicySource
+from pyremu.trace.coverage import CoverageReport
 
 if TYPE_CHECKING:
     from bsp.trig_proto.deploy import Deployment
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CrashInfo:
     """一次控制台崩溃摘要."""
 
@@ -43,7 +45,7 @@ class CrashInfo:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndpointImage:
     """一个端点的引导映像与参数."""
 
@@ -57,7 +59,7 @@ class EndpointImage:
     payload: Path | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LaunchOptions:
     """构造启动命令时的可选参数."""
 
@@ -65,9 +67,10 @@ class LaunchOptions:
     addressing: EndpointAddressing | None = None
     result_image: Path | None = None
     snapshot_dir: Path | None = None
+    trace_path: Path | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SnapshotTarget:
     """本次端点启动对应的快照文件与 /init 入口地址."""
 
@@ -75,7 +78,7 @@ class SnapshotTarget:
     init_entry: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndpointLaunch:
     """一个端点的映像、平台配置与运行时长."""
 
@@ -92,9 +95,32 @@ class EndpointLaunch:
     # 父进程预先解析出的快照路径与入口; 取 None 时由子进程解析.
     snapshot_path: Path | None = None
     snapshot_init_entry: int = 0
+    # 基本块执行轨迹导出路径; 取 None 时不追踪.
+    trace_path: Path | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class KernelCoverage:
+    """一个端点内核映像区域的覆盖统计."""
+
+    report: CoverageReport
+    region: AddrRange
+
+    @property
+    def coverage_ratio(self) -> float:
+        if self.region.size <= 0:
+            return 0.0
+        return self.report.covered_bytes / self.region.size
+
+    def to_json(self) -> dict:
+        data = self.report.to_summary_json()
+        data["region_base"] = self.region.base_addr
+        data["region_size"] = self.region.size
+        data["coverage_ratio"] = self.coverage_ratio
+        return data
+
+
+@dataclass(frozen=True, slots=True)
 class RunConfig:
     """一次传输测试的部署、传输方式、Broker 与输出参数."""
 
@@ -140,7 +166,7 @@ class RunConfig:
     is_reliable_dependencies: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndpointResult:
     """一个端点的退出码与日志标记."""
 
@@ -169,7 +195,7 @@ class EndpointResult:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunResult:
     """一次传输测试的完整结果."""
 
@@ -188,6 +214,10 @@ class RunResult:
     query_ports: dict[str, int] = field(default_factory=dict)
     timeout_layer: str | None = None
     coverage_count: int = 0
+    sender_coverage: CoverageReport | None = None
+    receiver_coverage: CoverageReport | None = None
+    sender_kernel_coverage: KernelCoverage | None = None
+    receiver_kernel_coverage: KernelCoverage | None = None
 
     @property
     def is_crashed(self) -> bool:
@@ -215,6 +245,30 @@ class RunResult:
             "timed_out": self.timed_out,
             "timeout_layer": self.timeout_layer,
             "coverage_count": self.coverage_count,
+            "block_coverage": {
+                "tx": (
+                    self.sender_coverage.to_summary_json()
+                    if self.sender_coverage is not None
+                    else None
+                ),
+                "rx": (
+                    self.receiver_coverage.to_summary_json()
+                    if self.receiver_coverage is not None
+                    else None
+                ),
+            },
+            "kernel_coverage": {
+                "tx": (
+                    self.sender_kernel_coverage.to_json()
+                    if self.sender_kernel_coverage is not None
+                    else None
+                ),
+                "rx": (
+                    self.receiver_kernel_coverage.to_json()
+                    if self.receiver_kernel_coverage is not None
+                    else None
+                ),
+            },
             "is_crashed": self.is_crashed,
             "broker_log": str(self.broker_log),
             "broker_summary": self.broker_summary,
@@ -235,4 +289,5 @@ __all__ = [
     "RunConfig",
     "RunResult",
     "SnapshotTarget",
+    "KernelCoverage",
 ]

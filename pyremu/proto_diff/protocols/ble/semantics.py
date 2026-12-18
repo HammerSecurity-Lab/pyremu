@@ -13,7 +13,7 @@ from pyremu.proto_diff.frame_link.semantics import (
     SemanticFeedback,
     SemanticModel,
 )
-from pyremu.proto_diff.protocols.ble.constants import (
+from pyremu.proto_diff.protocols.ble.consts import (
     L2CAP_SIGNAL_COMMAND_REJECT,
     L2CAP_SIGNALING_CID,
     L2CAP_SIGNALING_RESPONSES,

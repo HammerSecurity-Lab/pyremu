@@ -74,12 +74,12 @@ def build_device_ffi(device: DeviceRunConfig) -> DeviceParts:
         plic,
         build_watchdog_ffi(device.watchdog_timeout_ns),
     ]
-    for kind, ops in device.extra_ops:
+    for ops in device.native_ops:
         built = ops.build_ffi(plic_addr)
         if built is None:
             continue
         ctx_addr, base = built
-        parts.append(FfiParts(ops.ctx, kind=kind, base=base))
+        parts.append(FfiParts(ops.ctx, kind=ops.kind, base=base))
 
     entries = [
         (ctypes.addressof(part.ctx), part.base, part.kind)

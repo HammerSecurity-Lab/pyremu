@@ -30,7 +30,7 @@ use core::cell::UnsafeCell;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use crate::constants::ENCLAVE_SUSPEND_IDLE;
+use crate::consts::ENCLAVE_SUSPEND_IDLE;
 use crate::csr;
 use crate::ecall_aux;
 use crate::mem;

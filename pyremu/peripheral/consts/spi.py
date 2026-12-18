@@ -6,8 +6,6 @@
 
 from pyremu.peripheral.consts.irq import IrqSource
 
-# ---- 简单主控 ----
-
 SPI_REG_CTRL = 0x00
 SPI_REG_STATUS = 0x04
 SPI_REG_TXDATA = 0x08
@@ -20,8 +18,6 @@ SPI_CTRL_CPHA = 1 << 2
 
 SPI_STATUS_BUSY = 1 << 0
 SPI_STATUS_RX_AVAIL = 1 << 1
-
-# ---- 带片选 FIFO 的主控 ----
 
 SPI_MASTER_REG_SCKDIV = 0x00
 SPI_MASTER_REG_SCKMODE = 0x04

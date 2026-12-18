@@ -8,7 +8,9 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::constants::{ENCLAVE_REQ_NET_EVENT, ENCLAVE_REQ_SHUTDOWN, ENCLAVE_SUSPEND_QUOTA};
+use crate::consts::{
+	ENCLAVE_REQ_NET_EVENT, ENCLAVE_REQ_SHUTDOWN, ENCLAVE_SUSPEND_QUOTA,
+};
 use crate::context;
 use crate::ecall_aux;
 use crate::syscall::concurrency::thread;

@@ -198,9 +198,11 @@ pub fn csr_read(ctx: &mut CsrContext, addr: u16) -> (u64, u8) {
         // time, 取自 CLINT 的 mtime
         TIME => (ctx.mtime(), CSR_OK),
 
-        // 机器级与用户级计数器, 按本 hart 已执行完成的指令数换算.
+        // 机器级与用户级周期计数按本 hart 已执行完成的指令数换算.
         MCYCLE | CYCLE => (cycles_of(ctx.state), CSR_OK),
-        MINSTRET | INSTRET => (ctx.state.total_instrs, CSR_OK),
+        // minstret 可由软件写入, instret 需反映该写入; 二者退回 Python 侧
+        // 维护, 引擎内的指令数不包含软件写入到 minstret 的偏移.
+        MINSTRET | INSTRET => (0, CSR_EXIT),
 
         0x5C0 => (ctx.state.mdid, CSR_OK),
         0x5C1 => (ctx.state.pmpsplit as u64, CSR_OK),
@@ -329,6 +331,11 @@ pub fn csr_write_masked(
 
 	// 仅 RV32 存在的 CSR 在 RV64 上不存在
 	if is_rv32_only_csr(addr) {
+		return CSR_ILL;
+	}
+
+	// CSR 地址位 [11:10] 为 11 的是只读寄存器, 实际写入触发 IllInstr.
+	if write_mask != 0 && ((addr >> 10) & 0b11) == 0b11 {
 		return CSR_ILL;
 	}
 

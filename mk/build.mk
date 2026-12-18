@@ -21,6 +21,7 @@ $(CONFIG_GEN_RS): FORCE
 		echo 'pub const CFG_AIA: bool = $(if $(filter 1,$(PYREMU_AIA)),true,false);'; \
 		echo 'pub const CFG_H_EXT: bool = $(if $(filter 1,$(PYREMU_H_EXT)),true,false);'; \
 		echo 'pub const CFG_HAS_SEMIHOSTING: bool = $(if $(filter 1,$(PYREMU_HAS_SEMIHOSTING)),true,false);'; \
+		echo 'pub const CFG_EXEC_TRACE: bool = $(if $(filter 1,$(PYREMU_EXEC_TRACE)),true,false);'; \
 		echo 'pub const IMSIC_M_BASE: u64 = $(IMSIC_M_BASE);'; \
 		echo 'pub const IMSIC_S_BASE: u64 = $(IMSIC_S_BASE);'; \
 		echo 'pub const CPU_FREQ_HZ: u64 = $(CPU_FREQ_HZ);'; \
@@ -29,7 +30,7 @@ $(CONFIG_GEN_RS): FORCE
 
 $(NATIVE_SO) $(TERMIO_SO): $(NATIVE_SRC) $(CONFIG_GEN_RS)
 	@$(MAKE) -C pyremu
-	cargo build --release --manifest-path $(NATIVE_DIR)/Cargo.toml --workspace $(CARGO_FLAGS)
+	cargo build --release --manifest-path $(NATIVE_DIR)/Cargo.toml --workspace $(CARGO_FLAGS) $(TRACE_FEATURES)
 	install -m 755 $(NATIVE_DIR)/target/release/libdecode.so $(NATIVE_SO)
 	install -m 755 $(NATIVE_DIR)/target/release/libtermio.so $(TERMIO_SO)
 	@$(MAKE) --no-print-directory ffi-defs
@@ -62,7 +63,7 @@ SITTIM_SRC_DEPS += $(SITTIM_DIR)/Cargo.lock
 SITTIM_SRC_DEPS += $(SITTIM_DIR)/.cargo/config.toml
 
 # sittim 的 config.mk 不包含根目录的配置文件, 平台级取值在此经命令行传入: 经本文件构建
-# 时采用 mk/ 下配置分片的取值, 单独在 bsp/sittim 下构建时采用其 config.mk 的默认值.
+# 时采用 mk/ 下的取值, 单独在 bsp/sittim 下构建时采用其 config.mk 的默认值.
 $(SITTIM_BIN): $(SITTIM_SRC_DEPS) $(SITTIM_CFG_STAMP)
 	$(MAKE) -C $(SITTIM_DIR) build \
 	TIMER_FREQ=$(TIMER_FREQ) \
@@ -181,22 +182,22 @@ SYM_EXPORT_SPECS += \
 endif
 
 sym-export:
-	@tools/export_symbols.sh $(sym_dir) $(SYM_EXPORT_SPECS) bsp/eval-suites/fn_apps/bin:app-
+	@tools/gen/export_symbols.sh $(sym_dir) $(SYM_EXPORT_SPECS) bsp/eval-suites/fn_apps/bin:app-
 phony += sym-export
 
 # ---- initramfs 打包 debootstrap 目录下生成cpio与gzip ----
 $(INITRAMFS):
-	@tools/build_initramfs.sh $(ROOTFS_DIR) $(INITRAMFS)
+	@tools/gen/build_initramfs.sh $(ROOTFS_DIR) $(INITRAMFS)
 
 build-initramfs: $(INITRAMFS)
 phony += build-initramfs
 
 
-# 用 tools/dump_dtb.py 构造平台预设dtb二进制文件，
+# 用 tools/gen/dump_dtb.py 构造平台预设dtb二进制文件，
 # 再用 dtc 还原为人类可读的 build/emu.dts。
 gen-dtb: __pyenv-check
 	@mkdir -p $(bins_dir)
-	PYTHONPATH=$(CURDIR) uv run python tools/dump_dtb.py $(bins_dir)/emu.dtb
+	PYTHONPATH=$(CURDIR) uv run python tools/gen/dump_dtb.py $(bins_dir)/emu.dtb
 	dtc -I dtb -O dts $(bins_dir)/emu.dtb -o $(bins_dir)/emu.dts
 	@echo "  -> $(bins_dir)/emu.dtb + $(bins_dir)/emu.dts"
 phony += gen-dtb
@@ -291,7 +292,7 @@ $(FREEBSD_DISK):
 		bash $(FREEBSD_BUILD_SCRIPT)
 
 sym-export-freebsd: $(FREEBSD_DISK) $(FREEBSD_BOOT_DEPS)
-	@tools/export_symbols.sh $(sym_dir) \
+	@tools/gen/export_symbols.sh $(sym_dir) \
 		"$(FREEBSD_SYM_KERNEL):bsd-kernel" \
 		"$(UBOOT_DIR)/u-boot:bsd-uboot" \
 		"$(UBOOT_FW_JUMP):bsd-opensbi"

@@ -498,14 +498,8 @@ class TestReservationInvalidation:
             __import__(
                 "pyremu.core.trap_def", fromlist=["TrapType"]
             ).TrapType.IllInstr,
-            is_interrupt=False,
         )
         assert not h.reservation_valid
-
-
-# ============================================================
-#  跨 hart 的 AMO 竞争
-# ============================================================
 
 
 class TestEmulatorAMOCompetition:

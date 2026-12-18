@@ -5,7 +5,8 @@
 
 """项目内共用的异常类型.
 
-异常按抛出它的层次分组: 访存与 CSR 访问、调试器、执行超时与磁盘映像解析.
+异常按抛出它的层次分组: 访存与 CSR 访问、调试器、执行超时、磁盘映像解析、
+压缩编解码、协议事件与协议定义解析、执行轨迹与快照.
 套接字层与设备树解析器各自保留自己的异常层次.
 """
 
@@ -66,9 +67,11 @@ class CsrAccessError(Exception):
         )
 
 
+class VirtualInstructionError(CsrAccessError):
+    """V=1 下访问 HS 特权 CSR 或受虚拟化控制位门控的 CSR."""
+
+
 #  调试器
-
-
 class DebuggerError(Exception):
     """调试器在使用其功能时抛出的异常基类."""
 
@@ -86,8 +89,6 @@ class DeployError(DebuggerError):
 
 
 #  执行超时
-
-
 class TimeoutError(RuntimeError):
     """执行超时, 可能是死循环."""
 
@@ -107,7 +108,40 @@ class TimeoutError(RuntimeError):
 
 
 #  磁盘映像
-
-
 class DiskFormatError(Exception):
     """映像不符合所声明的格式, 或布局数据超出映像范围."""
+
+
+#  压缩编解码
+class CodecError(RuntimeError):
+    """压缩格式非法、编解码失败或校验不匹配."""
+
+
+#  协议事件与协议定义
+class LogFormatError(ValueError):
+    """事件日志不符合格式约束."""
+
+
+class SchemaError(ValueError):
+    """协议定义格式或表达式非法."""
+
+
+#  执行轨迹
+class TraceFormatError(ValueError):
+    """轨迹文件格式非法或内容损坏."""
+
+
+#  快照
+class SnapshotError(RuntimeError):
+    """快照格式非法、版本不匹配或恢复失败."""
+
+
+class SnapshotPlatformMismatchError(SnapshotError):
+    """快照平台配置或设备布局与当前模拟器不一致."""
+
+    def __init__(
+        self,
+        differences: tuple[object, ...],
+    ) -> None:
+        self.differences = differences
+        super().__init__("快照平台配置与当前模拟器不一致")

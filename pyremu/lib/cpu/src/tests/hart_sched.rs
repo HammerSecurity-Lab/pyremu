@@ -439,6 +439,8 @@ fn load_rd_equals_rs1_uses_old_value_for_address() {
 		time_base_val: 0,
 		instr_ref_num: Box::new([]),
 		max_progress: std::sync::atomic::AtomicU64::new(0),
+		#[cfg(feature = "trace")]
+		hook: None,
 	};
 	// opcode 为 0000011, rd 为 15, func3 为 101 即 LHU, rs1 为 15, imm 为 0x336
 	let instr: u32 = 0x3367d783u32; // lhu a5, 0x336(a5)
@@ -469,6 +471,8 @@ fn load_rd_equals_rs1_uses_old_value_for_address() {
 		bus: &bus,
 		module: &module,
 		hart_id: 0,
+		#[cfg(feature = "trace")]
+		hooks: None,
 	};
 	let adv = handle_load_concurrent(&mut state, &f, instr, &exec);
 	assert_eq!(adv, 4);
@@ -550,6 +554,8 @@ fn load_rd_equals_rs1_preserves_rd_on_pagefault() {
 		time_base_val: 0,
 		instr_ref_num: Box::new([]),
 		max_progress: std::sync::atomic::AtomicU64::new(0),
+		#[cfg(feature = "trace")]
+		hook: None,
 	};
 
 	let instr: u32 = 0x3367d783u32; // lhu a5, 0x336(a5)
@@ -575,6 +581,8 @@ fn load_rd_equals_rs1_preserves_rd_on_pagefault() {
 		bus: &bus,
 		module: &module,
 		hart_id: 0,
+		#[cfg(feature = "trace")]
+		hooks: None,
 	};
 	let adv = handle_load_concurrent(&mut state, &f, instr, &exec);
 	// 已投递缺页异常并改写 PC, 故 advance 为 0
@@ -1097,6 +1105,8 @@ fn test_exec(clint: &IrqCtx) -> ExecCtx<'_> {
 		bus,
 		module,
 		hart_id: 0,
+		#[cfg(feature = "trace")]
+		hooks: None,
 	}
 }
 

@@ -6,12 +6,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 import gzip
 import io
-import json
 from pathlib import Path
 import time
 from typing import Any
 
-from pyremu.proto_diff.event_log.constants import (
+from pyremu.proto_diff.event_log.consts import (
     CAPTURES,
     LOG_VERSION,
 )
@@ -19,6 +18,7 @@ from pyremu.proto_diff.event_log.records import (
     FeedbackRecord,
     FrameRecord,
 )
+from pyremu.utils.txt_fmt import encode_json
 
 
 @dataclass
@@ -55,7 +55,13 @@ class EventLogWriter:
             encoding="utf-8",
             newline="\n",
         )
-        text.write(_canonical_json(self._header()))
+        text.write(
+            encode_json(
+                self._header(),
+                is_sorted=True,
+                is_compact=True,
+            )
+        )
         text.write("\n")
         text.flush()
         self._text = text
@@ -96,7 +102,13 @@ class EventLogWriter:
             seq=self._seq,
         )
         self._counts[record.action] += 1
-        self._text.write(_canonical_json(stored.to_json()))
+        self._text.write(
+            encode_json(
+                stored.to_json(),
+                is_sorted=True,
+                is_compact=True,
+            )
+        )
         self._text.write("\n")
         return stored
 
@@ -117,7 +129,13 @@ class EventLogWriter:
             record_seq=record.record_seq,
             seq=self._feedback_seq,
         )
-        self._text.write(_canonical_json(stored.to_json()))
+        self._text.write(
+            encode_json(
+                stored.to_json(),
+                is_sorted=True,
+                is_compact=True,
+            )
+        )
         self._text.write("\n")
         return stored
 
@@ -137,18 +155,15 @@ class EventLogWriter:
             "stop_reason": stop_reason,
             "ended_ms": int(time.time() * 1000),
         }
-        self._text.write(_canonical_json(footer))
+        self._text.write(
+            encode_json(
+                footer,
+                is_sorted=True,
+                is_compact=True,
+            )
+        )
         self._text.write("\n")
         self._text.flush()
         self._text.close()
         self._raw.close()
         self._text = None
-
-
-def _canonical_json(fields: dict) -> str:
-    return json.dumps(
-        fields,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )

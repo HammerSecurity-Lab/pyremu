@@ -27,10 +27,6 @@ from pyremu.interrupt.consts import (
 )
 from pyremu.interrupt.plic import PLIC
 
-# ============================================================
-#  辅助: MMIO 快捷方法
-# ============================================================
-
 
 def _read_u32(plic: PLIC, offset: int) -> int:
     return int.from_bytes(plic.read(offset, 4), "little")
@@ -60,20 +56,10 @@ def _context_claim_offset(context: int) -> int:
     return PLIC_CONTEXT_BASE + context * PLIC_CONTEXT_STRIDE + 4
 
 
-# ============================================================
-#  Fixtures
-# ============================================================
-
-
 @pytest.fixture
 def plic() -> PLIC:
     """创建 128 源、4 context 的 PLIC."""
     return PLIC(irqs_num=128, num_contexts=4)
-
-
-# ============================================================
-#  优先级寄存器
-# ============================================================
 
 
 class TestPriority:
@@ -96,11 +82,6 @@ class TestPriority:
 
     def test_out_of_range_source_returns_zero(self, plic):
         assert _read_u32(plic, _priority_offset(200)) == 0
-
-
-# ============================================================
-#  Tests: Pending 位 (只读)
-# ============================================================
 
 
 class TestPending:
@@ -138,11 +119,6 @@ class TestPending:
         assert _read_u32(plic, _pending_word_offset(0)) & (1 << 7) == 0
 
 
-# ============================================================
-#  Tests: Enable 位
-# ============================================================
-
-
 class TestEnable:
     def test_default_disabled(self, plic):
         assert _read_u32(plic, _enable_offset(0, 0)) == 0
@@ -157,11 +133,6 @@ class TestEnable:
         _write_u32(plic, _enable_offset(1, 0), 1 << 8)
         assert not (_read_u32(plic, _enable_offset(0, 0)) & (1 << 8))
         assert not (_read_u32(plic, _enable_offset(1, 0)) & (1 << 5))
-
-
-# ============================================================
-#  阈值
-# ============================================================
 
 
 class TestThreshold:
@@ -187,11 +158,6 @@ class TestThreshold:
         _write_u32(plic, _enable_offset(0, 0), 1 << 10)
         plic.set_irq(10, True)
         assert _read_u32(plic, _context_claim_offset(0)) == 10
-
-
-# ============================================================
-#  仲裁逻辑
-# ============================================================
 
 
 class TestArbitration:
@@ -239,11 +205,6 @@ class TestArbitration:
         assert _read_u32(plic, _context_claim_offset(0)) == 0
 
 
-# ============================================================
-#  Complete 位
-# ============================================================
-
-
 class TestComplete:
     def test_complete_allows_re_trigger(self, plic):
         _write_u32(plic, _priority_offset(5), 3)
@@ -279,11 +240,6 @@ class TestComplete:
         assert claim2 == 5  # re-pend 允许 re-claim, 即使前次未 complete
 
 
-# ============================================================
-#  Tests: Hardware Integration API
-# ============================================================
-
-
 class TestHardwareAPI:
     def test_get_pending_mip_no_interrupt(self, plic):
         assert plic.get_pending_mip(0) == 0
@@ -311,11 +267,6 @@ class TestHardwareAPI:
 
     def test_get_pending_mip_out_of_range_context(self, plic):
         assert plic.get_pending_mip(999) == 0
-
-
-# ============================================================
-#  Tests: 标准双 context/hart (2h=M-context/MEIP, 2h+1=S-context/SEIP)
-# ============================================================
 
 
 class TestDualContext:
@@ -353,11 +304,6 @@ class TestDualContext:
         assert plic.get_pending_mip(0) == 0
 
 
-# ============================================================
-#  多源竞争
-# ============================================================
-
-
 class TestMultiSource:
     def test_claim_takes_only_highest(self, plic):
         """Claim 只取最高优先级, 其他 pending 保留."""
@@ -373,11 +319,6 @@ class TestMultiSource:
         assert (pending0 >> 3) & 1 == 1
         assert (pending0 >> 5) & 1 == 1
         assert (pending0 >> 8) & 1 == 0  # claimed
-
-
-# ============================================================
-#  Tests: 电平中断 gateway: complete 重挂起
-# ============================================================
 
 
 class TestEnableWordBound:

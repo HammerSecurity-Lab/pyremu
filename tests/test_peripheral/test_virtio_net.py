@@ -85,10 +85,6 @@ from pyremu.peripheral.virtio.net import (
 )
 from pyremu.utils.mask import mask32
 
-# ============================================================
-#  辅助: 受调试程序 RAM 模拟: 用 bytearray 承载 virtqueue 与帧
-# ============================================================
-
 _GUEST_RAM_BASE = 0x8000_0000
 _GUEST_RAM_SIZE = 16 * 1024 * 1024  # 16 MiB
 
@@ -162,11 +158,6 @@ def net(mem_read, mem_write) -> VirtIONet:
     return VirtIONet(mem_read=mem_read, mem_write=mem_write)
 
 
-# ============================================================
-#  辅助: MMIO 读写
-# ============================================================
-
-
 def _mmio_read(net: VirtIONet, offset: int) -> int:
     return int.from_bytes(net.read(offset, 4), "little")
 
@@ -209,11 +200,6 @@ def _read_config_u16(net: VirtIONet, local: int) -> int:
     return int.from_bytes(_read_config_bytes(net, local, 2), "little")
 
 
-# ============================================================
-#  辅助: PLIC 的公开访问路径
-# ============================================================
-
-
 def _enable_plic_m_context(plic: PLIC, irq: int) -> None:
     """在 hart 0 的 M context 上使能一个中断源并给出非零优先级.
 
@@ -238,11 +224,6 @@ def _plic_pending(plic: PLIC, irq: int) -> bool:
         plic.read(PLIC_PENDING_BASE + (irq // 32) * 4, 4), "little"
     )
     return bool(word & (1 << (irq % 32)))
-
-
-# ============================================================
-#  辅助: virtqueue 构建
-# ============================================================
 
 
 def _queue_offsets(index: int) -> tuple[int, int, int]:
@@ -331,11 +312,6 @@ def _kick(net: VirtIONet, index: int) -> None:
     _mmio_write(net, VIRTIO_MMIO_QUEUE_NOTIFY, index)
 
 
-# ============================================================
-#  帧与缓冲区辅助函数
-# ============================================================
-
-
 def _make_frame(payload: bytes = b"payload", ethertype: int = 0x0800) -> bytes:
     """构造一个以太帧: 目的 MAC 加源 MAC 加类型加载荷."""
     dst = b"\x02\x00\x00\x00\x00\x02"
@@ -404,11 +380,6 @@ class RecordingBackend(NetBackend):
         self.frames.append(bytes(frame))
 
 
-# ============================================================
-#  Tests: MMIO 寄存器与设备标识
-# ============================================================
-
-
 class TestMmioRegisters:
     """MMIO 寄存器读写测试."""
 
@@ -444,11 +415,6 @@ class TestMmioRegisters:
         assert net.mmio.queue_at(VIRTIO_NET_RX_QUEUE) is not None
         assert net.mmio.queue_at(VIRTIO_NET_TX_QUEUE) is not None
         assert net.mmio.queue_at(2) is None
-
-
-# ============================================================
-#  Tests: feature 协商
-# ============================================================
 
 
 class TestFeatures:
@@ -519,11 +485,6 @@ class TestFeatures:
         assert not net.mmio.queue_at(VIRTIO_NET_TX_QUEUE).ready
 
 
-# ============================================================
-#  配置空间
-# ============================================================
-
-
 class TestConfigSpace:
     """配置空间读写测试."""
 
@@ -568,11 +529,6 @@ class TestConfigSpace:
 
     def test_read_past_config_returns_zero(self, net: VirtIONet) -> None:
         assert _read_config_bytes(net, 0x100, 4) == b"\x00" * 4
-
-
-# ============================================================
-#  发送方向
-# ============================================================
 
 
 class TestTransmit:
@@ -699,11 +655,6 @@ class TestTransmit:
         _kick(net, VIRTIO_NET_TX_QUEUE)
 
         assert backend.frames == [frame]
-
-
-# ============================================================
-#  接收方向
-# ============================================================
 
 
 class TestReceive:
@@ -907,11 +858,6 @@ class TestReceive:
         )
 
 
-# ============================================================
-#  回环后端
-# ============================================================
-
-
 class TestLoopback:
     """回环后端语义测试."""
 
@@ -945,11 +891,6 @@ class TestLoopback:
         assert _used_idx(guest_ram, VIRTIO_NET_RX_QUEUE) == 1
         assert net.rx_pending == 0
         assert _used_idx(guest_ram, VIRTIO_NET_TX_QUEUE) == 1
-
-
-# ============================================================
-#  中断投递
-# ============================================================
 
 
 class TestInterrupt:

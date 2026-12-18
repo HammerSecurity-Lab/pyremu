@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-import os
 import struct
 
 from pyfdt.pyfdt import (
@@ -14,6 +13,7 @@ from pyfdt.pyfdt import (
     FdtPropertyWords,
 )
 
+from pyremu.crypto import secure_bytes
 from pyremu.utils.dev_tree.dtb.fdt_node import (
     cells_of_node,
     child_node,
@@ -110,7 +110,7 @@ class MemoryRewriter:
         if bootargs:
             set_property(node, FdtPropertyStrings("bootargs", [bootargs]))
         set_property(
-            node, FdtPropertyBytes.init_raw("rng-seed", os.urandom(64))
+            node, FdtPropertyBytes.init_raw("rng-seed", secure_bytes(64))
         )
         if initrd is None:
             return

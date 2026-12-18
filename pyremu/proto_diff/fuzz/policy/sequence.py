@@ -99,10 +99,12 @@ class SequencePolicy(PolicyHooks):
         """把新发现的协议流程样本转交基础策略."""
         self._base.add_sequence(sequence)
 
+    def on_block_coverage(self, tokens: frozenset[str]) -> None:
+        """把一轮基本块覆盖转交基础策略."""
+        self._base.on_block_coverage(tokens)
+
     def to_json(self) -> dict:
-        base_json = (
-            self._base.to_json() if hasattr(self._base, "to_json") else None
-        )
+        base_json = self._base.to_json()
         return {
             "mode": "sequence",
             "seed": self.seed,

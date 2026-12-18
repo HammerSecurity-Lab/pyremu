@@ -156,8 +156,6 @@ class Pmp:
         self._addr_view = None
         self._refresh_views()
 
-    # ---- 属性 ----
-
     @property
     def num_entries(self) -> int:
         return self._num_entries
@@ -178,8 +176,6 @@ class Pmp:
     def is_cache_dirty(self) -> bool:
         """条目数组是否需要按 CSR 重建."""
         return self._cache_dirty
-
-    # ---- 缓存管理 ----
 
     def invalidate_cache(self) -> None:
         """PMP CSR 写入后标记缓存失效."""
@@ -230,8 +226,6 @@ class Pmp:
             if reg_name in self._csrs:
                 self._csrs[reg_name].val = self._flat_addr[i]
         self._cache_dirty = False
-
-    # ---- 权限检查入口 ----
 
     def ensure_cache(self) -> None:
         """重建条目组缓存, 使平面快照与当前条目一致."""
@@ -372,8 +366,6 @@ class Pmp:
             return False
         next_cfg = self._read_cfg(next_idx)
         return bool(next_cfg & PMP_L) and (next_cfg & PMP_A_MASK) == PMP_A_TOR
-
-    # ---- 内部 ----
 
     def _read_cfg(self, idx: int) -> int:
         """读取第 *idx* 个 PMP 条目的 8-bit 配置."""

@@ -43,25 +43,47 @@ _RX_CRC_VALID = 1 << 7
 _RX_LQI = 0xFF
 _STATE_BUSY_RX_AACK = 0x11
 
-_SPI_REGISTER_NAMES = (
-    "sckdiv",
-    "sckmode",
-    "csid",
-    "csdef",
-    "csmode",
-    "delay0",
-    "delay1",
-    "fmt",
-    "txmark",
-    "rxmark",
-    "fctrl",
-    "ffmt",
-    "ie",
-)
+
+def _spi_registers(ctx: Any) -> dict[str, int]:
+    """读取引擎上下文中的 SPIs 主控制器寄存器."""
+    return {
+        "sckdiv": int(ctx.sckdiv),
+        "sckmode": int(ctx.sckmode),
+        "csid": int(ctx.csid),
+        "csdef": int(ctx.csdef),
+        "csmode": int(ctx.csmode),
+        "delay0": int(ctx.delay0),
+        "delay1": int(ctx.delay1),
+        "fmt": int(ctx.fmt),
+        "txmark": int(ctx.txmark),
+        "rxmark": int(ctx.rxmark),
+        "fctrl": int(ctx.fctrl),
+        "ffmt": int(ctx.ffmt),
+        "ie": int(ctx.ie),
+    }
+
+
+def _write_spi_registers(ctx: Any, registers: dict) -> None:
+    """把 SPIs 主控制器寄存器写入引擎上下文."""
+    ctx.sckdiv = int(registers["sckdiv"])
+    ctx.sckmode = int(registers["sckmode"])
+    ctx.csid = int(registers["csid"])
+    ctx.csdef = int(registers["csdef"])
+    ctx.csmode = int(registers["csmode"])
+    ctx.delay0 = int(registers["delay0"])
+    ctx.delay1 = int(registers["delay1"])
+    ctx.fmt = int(registers["fmt"])
+    ctx.txmark = int(registers["txmark"])
+    ctx.rxmark = int(registers["rxmark"])
+    ctx.fctrl = int(registers["fctrl"])
+    ctx.ffmt = int(registers["ffmt"])
+    ctx.ie = int(registers["ie"])
 
 
 class SpiMasterInfo:
     """SPI 主控制器与 AT86RF230 的上下文、发送帧环形缓冲区与排空线程."""
+
+    kind = FFI_DEV_KIND_SPI
 
     def __init__(
         self,
@@ -106,8 +128,7 @@ class SpiMasterInfo:
     @staticmethod
     def _fill_spi_state(ctx: Any, spi) -> None:
         state = spi.register_state()
-        for name in _SPI_REGISTER_NAMES:
-            setattr(ctx, name, int(state[name]))
+        _write_spi_registers(ctx, state)
         ctx.active_cs = int(state["active_cs"])
         rx_fifo = bytes(state["rx_fifo"])[:8]
         for index, byte in enumerate(rx_fifo):
@@ -231,9 +252,7 @@ class SpiMasterInfo:
     def snapshot_master_state(self) -> dict:
         """导出引擎上下文中的控制器寄存器、接收 FIFO 与收发器状态."""
         ctx = self.ctx
-        registers: dict[str, int | list[int]] = {
-            name: int(getattr(ctx, name)) for name in _SPI_REGISTER_NAMES
-        }
+        registers: dict[str, int | list[int]] = _spi_registers(ctx)
         registers["active_cs"] = int(ctx.active_cs)
         depth = len(ctx.rx_fifo)
         head = int(ctx.rx_head)
@@ -267,8 +286,7 @@ class SpiMasterInfo:
         """恢复引擎上下文中的控制器寄存器、接收 FIFO 与收发器状态."""
         ctx = self.ctx
         registers = state["registers"]
-        for name in _SPI_REGISTER_NAMES:
-            setattr(ctx, name, int(registers[name]))
+        _write_spi_registers(ctx, registers)
         ctx.active_cs = int(registers["active_cs"])
         rx_fifo = [int(value) & 0xFF for value in registers["rx_fifo"]]
         depth = len(ctx.rx_fifo)

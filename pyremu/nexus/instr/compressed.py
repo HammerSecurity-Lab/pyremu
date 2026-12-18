@@ -7,6 +7,8 @@ CompressedInstrOps 由 ``pyremu.emu.hart`` 的 Hart 组合, 方法以 hart 自�
 向下传递, 各象限按 funct3 查表分发.
 """
 
+from collections.abc import Callable
+
 from pyremu.decoder.compressed_imm import imm_q1_shamt
 from pyremu.lib import CompressedFields
 from pyremu.nexus.instr.decode import decode_compressed
@@ -26,10 +28,6 @@ class CompressedInstrOps:
 
     # 每条压缩指令复用的字段结构; 首次解码时创建.
     _compressed: CompressedFields | None = None
-
-    # ---------------------------------------------------------------
-    #  C0 象限
-    #  ---------------------------------------------------------------
 
     def _c0_addi4spn(self, cf, instr: int) -> int:
         """C.ADDI4SPN: rd' = sp + nzuimm, nzuimm 为 0 属保留编码."""
@@ -105,16 +103,6 @@ class CompressedInstrOps:
         self._fp_mark_dirty()
         return 2
 
-    # C0 象限分发表: funct3 映射到方法名, C.ADDI4SPN 单独处理
-    _C0_OPS: dict[int, str] = {
-        0b001: "_c0_fld",
-        0b010: "_c0_lw",
-        0b011: "_c0_ld",
-        0b101: "_c0_fsd",
-        0b110: "_c0_sw",
-        0b111: "_c0_sd",
-    }
-
     def _c1_addi(self, cf) -> int:
         """C.ADDI: rd += imm."""
         self.gprs[cf.rd] = mask64(self.gprs[cf.rd] + cf.imm)
@@ -161,17 +149,6 @@ class CompressedInstrOps:
     def _c1_bnez(self, cf) -> int:
         """C.BNEZ: rs1' != 0 时跳转."""
         return self._c1_branch(cf, False)
-
-    # C1 象限分发表: funct3 映射到方法名, funct3=100 为 ALU 运算
-    _C1_OPS: dict[int, str] = {
-        0b000: "_c1_addi",
-        0b001: "_c1_addiw",
-        0b010: "_c1_li",
-        0b011: "_c1_lui_or_addi16sp",
-        0b101: "_c1_j",
-        0b110: "_c1_beqz",
-        0b111: "_c1_bnez",
-    }
 
     def _sp_addr(self, uimm: int) -> int:
         """栈指针相对的访存地址."""
@@ -273,16 +250,33 @@ class CompressedInstrOps:
         self.mem_write(addr, data)
         return 0 if self.pc != saved_pc else 2
 
-    # C2 象限分发表: funct3 映射到方法名
-    _C2_OPS: dict[int, str] = {
-        0b000: "_c2_slli",
-        0b001: "_c2_fldsp",
-        0b010: "_c2_lwsp",
-        0b011: "_c2_ldsp",
-        0b100: "_c2_jump_or_mv",
-        0b101: "_c2_fsdsp",
-        0b110: "_c2_swsp",
-        0b111: "_c2_sdsp",
+    # 各象限 funct3 分发表: C0 的 C.ADDI4SPN 与 C1 的 ALU 运算单独处理.
+    _C0_OPS: dict[int, Callable[[CompressedInstrOps, object], int]] = {
+        0b001: _c0_fld,
+        0b010: _c0_lw,
+        0b011: _c0_ld,
+        0b101: _c0_fsd,
+        0b110: _c0_sw,
+        0b111: _c0_sd,
+    }
+    _C1_OPS: dict[int, Callable[[CompressedInstrOps, object], int]] = {
+        0b000: _c1_addi,
+        0b001: _c1_addiw,
+        0b010: _c1_li,
+        0b011: _c1_lui_or_addi16sp,
+        0b101: _c1_j,
+        0b110: _c1_beqz,
+        0b111: _c1_bnez,
+    }
+    _C2_OPS: dict[int, Callable[[CompressedInstrOps, object], int]] = {
+        0b000: _c2_slli,
+        0b001: _c2_fldsp,
+        0b010: _c2_lwsp,
+        0b011: _c2_ldsp,
+        0b100: _c2_jump_or_mv,
+        0b101: _c2_fsdsp,
+        0b110: _c2_swsp,
+        0b111: _c2_sdsp,
     }
 
     def exec_compressed(self, instr: int) -> int:
@@ -310,7 +304,7 @@ class CompressedInstrOps:
         handler = self._C0_OPS.get(cf.funct3)
         if handler is None:
             raise NotImplementedError(f"C0 funct3={cf.funct3:#05b} (reserved)")
-        return getattr(self, handler)(cf)
+        return handler(self, cf)
 
     def _exec_c1(self, cf) -> int:
         """C1 象限分发: funct3=100 为 ALU 运算, 其余按 funct3 查表."""
@@ -319,14 +313,14 @@ class CompressedInstrOps:
         handler = self._C1_OPS.get(cf.funct3)
         if handler is None:
             raise NotImplementedError(f"C1 funct3={cf.funct3:#05b}")
-        return getattr(self, handler)(cf)
+        return handler(self, cf)
 
     def _exec_c2(self, cf) -> int:
         """C2 象限分发."""
         handler = self._C2_OPS.get(cf.funct3)
         if handler is None:
             raise NotImplementedError(f"C2 funct3={cf.funct3:#05b} (reserved)")
-        return getattr(self, handler)(cf)
+        return handler(self, cf)
 
     def _c1_alu(self, cf) -> int:
         """C1 ALU 运算 (funct3=100), 由 sf 选择移位、与运算或寄存器运算.

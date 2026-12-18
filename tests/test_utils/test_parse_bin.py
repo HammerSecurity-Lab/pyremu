@@ -23,10 +23,6 @@ from pyremu.utils.parse_bin import (
     parse_firmware,
 )
 
-# ============================================================
-# 魔数检测
-# ============================================================
-
 
 class TestDetectFormat:
     """验证文件头魔数识别逻辑."""
@@ -280,11 +276,6 @@ class TestParseMachO:
         assert seg.vaddr == img.entry_point
         assert seg.data == b"\x13\x00\x00\x00" * 4
         assert seg.memsz == len(seg.data)
-
-
-# ============================================================
-#  FirmwareImage / FirmwareSegment 数据类
-# ============================================================
 
 
 class TestFirmwareDataClasses:

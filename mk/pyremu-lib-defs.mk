@@ -6,6 +6,7 @@ NATIVE_DIR     = pyremu/lib
 NATIVE_SO      = $(NATIVE_DIR)/libdecode.so
 TERMIO_SO      = $(NATIVE_DIR)/libtermio.so
 CARGO_FLAGS    ?=
+TRACE_FEATURES := $(if $(filter 1,$(PYREMU_EXEC_TRACE)),--features trace)
 NATIVE_SRC := $(shell find $(NATIVE_DIR)/cpu $(NATIVE_DIR)/termio -type f -name '*.rs') \
              $(NATIVE_DIR)/Cargo.toml $(NATIVE_DIR)/cpu/Cargo.toml \
 			 $(NATIVE_DIR)/termio/Cargo.toml

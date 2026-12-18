@@ -75,7 +75,7 @@ gen-config: src/configs_gen.rs
 phony += gen-config
 
 tests/configs_gen.rs: FORCE
-	@python3 ../../tools/gen_attest_key.py $(ATTEST_PRIV_KEY_PATH) > $@.tmp
+	@python3 ../../tools/gen/gen_attest_key.py $(ATTEST_PRIV_KEY_PATH) > $@.tmp
 	@cmp -s $@.tmp $@ 2>/dev/null && rm -f $@.tmp || mv -f $@.tmp $@
 phony += tests/configs_gen.rs
 
@@ -95,7 +95,7 @@ modules:
 phony += modules
 
 # use gen-config to first generate src/configs_gen.rs,
-# which will be included by constants.rs via include!,
+# which will be included by consts.rs via include!,
 # while `make clean` can delete it.
 test: gen-config tests/configs_gen.rs
 	cargo test --target $(HOST_TARGET) $(CARGO_FLAGS)

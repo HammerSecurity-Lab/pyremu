@@ -7,8 +7,8 @@ import base64
 from typing import BinaryIO
 import zlib
 
+from pyremu.basic_types.exceptions import CodecError
 from pyremu.utils.compression.codec import (
-    CodecError,
     make_decompressor,
     PAGE_SIZE,
 )

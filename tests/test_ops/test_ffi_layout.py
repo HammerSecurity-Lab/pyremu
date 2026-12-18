@@ -430,7 +430,6 @@ class TestMarshalUnmarshallRoundtrip:
     本测试覆盖 HartState 中所有非 pad 字段的往返保真度.
     """
 
-    # ---------- helpers ----------
     @staticmethod
     def _fresh_hart(hart_id: int = 0) -> Hart:
         """创建一个处于 M 模式的 Hart (__init__ 默认)."""
@@ -445,7 +444,6 @@ class TestMarshalUnmarshallRoundtrip:
         out.unmarshall_from(state)
         return out
 
-    # ---------- GPR 往返 ----------
     def test_gpr_all_zero_init(self) -> None:
         """所有 GPR 初始为 0 时往返不变."""
         hart = self._fresh_hart()
@@ -504,7 +502,6 @@ class TestMarshalUnmarshallRoundtrip:
                 f"gprs[{idx}] = {out.gprs[idx]:#018x}, expected {val:#018x}"
             )
 
-    # ---------- 关键 CSR 往返 ----------
     @pytest.mark.parametrize(
         "csr_name,val",
         [
@@ -534,7 +531,6 @@ class TestMarshalUnmarshallRoundtrip:
             f"{csr_name}: {actual:#018x} ≠ expected {val:#018x}"
         )
 
-    # ---------- TLB 刷新 ----------
     def test_unmarshall_keeps_tlb_when_satp_unchanged(self) -> None:
         """satp 往返取值相同时保持既有 TLB 条目."""
         hart = self._fresh_hart()
@@ -558,7 +554,6 @@ class TestMarshalUnmarshallRoundtrip:
         hart.unmarshall_from(state)
         assert hart.dtlb.lookup(0xABC)[0] is False
 
-    # ---------- 状态字段 ----------
     def test_pc_roundtrip(self) -> None:
         hart = self._fresh_hart()
         hart.pc = 0x3FFF_FFFF_3ABA
@@ -578,7 +573,6 @@ class TestMarshalUnmarshallRoundtrip:
         out = self._roundtrip(hart)
         assert out.mmu_mode == 8
 
-    # ---------- LR/SC reservation ----------
     def test_reservation_roundtrip(self) -> None:
         hart = self._fresh_hart()
         hart._reservation_valid = True
@@ -593,7 +587,6 @@ class TestMarshalUnmarshallRoundtrip:
         out = self._roundtrip(hart)
         assert out._reservation_valid is False
 
-    # ---------- WFI / halted ----------
     def test_waiting_wfi_woken_roundtrip(self) -> None:
         hart = self._fresh_hart()
         hart._waiting = True
@@ -608,7 +601,6 @@ class TestMarshalUnmarshallRoundtrip:
         out = self._roundtrip(hart)
         assert out._halted is True
 
-    # ---------- TEE CSRs ----------
     def test_mdid_pmpsplit_roundtrip(self) -> None:
         hart = self._fresh_hart()
         hart.mdid_val = 5
@@ -634,7 +626,6 @@ class TestMarshalUnmarshallRoundtrip:
         assert out2.mdid_val == 256
         assert out2.csrs["mdid"].val == 256
 
-    # ---------- Extra CSRs ----------
     def test_extra_csrs_roundtrip(self) -> None:
         hart = self._fresh_hart()
         hart.csrs["mscratch"].val = 0xDEAD_BEEF_0000_1111
@@ -650,14 +641,12 @@ class TestMarshalUnmarshallRoundtrip:
         assert out.csrs["mhartid"].val == 0  # original hart had id=0
         assert out.csrs["mcounteren"].val == 0x0000_0000_0000_0007
 
-    # ---------- instruction counter ----------
     def test_total_instrs_roundtrip(self) -> None:
         hart = self._fresh_hart()
         hart._total_instrs = 123456789
         out = self._roundtrip(hart)
         assert out._total_instrs == 123456789
 
-    # ---------- float ----------
     def test_fpr_roundtrip(self) -> None:
         hart = self._fresh_hart()
         for i in range(32):

@@ -80,12 +80,12 @@ _FIXED_READ_VALUES = {
     VIRTIO_MMIO_CONFIG_GENERATION: 0x0,
 }
 
-# 读取时直接取实例属性的寄存器, 值为属性名
+# 读取时直接取实例属性的寄存器
 _DEVICE_READ_FIELDS = {
-    VIRTIO_MMIO_DEVICE_ID: "dev_id",
-    VIRTIO_MMIO_QUEUE_NUM_MAX: "max_queue_num",
-    VIRTIO_MMIO_INTERRUPT_STATUS: "interrupt_status",
-    VIRTIO_MMIO_STATUS: "status",
+    VIRTIO_MMIO_DEVICE_ID: lambda self: self.dev_id,
+    VIRTIO_MMIO_QUEUE_NUM_MAX: lambda self: self.max_queue_num,
+    VIRTIO_MMIO_INTERRUPT_STATUS: lambda self: self.interrupt_status,
+    VIRTIO_MMIO_STATUS: lambda self: self.status,
 }
 
 
@@ -137,8 +137,6 @@ class VirtQueue:
         self.device: int = 0
         self.last_avail_idx: int = 0
 
-    # ---- 环状态 ----
-
     def set_desc(self, val: int, high: bool) -> None:
         """写入描述符表地址的一半。high 为真时写高 32 位."""
         if high:
@@ -169,8 +167,6 @@ class VirtQueue:
             and bool(self.device)
         )
 
-    # ---- available ring ----
-
     def avail_idx(self) -> int:
         """读取 available ring 的 idx 字段."""
         return self._read_u16(self.driver + 2)
@@ -193,8 +189,6 @@ class VirtQueue:
         """
         return mask16(avail_idx - self.last_avail_idx)
 
-    # ---- used ring ----
-
     def push_used(self, desc_head: int, length: int) -> None:
         """向 used ring 写入一项 (描述符链头索引与写入字节数).
 
@@ -208,8 +202,6 @@ class VirtQueue:
     def commit_used(self) -> None:
         """把 used ring 的 idx 推进到当前已处理位置."""
         self._write_u16(self.device + 2, self.last_avail_idx)
-
-    # ---- 描述符 ----
 
     def read_descriptor(self, idx: int) -> VirtqDesc:
         """读取第 *idx* 个描述符."""
@@ -249,8 +241,6 @@ class VirtQueue:
             if len(descs) >= max_desc:
                 return descs
             idx = desc.next
-
-    # ---- 低层访问 ----
 
     def _read_u16(self, pa: int) -> int:
         return int.from_bytes(self._read_fn(pa, 2), "little")
@@ -381,8 +371,6 @@ class VirtioMMIO:
             queue.device = int(saved["device"])
             queue.last_avail_idx = int(saved["last_avail_idx"])
 
-    # ---- Device 接口的委托目标 ----
-
     def read(self, offset: int, size: int) -> bytes:
         if size not in (1, 2, 4, 8):
             return b"\x00" * size
@@ -398,8 +386,6 @@ class VirtioMMIO:
             return
         self.mmio_write(offset, int.from_bytes(data, "little"), size)
 
-    # ---- 受调试程序物理内存访问 ----
-
     def read_phys(self, pa: int, size: int) -> bytes:
         """读取受调试程序的物理内存. 设备处理请求数据时使用."""
         return self._read_fn(pa, size)
@@ -407,8 +393,6 @@ class VirtioMMIO:
     def write_phys(self, pa: int, data: bytes) -> None:
         """写入受调试程序的物理内存."""
         self._write_fn(pa, data)
-
-    # ---- MMIO 读 ----
 
     def mmio_read(self, offset: int) -> int:
         """读取 MMIO 寄存器."""
@@ -424,9 +408,9 @@ class VirtioMMIO:
         """读取取值固定的寄存器; offset 不属于这些寄存器时返回 None."""
         if offset in _FIXED_READ_VALUES:
             return _FIXED_READ_VALUES[offset]
-        field = _DEVICE_READ_FIELDS.get(offset)
-        if field is not None:
-            return getattr(self, field)
+        reader = _DEVICE_READ_FIELDS.get(offset)
+        if reader is not None:
+            return reader(self)
         if offset == VIRTIO_MMIO_DEVICE_FEATURES:
             return mask32(self.dev_feats >> (self.device_features_sel * 32))
         return None
@@ -442,8 +426,6 @@ class VirtioMMIO:
         local = offset - VIRTIO_MMIO_CONFIG_OFFSET
         word = self.cfg_space_data[local : local + 4].ljust(4, b"\x00")
         return int.from_bytes(word, "little")
-
-    # ---- MMIO 写 ----
 
     def mmio_write(self, offset: int, val: int, size: int) -> None:
         """写入 MMIO 寄存器. QueueNotify 由设备处理,
@@ -515,8 +497,6 @@ class VirtioMMIO:
         if 0 <= index < len(self.queues):
             return self.queues[index]
         return None
-
-    # ---- 队列调度 ----
 
     def process_queue(
         self,

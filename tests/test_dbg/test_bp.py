@@ -29,10 +29,6 @@ CODE_VA = 0xFFFF_FFE0_0000_0000
 CODE_PA = 0x8300_0000
 SATP_SV39 = 8 << 60
 
-# ============================================================
-#  Mini 测试类
-# ============================================================
-
 
 class _TestBpDbg(DbgTestBase, BreakpointOps):
     """最小聚合类供 BreakpointOps 测试."""
@@ -85,11 +81,6 @@ def _make_bpdbg():
     return _TestBpDbg(emu)
 
 
-# ============================================================
-#  _bp_match_pc
-# ============================================================
-
-
 class TestBpMatchPc:
     """静态地址匹配方法."""
 
@@ -131,11 +122,6 @@ class TestBpMatchPc:
             MemoryAccessOps, "translate_addr", lambda *a, **k: (False, 0)
         )
         assert not dbg._bp_match_pc(hart, CODE_VA, CODE_PA)
-
-
-# ============================================================
-#  _eval_bp_condition
-# ============================================================
 
 
 class TestEvalBpCondition:
@@ -226,15 +212,10 @@ class TestEvalBpCondition:
             cond_type="csr",
             cond_reg="mstatus",
             cond_op="==",
-            # mstatus 的读出值含只读派生位 UXL=2
-            cond_val=0x1800 | (2 << 32),
+            # mstatus 的读出值含只读派生位 UXL=2 与 SXL=2
+            cond_val=0x1800 | (2 << 32) | (2 << 34),
         )
         assert dbg._eval_bp_condition(dbg.hart, bp)
-
-
-# ============================================================
-#  断点命中检查
-# ============================================================
 
 
 class TestCheckBreakpoints:
@@ -266,11 +247,6 @@ class TestCheckBreakpoints:
         dbg._breakpoints = [Breakpoint(kind="opcode", value=0x13, desc="op")]
         # 0x4501 = c.li a0, 0 (压缩指令, 低 2 位 = 01 ≠ 11)
         assert not dbg._check_breakpoints(dbg.hart, 0x1000, 0x4501)
-
-
-# ============================================================
-#  断点管理命令
-# ============================================================
 
 
 class TestBpCommands:
@@ -486,8 +462,6 @@ class _BpOutputCapture:
 class TestCmdBreakpoint:
     """断点设置、查询、命中."""
 
-    # -- 地址断点 --
-
     def test_set_addr_bp(self):
         dbg = make_test_dbg()
         dbg.cmd_bp_set("0x80000000")
@@ -512,8 +486,6 @@ class TestCmdBreakpoint:
         dbg.step_one()
         # PC 应已推进
         assert dbg.hart.pc != TEST_PROG_PA
-
-    # -- 指令断点 --
 
     @pytest.mark.parametrize(
         "name, funct12",
@@ -550,8 +522,6 @@ class TestCmdBreakpoint:
         dbg.step_one()
         assert dbg.hart.pc != 0x1000, "NOP 不应命中 ECALL 断点 (PC 推进)"
 
-    # -- opcode 断点 --
-
     def test_set_opcode_bp(self):
         dbg = make_test_dbg()
         dbg.cmd_bp_opcode("0x73")
@@ -569,8 +539,6 @@ class TestCmdBreakpoint:
         dbg.hart.pc = TEST_PROG_PA
         dbg.step_one()
         assert dbg.hart.pc == TEST_PROG_PA, "opcode 0x73 断点应命中 (PC 不推进)"
-
-    # -- 列表 / 删除 / 清除 --
 
     def test_bp_list_empty(self):
         dbg = make_test_dbg()
@@ -606,8 +574,6 @@ class TestCmdBreakpoint:
         dbg.cmd_bp_clear()
         assert len(dbg._breakpoints) == 0
 
-    # -- 无效参数 --
-
     @pytest.mark.parametrize(
         "arg",
         [
@@ -639,8 +605,6 @@ class TestCmdBreakpoint:
         dbg = make_test_dbg()
         dbg.cmd_bp_opcode("0x00")
         assert len(dbg._breakpoints) == 0  # 拒绝: 不在 Opc 中
-
-    # -- restart 后断点持久化 --
 
     def test_bp_survives_restart(self):
         dbg = make_test_dbg()
@@ -683,8 +647,6 @@ class TestCmdBreakpoint:
         # 推进 PC 后命中记录应失效 (不同地址不受影响)
         dbg.hart.pc = 0x1004
         assert ("addr", 0x1004) not in dbg._bp_hit_this_run
-
-    # -- 条件断点 --
 
     def test_cond_bp_if_csr_dispatch(self):
         """bp if csr mtvec == 0x4a8 应创建 kind=cond 断点."""
@@ -804,8 +766,6 @@ class TestCmdBreakpoint:
         assert dbg._dispatch(["bp", "if", "csr"]) is True
         assert len(dbg._breakpoints) == 0
 
-    # -- 分发 --
-
     def test_dispatch_bp_addr(self):
         dbg = make_test_dbg()
         assert dbg._dispatch(["bp", "0x80000000"]) is True
@@ -821,8 +781,6 @@ class TestCmdBreakpoint:
         dbg.cmd_bp_set("0x1000")
         assert dbg._dispatch(["bp", "clear"]) is True
         assert len(dbg._breakpoints) == 0
-
-    # -- 内核符号断点 (vmlinux) --
 
     def test_kernel_sym_bp_lookup(self):
         """_try_set_symbol_bp 在固件符号中未命中时应查 vmlinux 符号."""

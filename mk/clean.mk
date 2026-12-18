@@ -18,5 +18,5 @@ phony += clean
 
 # 无条件清理端点载荷产物; 测试失败时由 test-proto 保留产物以便定位.
 clean-proto:
-	@tools/clean_proto.sh --force $(PROTO_PAYLOAD_DIR)
+	@tools/clean/clean_proto.sh --force $(PROTO_PAYLOAD_DIR)
 phony += clean-proto

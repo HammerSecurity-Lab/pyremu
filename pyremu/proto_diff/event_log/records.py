@@ -5,14 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from pyremu.basic_types.exceptions import LogFormatError
 from pyremu.utils.cast import cast_hex_bytes, cast_int, cast_str
 
 
-class LogFormatError(ValueError):
-    """事件日志不符合格式约束."""
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Patch:
     """对原始帧的一次字节编辑; 偏移相对原始帧."""
 
@@ -55,7 +52,7 @@ class Patch:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReplaySource:
     """重放来源: 同方向、已投递的帧序号."""
 
@@ -74,7 +71,7 @@ class ReplaySource:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FrameRecord:
     """一次投递决定."""
 
@@ -143,7 +140,7 @@ class FrameRecord:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FeedbackRecord:
     """一次请求应答语义判定记录."""
 
@@ -218,7 +215,7 @@ class FeedbackRecord:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EventLog:
     """一份完整日志."""
 

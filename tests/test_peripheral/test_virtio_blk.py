@@ -75,10 +75,6 @@ from pyremu.peripheral.virtio.mmio import VirtQueue
 from pyremu.platform import PeripheralConfig, PlatformConfig
 from pyremu.utils.mask import mask32
 
-# ============================================================
-#  辅助: Guest RAM 模拟: 用 bytearray 作为 virtqueue 描述符的存储
-# ============================================================
-
 # 模拟的 Guest 物理 RAM 起始地址
 _GUEST_RAM_BASE = 0x8000_0000
 _GUEST_RAM_SIZE = 16 * 1024 * 1024  # 16 MiB
@@ -92,11 +88,6 @@ def _make_gpa(offset: int) -> int:
 def _to_offset(gpa: int) -> int:
     """将受调试程序的物理地址转回 bytearray 偏移量."""
     return gpa - _GUEST_RAM_BASE
-
-
-# ============================================================
-#  Fixtures
-# ============================================================
 
 
 @pytest.fixture
@@ -158,11 +149,6 @@ def test_stop_releases_disk_fd(disk_image: str, mem_read, mem_write):
     vblk.stop()
 
 
-# ============================================================
-#  辅助: MMIO 读写快捷方法
-# ============================================================
-
-
 def _mmio_read(vblk: VirtIOBlock, offset: int) -> int:
     return int.from_bytes(vblk.read(offset, 4), "little")
 
@@ -177,11 +163,6 @@ def _mmio_write64(
     """写入 64-bit 值到一对 32-bit MMIO 寄存器."""
     _mmio_write(vblk, lo_off, mask32(val))
     _mmio_write(vblk, hi_off, (val >> 32) & 0xFFFF_FFFF)
-
-
-# ============================================================
-#  辅助: virtqueue 构建
-# ============================================================
 
 
 def _setup_virtqueue(
@@ -357,11 +338,6 @@ def _configure_queue(
     _mmio_write(vblk, VIRTIO_MMIO_QUEUE_READY, 1)
 
 
-# ============================================================
-#  Tests: MMIO 寄存器
-# ============================================================
-
-
 class TestMmioRegisters:
     """MMIO 寄存器读写测试."""
 
@@ -499,11 +475,6 @@ class TestConfigSpace:
         assert capacity >= 1  # 至少 1 个扇区 (512 bytes)
 
 
-# ============================================================
-#  Tests: virtqueue 处理
-# ============================================================
-
-
 class TestVirtqueueProcessing:
     """virtqueue 描述符处理测试."""
 
@@ -582,7 +553,6 @@ class TestVirtqueueProcessing:
         status_pa = _make_gpa(0x5000)
         test_data = b"A" * 256 + b"B" * 256  # 512 bytes = 1 sector
 
-        # ---- 写 ----
         off = _to_offset(data_pa)
         guest_ram[off : off + len(test_data)] = test_data
 
@@ -598,7 +568,6 @@ class TestVirtqueueProcessing:
         status_off = _to_offset(status_pa)
         assert guest_ram[status_off] == VIRTIO_BLK_S_OK
 
-        # ---- 读 ----
         # 清零 data buffer
         guest_ram[off : off + VIRTIO_BLK_SECTOR_SIZE] = (
             b"\x00" * VIRTIO_BLK_SECTOR_SIZE
@@ -1129,11 +1098,6 @@ class TestReadOnly:
         _submit_avail(vblk, guest_ram)
         assert guest_ram[_to_offset(status_pa)] == VIRTIO_BLK_S_OK
         assert os.path.getsize(disk_image) == 0
-
-
-# ============================================================
-#  描述符链遍历的有界性 (virtio-mmio 传输层)
-# ============================================================
 
 
 class TestDescriptorChainBounds:

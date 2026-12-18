@@ -7,7 +7,17 @@ from __future__ import annotations
 
 import pytest
 
-from pyremu.crypto import generate_token, parse_token, verify_token
+from pyremu.crypto import (
+    blake2s_hex,
+    generate_token,
+    hash_bytes,
+    hash_hex,
+    parse_token,
+    secure_bytes,
+    secure_hex,
+    sha256_hex,
+    verify_token,
+)
 from pyremu.crypto.token import TOKEN_LEN
 
 
@@ -16,12 +26,10 @@ class TestGenerateToken:
         token = generate_token()
         assert len(token) == TOKEN_LEN * 2
         assert len(bytes.fromhex(token)) == TOKEN_LEN
+        assert len(generate_token(8)) == 16
 
     def test_tokens_differ(self):
         assert generate_token() != generate_token()
-
-    def test_requested_length(self):
-        assert len(generate_token(8)) == 16
 
     def test_non_positive_length_rejected(self):
         with pytest.raises(ValueError):
@@ -49,19 +57,44 @@ class TestParseToken:
 
 
 class TestVerifyToken:
-    def test_matching_bytes(self):
-        assert verify_token(b"\x01\x02", b"\x01\x02")
+    @pytest.mark.parametrize(
+        "inp, exp",
+        [
+            (b"\x01\x02", b"\x01\x02"),
+            (b"\x01\x02", "0102"),
+        ],
+    )
+    def test_ok_side(self, inp: bytes, exp: bytes | str):
+        assert verify_token(inp, exp)
 
-    def test_matching_text(self):
-        assert verify_token(b"\x01\x02", "0102")
+    @pytest.mark.parametrize(
+        "inp, exp",
+        [
+            (b"\x01\x02", b"\x01\x03"),
+            (b"\x01\x02", "0103"),
+            (b"\x01", b"\x01\x00"),
+            (b"\x01\x02", "01"),
+            (b"\x01", "not-hex"),
+        ],
+    )
+    def test_fail_side(self, inp: bytes, exp: bytes | str):
+        assert not verify_token(inp, exp)
 
-    def test_different_values(self):
-        assert not verify_token(b"\x01\x02", b"\x01\x03")
-        assert not verify_token(b"\x01\x02", "0103")
 
-    def test_different_lengths(self):
-        assert not verify_token(b"\x01", b"\x01\x00")
-        assert not verify_token(b"\x01\x02", "01")
+class TestHashAndRandom:
+    def test_hash_hex_matches_known_values(self) -> None:
+        assert sha256_hex(b"abc") == (
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        assert hash_hex("abc") == sha256_hex(b"abc")
+        assert blake2s_hex("abc", 8) == "972e9d2cd6de6402"
+        assert hash_bytes("abc", "sha256", 4) == bytes.fromhex("ba7816bf")
 
-    def test_malformed_text(self):
-        assert not verify_token(b"\x01", "not-hex")
+    def test_secure_random_lengths_and_validation(self) -> None:
+        assert len(secure_bytes(0)) == 0
+        assert len(secure_bytes(16)) == 16
+        assert len(secure_hex(8)) == 16
+        with pytest.raises(ValueError):
+            secure_bytes(-1)
+        with pytest.raises(ValueError):
+            secure_hex(0)

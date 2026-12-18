@@ -5,7 +5,7 @@
 ## Context
 
 目前唯一的前端是 rvdbg: 基于 prompt_toolkit 与 rich 的 REPL, 全部呈现逻辑位于
-[pyremu/debug/](../pyremu/debug/), 由操作类组合为 `Debugger`.
+[pyremu/debug/](../../pyremu/debug/), 由操作类组合为 `Debugger`.
 `Emulator` 是纯执行引擎, 不承担 I/O 与界面.
 
 图形界面的用途是把寄存器、内存、反汇编、断点、栈回溯、TLB 与 L2 缓存、设备映射
@@ -38,7 +38,7 @@
   刷新必须合并, 采样不得进入引擎热路径.
 - 运行控制复用既有的停止标志、唤醒事件与 WFI 等待路径; GUI 不直接改写 hart
   状态, 暂停点在指令边界或陷态边界.
-- 终端: [termio/bridge.py](../pyremu/termio/bridge.py) 当前绑定宿主 stdin/stdout,
+- 终端: [termio/bridge.py](../../pyremu/termio/bridge.py) 当前绑定宿主 stdin/stdout,
   且同一时刻只能有一个实例. 改为可注入的输入源与输出汇: 宿主后端保持现状,
   GUI 后端写入环形缓冲区并按窗口焦点转发键盘输入.
 - 持久化: `QSettings` 保存窗口布局、最近打开的文件与平台配置路径, 不写项目内
@@ -46,7 +46,7 @@
 
 ## 前置改动
 
-1. 从 [pyremu/debug/](../pyremu/debug/) 抽出与呈现无关的会话门面: 装载固件与
+1. 从 [pyremu/debug/](../../pyremu/debug/) 抽出与呈现无关的会话门面: 装载固件与
    平台配置、单步/连续/暂停/复位、快照与回滚、只读查询 (寄存器、内存、反汇编、
    符号、栈、TLB、缓存、设备). rvdbg 的命令层改为调用该门面, 命令字符串解析仍
    留在 rvdbg; GUI 调用同一门面.

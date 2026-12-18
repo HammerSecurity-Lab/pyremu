@@ -81,13 +81,16 @@ def ror32(val: int, shamt: int) -> int:
 
 
 def sext(val: int, bits: int) -> int:
-    """Sign-extend *val* from *bits* width to a canonical 64-bit unsigned
-    Python int.
+    """
+    Sign-extend *val* from *bits* width to a
+    canonical 64-bit unsigned Python int.
 
-    Python's arbitrary-precision integers behave differently from finite-width
-    hardware in bitwise operations (|, &, ^, <<, >>) when values are negative.
-    Canonicalizing to [0, 2^64) ensures consistent behaviour regardless of
-    whether the value was built via sign-extend, zero-extend, or arithmetic.
+    Python's arbitrary-precision integers behave differently from
+    finite-width hardware in bitwise operations (|, &, ^, <<, >>)
+    when values are negative.
+    Canonicalizing to [0, 2^64) ensures consistent behaviour
+    regardless of whether the value was built via sign-extend,
+    zero-extend, or arithmetic.
     """
     sign_bit = 1 << (bits - 1)
     result = (val & (sign_bit - 1)) - (val & sign_bit)
@@ -117,7 +120,8 @@ def sext32(val: int) -> int:
 
 
 def sint64(val: int) -> int:
-    """把 64 位无符号值按二进制补码解释为有符号整数, 取值范围 [-2^63, 2^63).
+    """
+    把 64 位无符号值按二进制补码解释为有符号整数, 取值范围 [-2^63, 2^63).
 
     有符号比较、算术右移与有符号乘法的取高位都要先取得该解释, 与 ``mask64``
     互为反向操作。

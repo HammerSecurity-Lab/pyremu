@@ -96,5 +96,13 @@ class FeedbackPolicy(PolicyHooks):
                 break
         self._duplicates = 0
 
+    def to_json(self) -> dict:
+        return {
+            "mode": "feedback",
+            "switch_after": self._switch_after,
+            "current_index": self._current,
+            "seeds": [seed.to_json() for seed in self._seeds],
+        }
+
 
 __all__ = ["FeedbackPolicy"]

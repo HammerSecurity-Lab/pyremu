@@ -3,7 +3,7 @@
 //! 布局与固件的 `struct sittim_boot_args` 一致. CREATE 把实例写在飞地数据类的
 //! 起点, 即映像基址加一个 2 MiB 分区, 只经 a0 交出该地址.
 
-use crate::constants::CHUNK_2M_SIZE;
+use crate::consts::CHUNK_2M_SIZE;
 
 #[repr(C)]
 pub struct BootArgs {

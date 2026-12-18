@@ -293,11 +293,31 @@ class BrokerServer:
                 reorder_window=config.reorder_window,
             )
         )
-        writer = _open_log(config, names)
+        writer = self._open_log(names)
         try:
             self._pump(link, links, writer, len(names))
         finally:
             self._finish(link, writer)
+
+    def _open_log(
+        self,
+        names: tuple[str, ...],
+    ) -> EventLogWriter | None:
+        config = self.config
+        if config.log_path is None:
+            return None
+        return EventLogWriter(
+            config.log_path,
+            run_id=config.run_id or f"run-{int(time.time())}",
+            policy_seed=config.policy_seed,
+            variant=config.variant,
+            profile=config.profile,
+            capture=config.capture,
+            endpoints={
+                names[0]: {"name": names[0]},
+                names[1]: {"name": names[1]},
+            },
+        )
 
     def _pump(
         self,
@@ -438,23 +458,3 @@ class BrokerServer:
             and self._incoming.empty()
             and link.view().in_flight == 0
         )
-
-
-def _open_log(
-    config: BrokerConfig,
-    names: tuple[str, ...],
-) -> EventLogWriter | None:
-    if config.log_path is None:
-        return None
-    return EventLogWriter(
-        config.log_path,
-        run_id=config.run_id or f"run-{int(time.time())}",
-        policy_seed=config.policy_seed,
-        variant=config.variant,
-        profile=config.profile,
-        capture=config.capture,
-        endpoints={
-            names[0]: {"name": names[0]},
-            names[1]: {"name": names[1]},
-        },
-    )

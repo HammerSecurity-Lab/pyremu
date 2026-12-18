@@ -99,10 +99,6 @@ class L2Cache(CacheBase):
         self._line_mask = line_size - 1  # 缓存内偏移掩码 (63)
         self._set_mask = self._num_sets - 1  # 组索引掩码
 
-    # ----------------------------------------------------------
-    #  CacheBase 抽象方法实现
-    # ----------------------------------------------------------
-
     def _make_line(self) -> L2CacheLine:
         return L2CacheLine()
 
@@ -133,10 +129,6 @@ class L2Cache(CacheBase):
     def _invalidate(self, entry: CacheLineBase) -> None:
         entry.mesi = MESIState.INVALID  # type: ignore[attr-defined]
 
-    # ----------------------------------------------------------
-    #  地址解析
-    # ----------------------------------------------------------
-
     def _addr_fields(self, addr: int) -> tuple:
         """将物理地址分解为 (tag, set_index, offset).
 
@@ -148,10 +140,6 @@ class L2Cache(CacheBase):
         set_index = (addr >> self._line_shift) & self._set_mask
         tag = addr >> self._line_shift
         return tag, set_index, offset
-
-    # ----------------------------------------------------------
-    #  缓存读写
-    # ----------------------------------------------------------
 
     def read(self, addr: int, size: int) -> bytes:
         """从 L2 缓存读取数据。未命中则从 RAM 加载整行。
@@ -398,10 +386,6 @@ class L2Cache(CacheBase):
             oldest_time = e.last_access
             oldest_idx = i
         return oldest_idx
-
-    # ----------------------------------------------------------
-    #  总线接口: 供 Bus 调用
-    # ----------------------------------------------------------
 
     def bus_read(self, addr: int, size: int) -> bytes:
         """Bus 读接口: L2 缓存读取, 未命中时透传 RAM."""

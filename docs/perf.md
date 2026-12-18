@@ -1,14 +1,14 @@
 # 模拟器性能现状
 
 本文记录当前模拟器在宿主侧的开销分布与主要瓶颈, 数据由
-[tools/perf_profile.py](../tools/perf_profile.py) 在进程内采集. 结果随代码与
+[tools/run/perf_profile.py](../tools/run/perf_profile.py) 在进程内采集. 结果随代码与
 宿主负载变化, 更新本文件时同时更新测量日期与构造.
 
 ## 测量方法
 
 为获取调用栈，需要在root权限下通过`sysctl kernel.perf_event_paranoid=1`设置操作系统的性能统计功能。
 
-- `tools/perf_profile.py` 的 `measure(emu, config)` 是上下文管理器: 进入时把
+- `tools/run/perf_profile.py` 的 `measure(emu, config)` 是上下文管理器: 进入时把
   perf 附加到本进程, 退出时写 `summary.txt` 并打印线程占用、共享对象占用与
   自身占用分布. 采样要求 `perf_event_paranoid` 不大于 2; 2026-12-09 的采样
   在将其置为 1 之后进行.

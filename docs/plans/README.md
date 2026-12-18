@@ -24,7 +24,7 @@
 | 计划一 | 代码内使用者可见字符串的国际化 | 搁置, [01-internationalization.md](01-internationalization.md) |
 | 计划二 | `pyremu/lib` 内与项目规范相悖的注释重写 | 实现中, 第一批已改, [02-native-comment-rewrite.md](02-native-comment-rewrite.md) |
 | 计划三 | 依芯片设备树配置模拟器、总线补充与客机输出串行化 | 实现中, 待手工复核, [03-chip-dts-platform.md](03-chip-dts-platform.md) |
-| 计划四 | H 扩展、两阶段地址翻译与 RISC-V IOMMU | 待确认, [04-hypervisor-extension.md](04-hypervisor-extension.md) |
+| 计划四 | H 扩展、两阶段地址翻译与 RISC-V IOMMU | 部分实现, Python 两阶段翻译与 PCIe 基础已落地, [04-hypervisor-extension.md](04-hypervisor-extension.md) |
 | 计划五 | 远程调试 | 实现中, crypto 与 sock 帧/安全已实现, [05-remote-debugging.md](05-remote-debugging.md) |
 | 计划六 | 多串口支持 | 待确认, [06-multi-uart.md](06-multi-uart.md) |
 | 计划七 | 生物特征设备的驱动与用户态接口 | 待确认, [07-biometric-devices.md](07-biometric-devices.md) |
@@ -36,4 +36,3 @@
 | 计划十三 | 运行期间将内存数据流恢复为递归定义结构化表示 | 搁置, [13-mem-deserializer.md](13-mem-deserializer.md) |
 | 计划十四 | 跨操作系统的 termio | 搁置, [14-cross-os-termio.md](14-cross-os-termio.md) |
 | 计划十五 | 与网络设备无关的协议逻辑测试框架 | 实现中, 帧级模型与 BLE 已实现, [15-network-protocol-testing/](15-network-protocol-testing/README.md) |
-| 计划十六 | 精确设备地址空间定义与 SR-IOV | 待确认, [16-address-space-and-sriov.md](16-address-space-and-sriov.md) |

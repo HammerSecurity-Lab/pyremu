@@ -6,7 +6,7 @@
 //! 描述块由模块的链接脚本以段内数据命令生成; 各字段是同一份链接
 //! 内各段地址的差值, 故不产生重定位项, 映像在扩展模块虚拟地址空间内的任何地址都给出相同取值。
 
-use crate::constants::{PAGE_SIZE, SIG_LEN};
+use crate::consts::{PAGE_SIZE, SIG_LEN};
 use crate::prim::arith::align_up;
 
 /// 描述块的字节数, 也是模块入口偏移的下界。
@@ -79,7 +79,10 @@ pub enum DescError {
 /// 各字段按小端读出。核对通过时返回的 `data_class_off` 等于取入方按交付字节数算出的可执
 /// 行部分长度: 映像本体字节数与交付字节数的等式、`data_class_off` 与映像本体按页取整的
 /// 等式, 两项合起来给出这一结论。
-pub fn parse_image_desc(bytes: &[u8], slot_size: u64) -> Result<ModuleImageDesc, DescError> {
+pub fn parse_image_desc(
+	bytes: &[u8],
+	slot_size: u64,
+) -> Result<ModuleImageDesc, DescError> {
 	if bytes.len() < IMAGE_DESC_LEN {
 		return Err(DescError::BadMagic);
 	}
@@ -124,7 +127,9 @@ pub fn parse_image_desc(bytes: &[u8], slot_size: u64) -> Result<ModuleImageDesc,
 	if desc.entry % 4 != 0 {
 		return Err(DescError::EntryMisaligned);
 	}
-	if (desc.entry as u64) < (IMAGE_DESC_LEN as u64) || (desc.entry as u64) >= data_class_off {
+	if (desc.entry as u64) < (IMAGE_DESC_LEN as u64)
+		|| (desc.entry as u64) >= data_class_off
+	{
 		return Err(DescError::EntryOutOfRange);
 	}
 	if data_class_off + (desc.bss_size as u64) > slot_size {
@@ -139,7 +144,7 @@ pub fn parse_image_desc(bytes: &[u8], slot_size: u64) -> Result<ModuleImageDesc,
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::constants::CHUNK_2M_SIZE;
+	use crate::consts::CHUNK_2M_SIZE;
 
 	/// 一份可接受的映像: 描述块之后是映像本体, 末尾一个签名。
 	const BODY_LEN: u32 = 0x80;
@@ -171,7 +176,8 @@ mod tests {
 	#[test]
 	fn test_parse_accepts_a_well_formed_image() {
 		let bytes = image_with(ENTRY, BODY_LEN, PAGE_SIZE as u32, 0x40);
-		let desc = parse_image_desc(&bytes, CHUNK_2M_SIZE).expect("well formed image");
+		let desc =
+			parse_image_desc(&bytes, CHUNK_2M_SIZE).expect("well formed image");
 		assert_eq!(desc.magic, IMAGE_DESC_MAGIC);
 		assert_eq!(desc.abi_version, IMAGE_DESC_ABI_VERSION);
 		assert_eq!(desc.entry, ENTRY);
@@ -280,7 +286,8 @@ mod tests {
 	/// 静态数据越出模块槽位即拒绝, 边界取值取越出与正好放下两种。
 	#[test]
 	fn test_parse_rejects_static_data_beyond_the_slot() {
-		let bytes = image_with(ENTRY, BODY_LEN, PAGE_SIZE as u32, CHUNK_2M_SIZE as u32);
+		let bytes =
+			image_with(ENTRY, BODY_LEN, PAGE_SIZE as u32, CHUNK_2M_SIZE as u32);
 		assert_eq!(
 			parse_image_desc(&bytes, CHUNK_2M_SIZE),
 			Err(DescError::StaticDataTooLarge)

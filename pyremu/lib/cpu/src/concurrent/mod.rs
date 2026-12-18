@@ -25,6 +25,8 @@ use crate::ffi::{
 	FfiBpCtx, FfiClintCtx, FfiDevicesCtx, FfiExtIrqCtx, FfiHartCtx, FfiInterruptCtx,
 	FfiMemCtx, FfiTlbCtx, FfiWatchdogCtx, InstrToBeExec, FFI_DEV_KIND_WATCHDOG,
 };
+#[cfg(feature = "trace")]
+use crate::hook::HookCtx;
 use crate::shared::{IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx};
 use crate::state::HartState;
 
@@ -234,7 +236,7 @@ pub unsafe extern "C" fn run_parallel(
 	let instr_ref_num: Box<[u64]> = (0..harts_num)
 		.map(|hid| unsafe { (*states.add(hid as usize)).total_instrs })
 		.collect();
-	let module = Arc::new(ModuleState::new(
+	let module = ModuleState::new(
 		harts_num,
 		active,
 		init_flush_cnt,
@@ -242,7 +244,16 @@ pub unsafe extern "C" fn run_parallel(
 		is_flush_cnt_persistent,
 		unsafe { *clint_raw.mtime },
 		instr_ref_num,
-	));
+	);
+	#[cfg(feature = "trace")]
+	let module = {
+		let mut module = module;
+		if !hart.hook.is_null() {
+			module.set_hook(unsafe { HookCtx::from_ffi(hart.hook) });
+		}
+		module
+	};
+	let module = Arc::new(module);
 	cc_clint
 		.harts
 		.msip_pending

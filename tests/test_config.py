@@ -17,12 +17,16 @@ import pytest
 
 from pyremu import configs_gen
 from pyremu.check_configs import (
+    AddrSpaceKind,
     check_limits,
     check_reserved_ranges,
+    DevAddrAttrs,
+    DevAddrSpace,
     DevRange,
     MAX_PMP_ENTRIES,
     parse_dev_range,
     RANGE_LIMIT,
+    validate_addr_spaces,
 )
 from pyremu.configs_aux import (
     cfg_bool,
@@ -34,7 +38,9 @@ from pyremu.configs_aux import (
 )
 from pyremu.platform import (
     DeviceExposure,
+    DeviceKind,
     IrqDomain,
+    MmioSlot,
     PeripheralConfig,
     PlatformConfig,
 )
@@ -383,6 +389,46 @@ class TestMmioSlots:
         assert periph.slot_named("net0").irq == 9
         assert periph.slot_named("net1") == net1_before
 
+    def test_slot_kind_is_validated_and_typed(self):
+        slot = MmioSlot(
+            name="net0",
+            kind="virtio_net",
+            base=0x1000_7000,
+            size=0x200,
+            options=(
+                ("mac", b"\x02\x00\x00\x00\x00\x01"),
+                ("eiid", "7"),
+            ),
+        )
+        assert slot.kind is DeviceKind.VIRTIO_NET
+        assert slot.to_dict()["kind"] == "virtio_net"
+        assert slot.bytes_option("mac", 6) == b"\x02\x00\x00\x00\x00\x01"
+        assert slot.int_option("eiid") == 7
+        with pytest.raises(ValueError):
+            MmioSlot(
+                name="bad",
+                kind="not_a_device",
+                base=0x1000,
+                size=0x1000,
+            )
+        with pytest.raises(ValueError, match="缺少 kind"):
+            MmioSlot.from_dict({"name": "bad", "base": 0, "size": 0x1000})
+
+    def test_slot_option_accessors_validate_types(self):
+        slot = MmioSlot(
+            name="net0",
+            kind=DeviceKind.VIRTIO_NET,
+            base=0x1000_7000,
+            size=0x200,
+            options=(("mac", b"\x01\x02"), ("model", 3)),
+        )
+        with pytest.raises(ValueError, match="6 字节"):
+            slot.bytes_option("mac", 6)
+        with pytest.raises(ValueError, match="字符串"):
+            slot.str_option("model")
+        assert slot.bytes_option("missing", 6) is None
+        assert slot.int_option("missing", 42) == 42
+
     def test_slots_deserialize_from_dict(self):
         """配置字典中的槽位表转为 MmioSlot, 枚举与选项一并转换."""
         cfg = PlatformConfig.from_dict(
@@ -395,6 +441,12 @@ class TestMmioSlots:
                             "base": 0x1000_7000,
                             "size": 0x200,
                             "irq": 2,
+                            "attrs": {
+                                "is_prefetchable": True,
+                                "is_cacheable": False,
+                                "is_firmware_only": True,
+                                "device_id": 42,
+                            },
                             "options": [["mac", [2, 0, 0, 0, 0, 1]]],
                         }
                     ]
@@ -405,7 +457,159 @@ class TestMmioSlots:
         slot = cfg.periph.slot_named("net0")
         assert slot.irq_domain is IrqDomain.SUPERVISOR
         assert slot.exposure is DeviceExposure.GUEST
+        assert slot.attrs == DevAddrAttrs(
+            is_prefetchable=True,
+            is_firmware_only=True,
+            device_id=42,
+        )
+        assert not slot.is_guest_visible
         assert slot.option("mac") == bytes((2, 0, 0, 0, 0, 1))
+
+
+class TestDevAddrSpace:
+    """设备地址空间的属性、对齐与集合校验."""
+
+    def test_default_config_exposes_address_spaces(self) -> None:
+        cfg = PlatformConfig()
+        spaces = cfg.addr_spaces()
+        by_name = {space.name: space for space in spaces}
+        assert by_name["ram"].kind is AddrSpaceKind.MAIN_MEMORY
+        assert by_name["ram"].attrs.is_cacheable
+        assert by_name["rom"].kind is AddrSpaceKind.BOOT_ROM
+        assert by_name["uart"].kind is AddrSpaceKind.PLATFORM_MMIO
+        assert by_name["uart"].owner == "uart"
+        assert all(
+            left.end <= right.base_addr
+            for left, right in zip(spaces, spaces[1:])
+        )
+
+    def test_pcie_slot_uses_ecam_kind_and_slot_attrs(self) -> None:
+        cfg = PlatformConfig.from_dict(
+            {
+                "periph": {
+                    "slots": [
+                        {
+                            "name": "pcie",
+                            "kind": "pci_host_bridge",
+                            "base": 0x3000_0000,
+                            "size": 0x10_0000,
+                            "align": 0x10_0000,
+                            "attrs": {
+                                "is_prefetchable": True,
+                                "device_id": 7,
+                            },
+                        }
+                    ]
+                }
+            }
+        )
+        space = next(item for item in cfg.addr_spaces() if item.name == "pcie")
+        assert space.kind is AddrSpaceKind.PCIE_ECAM
+        assert space.owner == "pci_host_bridge"
+        assert space.attrs.is_prefetchable
+        assert space.attrs.device_id == 7
+
+    def test_validation_rejects_overlap_and_misalignment(self) -> None:
+        base = DevAddrSpace(
+            "ram",
+            AddrSpaceKind.MAIN_MEMORY,
+            0x8000_0000,
+            0x1000,
+        )
+        overlap = DevAddrSpace(
+            "uart",
+            AddrSpaceKind.PLATFORM_MMIO,
+            0x8000_0000,
+            0x1000,
+        )
+        with pytest.raises(ValueError, match="重叠"):
+            validate_addr_spaces((base, overlap))
+        with pytest.raises(ValueError, match="未按"):
+            validate_addr_spaces(
+                (
+                    DevAddrSpace(
+                        "misaligned",
+                        AddrSpaceKind.PLATFORM_MMIO,
+                        0x1000_0001,
+                        0x1000,
+                    ),
+                )
+            )
+        with pytest.raises(ValueError, match="字节数须为正数"):
+            validate_addr_spaces(
+                (
+                    DevAddrSpace(
+                        "empty",
+                        AddrSpaceKind.PLATFORM_MMIO,
+                        0x1000_0000,
+                        0,
+                    ),
+                )
+            )
+        with pytest.raises(ValueError, match="重复"):
+            validate_addr_spaces(
+                (
+                    DevAddrSpace(
+                        "same",
+                        AddrSpaceKind.PLATFORM_MMIO,
+                        0x1000_0000,
+                        0x1000,
+                    ),
+                    DevAddrSpace(
+                        "same",
+                        AddrSpaceKind.PLATFORM_MMIO,
+                        0x2000_0000,
+                        0x1000,
+                    ),
+                )
+            )
+
+    def test_validation_checks_pmp_pcie_bar_and_msix_rules(self) -> None:
+        with pytest.raises(ValueError, match="2 的幂"):
+            validate_addr_spaces(
+                (
+                    DevAddrSpace(
+                        "pmp",
+                        AddrSpaceKind.PLATFORM_MMIO,
+                        0x1000_0000,
+                        0x3000,
+                        attrs=DevAddrAttrs(is_pmp_coverable=True),
+                    ),
+                )
+            )
+        with pytest.raises(ValueError, match="PCIe BAR"):
+            validate_addr_spaces(
+                (
+                    DevAddrSpace(
+                        "bar",
+                        AddrSpaceKind.PCIE_BAR,
+                        0x1000_0000,
+                        0x3000,
+                    ),
+                )
+            )
+        with pytest.raises(ValueError, match="MSI-X 表"):
+            validate_addr_spaces(
+                (
+                    DevAddrSpace(
+                        "msix",
+                        AddrSpaceKind.MSIX_TABLE,
+                        0x1000_0000,
+                        24,
+                    ),
+                )
+            )
+        with pytest.raises(ValueError, match="MSI-X 挂起位数组"):
+            validate_addr_spaces(
+                (
+                    DevAddrSpace(
+                        "pba",
+                        AddrSpaceKind.MSIX_PBA,
+                        0x1000_0000,
+                        4,
+                    ),
+                )
+            )
 
 
 class TestForceConfig:

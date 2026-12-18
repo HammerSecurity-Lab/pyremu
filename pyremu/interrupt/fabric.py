@@ -91,6 +91,7 @@ class InterruptFabric:
                 kick=kick,
                 wake=wake,
             ),
+            geilen=p.imsic_geilen,
         )
         aplic = APLIC(imsic=imsic, base_addr=p.aplic_s_base, irqs_num=128)
         sink.set_fallback(aplic)
@@ -108,9 +109,7 @@ class InterruptFabric:
                     and slot.irq
                     and slot.irq_domain is IrqDomain.MACHINE
                 ):
-                    eiid = slot.option("eiid", IID_EXT_MIN)
-                    if not isinstance(eiid, int):
-                        raise ValueError(f"槽位 {slot.name} 的 eiid 须为整数")
+                    eiid = slot.int_option("eiid", IID_EXT_MIN)
                     aplic_m.bind_source(slot.irq, 0, eiid)
                     sink.bind(slot.irq, aplic_m)
         return cls(

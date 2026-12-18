@@ -13,7 +13,7 @@
 //! 改为已到期并保留, 直到所属系统调用经 [reset] 复位为空闲; 系统调用被唤醒后重新执行时按
 //! [is_expired] 取回该结果, 并按同一截止时刻继续等待, 不重新计一段完整的时长。
 
-use crate::constants::TIMER_FREQ;
+use crate::consts::TIMER_FREQ;
 use crate::csr;
 
 use super::thread;

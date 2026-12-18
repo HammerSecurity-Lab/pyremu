@@ -38,8 +38,8 @@ mod fdtable;
 #[path = "../src/syscall/fs/mod.rs"]
 mod fs;
 
-#[path = "../src/constants.rs"]
-mod constants;
+#[path = "../src/consts.rs"]
+mod consts;
 
 #[path = "../src/syscall/concurrency/timer.rs"]
 pub mod timer;

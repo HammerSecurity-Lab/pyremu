@@ -91,9 +91,10 @@ def bind_functions(
     签名条目由 ``defs_gen.py`` 给出, 该生成物取自 Rust 侧 LLVM IR 的 DI 元数据.
     """
     for name, restype, argtypes in entries:
-        fn = getattr(lib, name)
+        fn = lib[name]
         fn.argtypes = list(argtypes)
         fn.restype = restype
+        lib.__dict__[name] = fn
 
 
 try:
@@ -111,14 +112,9 @@ except OSError as exc:
     _lib = None
 
 
-def __getattr__(name: str):
-    """生成的结构体类由 defs_gen 转出, 本模块不逐名登记."""
-    try:
-        return getattr(defs_gen, name)
-    except AttributeError:
-        raise AttributeError(
-            f"module {__name__!r} has no attribute {name!r}"
-        ) from None
+for _struct_name in defs_gen.STRUCTS:
+    globals()[_struct_name] = defs_gen.__dict__[_struct_name]
+del _struct_name
 
 
 def native_available() -> bool:

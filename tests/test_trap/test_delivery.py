@@ -12,7 +12,7 @@ from pyremu.core.priv_defs import (
     MSTATUS_MIE,
     MSTATUS_SIE,
 )
-from pyremu.core.trap_def import TrapType
+from pyremu.core.trap_def import TrapInfo, TrapType
 from pyremu.emu.hart import Hart
 from pyremu.emulator import Emulator
 from pyremu.interrupt.clint import CLINT
@@ -39,7 +39,7 @@ class TestTakeTrap:
 
     def test_take_trap_saves_context(self, hart):
         """异常触发后 mepc/mcause/mtval/mstatus 应正确保存."""
-        hart.deliver_trap(TrapType.IllInstr, tval=0xDEAD, is_interrupt=False)
+        hart.deliver_trap(TrapType.IllInstr, tval=0xDEAD)
 
         assert hart.mepc_val == 0x1000, "mepc 应保存触发异常的 PC"
         assert hart.mcause_val == 2, "mcause 应为 IllInstr 编码 2"
@@ -52,13 +52,15 @@ class TestTakeTrap:
     def test_take_trap_jumps_to_mtvec_direct(self, hart):
         """直接模式: PC 应跳转到 mtvec.BASE."""
         hart.csrs["mtvec"].val = 0xC0000000  # MODE=0 (direct)
-        hart.deliver_trap(TrapType.Breakpoint, is_interrupt=False)
+        hart.deliver_trap(TrapType.Breakpoint)
         assert hart.pc == 0xC0000000, "直接模式应跳转到 mtvec BASE"
 
     def test_take_trap_jumps_to_mtvec_vectored(self, hart):
         """向量模式 + 中断: PC = BASE + 4 * code."""
         hart.csrs["mtvec"].val = 0xC0000001  # MODE=1 (vectored)
-        hart.deliver_trap(TrapType.SmodeTimerInterrupt, is_interrupt=True)
+        hart.deliver_trap(
+            TrapType.SmodeTimerInterrupt, info=TrapInfo(is_interrupt=True)
+        )
         # SmodeTimerInterrupt code = 5
         expected_pc = 0xC0000000 + 4 * 5
         assert hart.pc == expected_pc, (
@@ -68,13 +70,13 @@ class TestTakeTrap:
     def test_take_trap_vectored_ignored_for_exception(self, hart):
         """向量模式对异常不生效, 仍使用直接模式."""
         hart.csrs["mtvec"].val = 0xC0000001
-        hart.deliver_trap(TrapType.IllInstr, is_interrupt=False)
+        hart.deliver_trap(TrapType.IllInstr)
         assert hart.pc == 0xC0000000, "异常在向量模式下仍应使用直接模式"
 
     def test_take_trap_switches_to_m_mode(self, hart):
         """trap 后应切换到 M 模式."""
         hart.mode = RiscvMode.U
-        hart.deliver_trap(TrapType.EcallFromUmode, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromUmode)
         assert hart.mode == RiscvMode.M, "trap 后应进入 M 模式"
 
 
@@ -88,7 +90,7 @@ class TestTakeTrapResolution:
         hart.mstatus_val = 0
         # _take_trap 由 TrapHandler mixin 提供, 不应抛 NotImplementedError
         try:
-            hart.deliver_trap(TrapType.IllInstr, tval=0x42, is_interrupt=False)
+            hart.deliver_trap(TrapType.IllInstr, tval=0x42)
         except NotImplementedError:
             pytest.fail("Hart._take_trap 应由 TrapHandler mixin 提供实现")
         assert hart.mcause_val == 2
@@ -128,13 +130,11 @@ class TestTrapDelegation:
         hart.mode = RiscvMode.M
         return hart
 
-    # ---- Exception delegation ----
-
     def test_medeleg_ecall_u_to_s(self, hart):
         """medeleg[8]=1: U 模式 ecall 委派到 S 模式."""
         hart.csrs["medeleg"].val = 1 << 8
         hart.mode = RiscvMode.U
-        hart.deliver_trap(TrapType.EcallFromUmode, tval=0, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromUmode, tval=0)
 
         assert hart.pc == 0x80004000, "委派后应跳转到 stvec"
         assert hart.mode == RiscvMode.S, "应进入 S 模式"
@@ -146,7 +146,7 @@ class TestTrapDelegation:
         """即使 medeleg 已设置, M 模式下永不委派."""
         hart.csrs["medeleg"].val = 1 << 8
         hart.mode = RiscvMode.M
-        hart.deliver_trap(TrapType.EcallFromUmode, tval=0, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromUmode, tval=0)
 
         assert hart.pc == 0x80000000, "应走 mtvec"
         assert hart.mode == RiscvMode.M
@@ -157,21 +157,21 @@ class TestTrapDelegation:
         """medeleg[2]=1: 非法指令异常委派到 S 模式."""
         hart.csrs["medeleg"].val = 1 << 2
         hart.mode = RiscvMode.U
-        hart.deliver_trap(TrapType.IllInstr, tval=0xBAD, is_interrupt=False)
+        hart.deliver_trap(TrapType.IllInstr, tval=0xBAD)
 
         assert hart.pc == 0x80004000
         assert hart.mode == RiscvMode.S
         assert hart.scause_val == 2
         assert hart.stval_val == 0xBAD
 
-    # ---- Interrupt delegation ----
-
     def test_mideleg_timer_to_s(self, hart):
         """mideleg[5]=1: 定时器中断委派到 S 模式."""
         hart.csrs["mideleg"].val = 1 << 5
         hart.mode = RiscvMode.U
         hart.deliver_trap(
-            TrapType.SmodeTimerInterrupt, tval=0, is_interrupt=True
+            TrapType.SmodeTimerInterrupt,
+            tval=0,
+            info=TrapInfo(is_interrupt=True),
         )
 
         assert hart.pc == 0x80004000
@@ -186,20 +186,20 @@ class TestTrapDelegation:
         """mideleg=0: 中断照旧进入 M 模式."""
         hart.mode = RiscvMode.U
         hart.deliver_trap(
-            TrapType.SmodeTimerInterrupt, tval=0, is_interrupt=True
+            TrapType.SmodeTimerInterrupt,
+            tval=0,
+            info=TrapInfo(is_interrupt=True),
         )
 
         assert hart.pc == 0x80000000
         assert hart.mode == RiscvMode.M
         assert hart.mepc_val == 0x1000
 
-    # ---- mstatus S-level fields ----
-
     def test_delegated_trap_saves_spp(self, hart):
         """委派 trap 应将当前模式编码为 SPP."""
         hart.csrs["medeleg"].val = 1 << 8
         hart.mode = RiscvMode.U
-        hart.deliver_trap(TrapType.EcallFromUmode, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromUmode)
         assert hart.spp == RiscvMode.U
 
     def test_delegated_trap_clears_sie_sets_spie(self, hart):
@@ -207,7 +207,7 @@ class TestTrapDelegation:
         hart.csrs["medeleg"].val = 1 << 8
         hart.mode = RiscvMode.U
         hart.mstatus_val = MSTATUS_SIE
-        hart.deliver_trap(TrapType.EcallFromUmode, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromUmode)
 
         assert hart.sie is False, "进入 S 模式 trap 后 SIE 应为 0"
         assert hart.spie is True, "SPIE 应保存先前的 SIE=1"
@@ -217,11 +217,9 @@ class TestTrapDelegation:
         hart.csrs["medeleg"].val = 1 << 8
         hart.mode = RiscvMode.U
         hart.mstatus_val = 0  # SIE=0
-        hart.deliver_trap(TrapType.EcallFromUmode, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromUmode)
 
         assert hart.spie is False
-
-    # ---- SRET after delegated trap ----
 
     def test_sret_after_delegated_trap(self, hart):
         """委派 trap -> SRET 应恢复到原模式."""
@@ -229,21 +227,21 @@ class TestTrapDelegation:
         hart.mode = RiscvMode.U
         hart.pc = 0x4000
         hart.mstatus_val = MSTATUS_SIE  # SIE=1
-        hart.deliver_trap(TrapType.EcallFromUmode, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromUmode)
 
         hart.trap_sret()
         assert hart.pc == 0x4000
         assert hart.mode == RiscvMode.U
         assert hart.sie is True, "SRET 应恢复 SIE"
 
-    # ---- Vectored stvec ----
-
     def test_delegated_vector_stvec(self, hart):
         """委派中断 + stvec MODE=1: PC = BASE + 4*code."""
         hart.csrs["stvec"].val = 0xC0001001
         hart.csrs["mideleg"].val = 1 << 7  # delegate MTI (code=7)
         hart.mode = RiscvMode.U
-        hart.deliver_trap(TrapType.MmodeTimerInterrupt, is_interrupt=True)
+        hart.deliver_trap(
+            TrapType.MmodeTimerInterrupt, info=TrapInfo(is_interrupt=True)
+        )
 
         expected = 0xC0001000 + 4 * 7
         assert hart.pc == expected, f"应为 0x{expected:x}, 实际 0x{hart.pc:x}"
@@ -253,11 +251,9 @@ class TestTrapDelegation:
         hart.csrs["stvec"].val = 0xC0001001
         hart.csrs["medeleg"].val = 1 << 8
         hart.mode = RiscvMode.U
-        hart.deliver_trap(TrapType.EcallFromUmode, is_interrupt=False)
+        hart.deliver_trap(TrapType.EcallFromUmode)
 
         assert hart.pc == 0xC0001000, "异常不使用向量偏移"
-
-    # ---- check_pending_interrupts + CLINT + delegation ----
 
     def test_check_pending_msip_delegated_to_s(self, hart):
         """CLINT MSIP + mideleg[3]=1 -> 中断进入 S 模式."""
@@ -354,7 +350,7 @@ class TestNestedDelivery:
         hart.mode = RiscvMode.U
         hart.csrs["mideleg"].val = 1 << 7
         hart.deliver_trap_nested_enabled(
-            TrapType.MmodeTimerInterrupt, is_interrupt=True
+            TrapType.MmodeTimerInterrupt, info=TrapInfo(is_interrupt=True)
         )
         assert hart.mode is RiscvMode.S
         assert hart.scause_val == (1 << 63) | 7
@@ -386,14 +382,18 @@ class TestDeliveryBranches:
         hart.mode = RiscvMode.U
         hart.csrs["mideleg"].val = 1 << 1
         hart.update_hw_mip(1 << 1)
-        hart.deliver_trap(TrapType.SmodeSoftInterrupt, is_interrupt=True)
+        hart.deliver_trap(
+            TrapType.SmodeSoftInterrupt, info=TrapInfo(is_interrupt=True)
+        )
         assert hart.mip_val & (1 << 1)
         assert hart.scause_val == (1 << 63) | 1
 
     def test_msip_trap_preserves_pending_bit(self, hart):
         """投递不改变 mip.MSIP: 该位反映 CLINT 的 msip 寄存器."""
         hart.update_hw_mip(1 << 3)
-        hart.deliver_trap(TrapType.MmodeSoftInterrupt, is_interrupt=True)
+        hart.deliver_trap(
+            TrapType.MmodeSoftInterrupt, info=TrapInfo(is_interrupt=True)
+        )
         assert hart.mip_val & (1 << 3)
         assert hart.mcause_val == (1 << 63) | 3
 
@@ -567,7 +567,7 @@ class TestTrapStateIsolation:
         h0.csrs["mtvec"].val = 0x80000000
         h0.csrs["medeleg"].val = 0
 
-        h0.deliver_trap(TrapType.IllInstr, tval=0xDEAD, is_interrupt=False)
+        h0.deliver_trap(TrapType.IllInstr, tval=0xDEAD)
 
         # Hart 1 状态应完全不变
         assert h1.pc == h1_init_pc, f"H1 PC={h1.pc:#x} ≠ {h1_init_pc:#x}"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pyremu.proto_diff.fuzz.fields import register_field, Span
-from pyremu.proto_diff.protocols.ble.constants import (
+from pyremu.proto_diff.protocols.ble.consts import (
     HCI_ACL_HEADER_LEN,
     HCI_ACL_PACKET,
     L2CAP_HEADER_LEN,

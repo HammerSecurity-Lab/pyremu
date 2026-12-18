@@ -111,10 +111,6 @@ class TestTlbSyncCounter:
             emu.step()
         return cond()
 
-    # ================================================================
-    #  Test 1: 基本场景: H1 amoadd +1 ->H0 amoadd -1
-    # ================================================================
-
     def test_basic_amo_cross_hart_visibility(self):
         """H0 的 amoadd 写入应对 H1 的 lw 立即可见."""
         cfg = PlatformConfig(
@@ -150,10 +146,6 @@ class TestTlbSyncCounter:
         assert (h1.gprs[6] & 0xFFFF_FFFF) == 0, (
             f"H1 应读到 H0 的写入结果 0, 实际 {h1.gprs[6] & 0xFFFF_FFFF}"
         )
-
-    # ================================================================
-    #  Test 2: WFI 唤醒后执行 AMO: 完整的 MSIP 唤醒与 AMO 执行流程
-    # ================================================================
 
     def test_wfi_wake_then_amo(self):
         """H0 在 WFI 等待时被 H1 写 MSIP 唤醒, 中断返回后执行 AMOADD 递减
@@ -194,10 +186,6 @@ class TestTlbSyncCounter:
         assert after == 0, f"MSIP 唤醒后 H0 amoadd: 1->0 期望, 实际 {after}"
         assert h0_rd == 1, f"amoadd 应返回旧值 1, 实际 {h0_rd}"
 
-    # ================================================================
-    #  Test 3: 完整 tlb_sync 模拟
-    # ================================================================
-
     def test_tlb_sync_simulation(self):
         """完整模拟 tlb_sync 协议: 唤醒、中断返回、递减、重新进入 WFI.
 
@@ -227,10 +215,8 @@ class TestTlbSyncCounter:
         h0.gprs[11] = 0xFFFF_FFFF  # rs2 = -1
         h0.pc = self.H0_BASE
 
-        # --- 阶段 1: 让 H0 进入 WFI ---
         assert self._run_until(emu, lambda: h0._waiting), "H0 应在 WFI (阶段 1)"
 
-        # --- 阶段 2: H1 发送 MSIP[0] (模拟 sbi_ipi_send_many) ---
         emu.bus.write(CLINT_BASE, struct.pack("<I", 1))
         emu.step()
         assert not h0._waiting, "H0 应被 MSIP 唤醒 (阶段 2)"
@@ -241,7 +227,6 @@ class TestTlbSyncCounter:
         emu.step()
         assert h0.pc == self.H0_BASE + 4, f"mret 应回到 AMOADD, 实际 {h0.pc:#x}"
 
-        # --- 阶段 3: 验证 H0 执行了 amoadd -1 ---
         emu.step()
         after = struct.unpack("<I", emu.bus.read(self.SHARED_ADDR, 4))[0]
         h0_rd = h0.gprs[5] & 0xFFFF_FFFF
@@ -257,7 +242,6 @@ class TestTlbSyncCounter:
             f"WFI 之后 PC 应推进, 实际 {h0.pc:#x}"
         )
 
-        # --- 阶段 4: H1 读取应看到 0 (模拟 tlb_sync 自旋退出) ---
         lw_instr = _encode_lw(rd=6, rs1=10)
         emu.bus.write(self.H1_BASE + 4, struct.pack("<I", lw_instr))
         h1.pc = self.H1_BASE + 4
@@ -266,10 +250,6 @@ class TestTlbSyncCounter:
         h1_sees = h1.gprs[6] & 0xFFFF_FFFF
 
         assert h1_sees == 0, f"H1 应看到 tlb_sync=0, 实际 {h1_sees}"
-
-    # ================================================================
-    #  Test 4: 多次 MSIP 唤醒 + AMO 的序列正确性
-    # ================================================================
 
     def test_multiple_wake_amo_sequence(self):
         """连续两次 MSIP 唤醒, 每次中断返回后执行一条 AMOADD, 计数器由 2

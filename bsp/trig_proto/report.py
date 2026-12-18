@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
+from contextlib import suppress
 import json
 from pathlib import Path
 import re
@@ -13,9 +13,21 @@ from bsp.trig_proto.consts import (
     DIFFERENCES_FILE,
     MAX_DIFF_RANGES,
     RESULT_DIR,
+    ROLES,
+    TRACE_DIR,
 )
 from bsp.trig_proto.crash import parse_crash
-from bsp.trig_proto.types import CrashInfo
+from bsp.trig_proto.types import CrashInfo, KernelCoverage, RunConfig
+from pyremu import configs_gen
+from pyremu.basic_types import AddrRange
+from pyremu.crypto import sha256_hex
+from pyremu.proto_diff.fuzz.corpus import block_coverage_tokens
+from pyremu.trace.archive import (
+    BlockTraceArchive,
+    BlockTraceData,
+    TraceFormatError,
+)
+from pyremu.trace.coverage import CoverageReport
 from pyremu.utils.compare import diff_ranges
 from pyremu.utils.file_ops import read_text_safe
 
@@ -243,6 +255,77 @@ def _kernel_lines(text: str) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def trace_path(output_dir: Path, role: str) -> Path:
+    """返回指定角色在输出目录中的基本块轨迹路径."""
+    return output_dir / TRACE_DIR / f"{role}.trace"
+
+
+def read_role_coverage(
+    output_dir: Path,
+    role: str,
+    address_range: AddrRange | None = None,
+) -> CoverageReport | None:
+    """读取一个角色的基本块轨迹并计算覆盖; 文件不存在时返回 None."""
+    path = trace_path(output_dir, role)
+    if not path.is_file():
+        return None
+    with suppress(OSError, TraceFormatError):
+        data = BlockTraceArchive(path).load()
+        if address_range is not None:
+            data = BlockTraceData(
+                records=tuple(
+                    record
+                    for record in data.records
+                    if address_range.contains(record.pc)
+                ),
+                dropped=data.dropped,
+                address_range=address_range,
+            )
+        return CoverageReport.from_trace(data)
+    return None
+
+
+def read_block_coverage(output_dir: Path) -> dict[str, CoverageReport]:
+    """读取输出目录下的全部角色覆盖报告."""
+    coverage: dict[str, CoverageReport] = {}
+    for role in ROLES:
+        report = read_role_coverage(output_dir, role)
+        if report is not None:
+            coverage[role] = report
+    return coverage
+
+
+def kernel_range(config: RunConfig, role: str) -> AddrRange | None:
+    """返回端点内核映像所在物理区间; 映像不存在时返回 None."""
+    image = (
+        config.deployment.sender if role == "tx" else config.deployment.receiver
+    )
+    try:
+        size = image.kernel.stat().st_size
+    except OSError:
+        return None
+    if size <= 0:
+        return None
+    base = configs_gen.RAM_BASE + configs_gen.FW_RESERVED_MEM_SIZE
+    return AddrRange(base, size)
+
+
+def read_kernel_coverage(
+    config: RunConfig,
+    output_dir: Path,
+) -> dict[str, KernelCoverage]:
+    """读取输出目录中两端内核区域的覆盖统计."""
+    coverage: dict[str, KernelCoverage] = {}
+    for role in ROLES:
+        region = kernel_range(config, role)
+        if region is None:
+            continue
+        report = read_role_coverage(output_dir, role, region)
+        if report is not None:
+            coverage[role] = KernelCoverage(report=report, region=region)
+    return coverage
+
+
 def analyze_round_outcome(
     output_dir: Path,
     result_paths: dict[str, Path] | None = None,
@@ -286,6 +369,11 @@ def analyze_round_outcome(
         status_parts.append("endpoint_fail")
     if not status_parts:
         status_parts.append("ok")
+    coverage = read_block_coverage(output_dir)
+    block_tokens = tuple(sorted(block_coverage_tokens(coverage.values())))
+    kernel_coverage = summary.get("kernel_coverage")
+    if not isinstance(kernel_coverage, dict):
+        kernel_coverage = {}
     crash = report.get("crash")
     payload = {
         "differences": report.get("differences", []),
@@ -319,14 +407,14 @@ def analyze_round_outcome(
             "tx_kernel": [],
             "rx_kernel": [],
         }
-    signature = hashlib.sha256(
+    signature = sha256_hex(
         json.dumps(
             signature_payload,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()[:16]
+        )
+    )[:16]
     return {
         "signature": signature,
         "has_change": has_change,
@@ -340,6 +428,12 @@ def analyze_round_outcome(
         "rx_serial": rx_lines,
         "tx_kernel": tx_kernel,
         "rx_kernel": rx_kernel,
+        "block_coverage": {
+            role: item.to_summary_json()
+            for role, item in coverage.items()
+        },
+        "block_tokens": block_tokens,
+        "kernel_coverage": kernel_coverage,
     }
 
 

@@ -184,8 +184,6 @@ class TestITypeShifts:
         hart.pc = 0x80000000
         return hart
 
-    # -- helpers: 构造指令编码并执行 --
-
     @staticmethod
     def _slli(rd, rs1, shamt):
         """slli rd, rs1, shamt: RV64."""
@@ -225,8 +223,6 @@ class TestITypeShifts:
         if advance != 0 and hart.pc == 0x80000000:
             hart.pc = (hart.pc + advance) & 0xFFFF_FFFF_FFFF_FFFF
 
-    # -- SLLI --
-
     def test_slli_shamt_0(self, h):
         """SLLI shamt=0 应该是 NOP (恒等)."""
         h.gprs[10] = 0x123456789ABCDEF0
@@ -256,8 +252,6 @@ class TestITypeShifts:
         self._exec(h, self._slli(14, 14, 60))
         assert h.gprs[14] == 0xD000000000000000
 
-    # -- SRLI --
-
     def test_srli_shamt_32(self, h):
         """SRLI shamt=32: bit 25 置位."""
         h.gprs[15] = 0xDEADBEEF00000000
@@ -268,8 +262,6 @@ class TestITypeShifts:
         h.gprs[16] = 0x8000000000000000
         self._exec(h, self._srli(16, 16, 0))
         assert h.gprs[16] == 0x8000000000000000
-
-    # -- SRAI --
 
     def test_srai_shamt_32_positive(self, h):
         """SRAI 正数算术右移: 高位补 0."""
@@ -288,8 +280,6 @@ class TestITypeShifts:
         h.gprs[19] = 0x8000000000000000
         self._exec(h, self._srai(19, 19, 63))
         assert h.gprs[19] == 0xFFFFFFFFFFFFFFFF
-
-    # -- 非法 funct6 被拒绝 --
 
     def test_slli_bad_funct6_traps(self, h):
         """非法 funct6 应触发 IllInstr."""
@@ -398,7 +388,6 @@ class TestBranchEdgeCases:
         hart.mode = RiscvMode.M
         return hart
 
-    # ---- BLTZ (s2 < 0 -> branch) ----
     @pytest.mark.parametrize(
         "s2_val,taken",
         [
@@ -426,7 +415,6 @@ class TestBranchEdgeCases:
                 f"s2={s2_val}: should fall through to 0x3aba"
             )
 
-    # ---- BNE (s2 != s4 -> branch back) ----
     @pytest.mark.parametrize(
         "s2_val,s4_val,taken",
         [

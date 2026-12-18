@@ -55,6 +55,8 @@ class Device(AddrRange, ABC):
     不经过任何缓存.
     """
 
+    irq: int = 0
+
     @abstractmethod
     def read(self, offset: int, size: int) -> bytes:
         """从设备读取.
@@ -401,10 +403,6 @@ class Bus:
         可能覆盖紧随其后的置位, 使某个 hart 漏掉一次失效.
         """
         self.tlb_flush_cnt.note()
-
-    # ----------------------------------------------------------
-    #  设备管理
-    # ----------------------------------------------------------
 
     def add_device(self, base_addr: int, device: Device) -> None:
         """注册一个内存映射设备.

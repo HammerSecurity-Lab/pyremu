@@ -8,8 +8,32 @@ funct3 为 0 时按 funct12 分发 ECALL / EBREAK / MRET / SRET / SFENCE.VMA 等
 """
 
 from pyremu.core.hart import HartGroup
-from pyremu.core.priv_defs import MSTATUS_TVM, RiscvMode
-from pyremu.core.trap_def import TrapType
+from pyremu.core.priv_defs import (
+    HSTATUS_HU,
+    HSTATUS_VTVM,
+    MSTATUS_TVM,
+    RiscvMode,
+)
+from pyremu.core.trap_def import TrapInfo, TrapType
+from pyremu.utils.mask import mask64, sext
+
+_HLV_LOADS: dict[tuple[int, int], tuple[int, bool, bool]] = {
+    (0x30, 0): (1, True, False),  # HLV.B
+    (0x30, 1): (1, False, False),  # HLV.BU
+    (0x32, 0): (2, True, False),  # HLV.H
+    (0x32, 1): (2, False, False),  # HLV.HU
+    (0x32, 3): (2, False, True),  # HLVX.HU
+    (0x34, 0): (4, True, False),  # HLV.W
+    (0x34, 1): (4, False, False),  # HLV.WU
+    (0x34, 3): (4, False, True),  # HLVX.WU
+    (0x36, 0): (8, True, False),  # HLV.D
+}
+_HSV_STORES: dict[int, int] = {
+    0x31: 1,  # HSV.B
+    0x33: 2,  # HSV.H
+    0x35: 4,  # HSV.W
+    0x37: 8,  # HSV.D
+}
 
 CSR_OPS = {
     0b001: (lambda old, src: src, False),  # CSRRW
@@ -67,24 +91,111 @@ class SysInstrOps:
     def _sys_sfence_vma(self, instr: int) -> None:
         """SFENCE.VMA: rs1=x0 时刷新全部 TLB, 否则仅刷新该虚地址对应的条目.
 
-        刷新同步到全部 hart. RISC-V 只要求刷新本 hart, 扩大范围不影响正确性,
-        且省去核间中断. S 模式在 mstatus.TVM=1 时触发 IllInstr.
+        刷新同步到全部 hart. V=1 时 U 模式或 hstatus.VTVM=1 触发
+        VirtualInstruction; V=0 时 U 模式或 S 模式且 mstatus.TVM=1 触发
+        IllInstr.
         """
-        if self.mode == RiscvMode.S and self.mstatus_val & MSTATUS_TVM:
-            self.deliver_trap(TrapType.IllInstr, tval=instr, is_interrupt=False)
+        if self.is_virtual:
+            if self.mode == RiscvMode.U or (
+                self._csr_read_raw("hstatus") & HSTATUS_VTVM
+            ):
+                self.deliver_trap(
+                    TrapType.VirtualInstruction,
+                    tval=instr,
+                    info=TrapInfo(),
+                )
+                return
+        elif self.mode == RiscvMode.U or (
+            self.mode in (RiscvMode.S, RiscvMode.H)
+            and self.mstatus_val & MSTATUS_TVM
+        ):
+            self.deliver_trap(TrapType.IllInstr, tval=instr, info=TrapInfo())
             return
         rs1 = self._f.rs1
         vpn = None if rs1 == 0 else self.gprs[rs1] >> 12
         self._flush_tlbs(vpn, self._all_harts)
+
+    def _sys_hfence_vvma(self, instr: int) -> None:
+        """HFENCE.VVMA: V=1 触发 VirtualInstruction, M/HS 模式刷新 TLB."""
+        if self.is_virtual:
+            self.deliver_trap(
+                TrapType.VirtualInstruction,
+                tval=instr,
+                info=TrapInfo(),
+            )
+            return
+        if self.mode not in (RiscvMode.M, RiscvMode.S, RiscvMode.H):
+            self.deliver_trap(TrapType.IllInstr, tval=instr, info=TrapInfo())
+            return
+        self._flush_tlbs(None, self._all_harts)
+
+    def _sys_hfence_gvma(self, instr: int) -> None:
+        """HFENCE.GVMA: HS 模式且 mstatus.TVM=1 触发 IllInstr, 其余同 VVMA."""
+        if (
+            not self.is_virtual
+            and self.mode in (RiscvMode.S, RiscvMode.H)
+            and self.mstatus_val & MSTATUS_TVM
+        ):
+            self.deliver_trap(TrapType.IllInstr, tval=instr, info=TrapInfo())
+            return
+        self._sys_hfence_vvma(instr)
+
+    def _hlsv_privilege_ok(self, instr: int) -> bool:
+        """HLV/HSV 的特权检查; 不合法时投递陷态并返回 False."""
+        if self.mode == RiscvMode.M:
+            return True
+        if self.is_virtual:
+            self.deliver_trap(
+                TrapType.VirtualInstruction,
+                tval=instr,
+                info=TrapInfo(),
+            )
+            return False
+        if self.mode == RiscvMode.U and not (
+            self._csr_read_raw("hstatus") & HSTATUS_HU
+        ):
+            self.deliver_trap(TrapType.IllInstr, tval=instr, info=TrapInfo())
+            return False
+        return True
+
+    def _sys_hlv_hsv(self, f, instr: int) -> None:
+        """执行 HLV、HLVX 与 HSV 指令."""
+        if f.func7 in _HSV_STORES:
+            if f.rd != 0:
+                raise ValueError("HSV requires rd=0")
+            if not self._hlsv_privilege_ok(instr):
+                return
+            size = _HSV_STORES[f.func7]
+            addr = mask64(self.gprs[f.rs1])
+            val = self.gprs[f.rs2]
+            data = val.to_bytes(8, "little")[:size]
+            self.hlsv_write(addr, data)
+            return
+        spec = _HLV_LOADS.get((f.func7, f.rs2))
+        if spec is None:
+            raise ValueError(
+                f"invalid HLV encoding funct7={f.func7:#x} rs2={f.rs2}"
+            )
+        if not self._hlsv_privilege_ok(instr):
+            return
+        size, is_signed, is_execute = spec
+        addr = mask64(self.gprs[f.rs1])
+        saved_pc = self.pc
+        data = self.hlsv_read(addr, size, is_execute=is_execute)
+        if self.pc != saved_pc:
+            return
+        val = int.from_bytes(data, "little")
+        if is_signed:
+            val = sext(val, size * 8)
+        if f.rd != 0:
+            self.gprs[f.rd] = val
 
     def _sys_mfence_did(self, instr: int) -> None:
         mdid_val = self.mdid_val
         for h in self._all_harts or [self]:
             h.itlb.flush_by_mdid(mdid_val)
             h.dtlb.flush_by_mdid(mdid_val)
-        # 加速执行引擎按页号与内存域查询条目, 无按域刷新的入口, 故整表作废.
         self.note_tlb_flush()
-        # 刷新共享 L2 缓存中匹配的条目
         if self._bus is not None and self._bus.l2 is not None:
             self._bus.l2.flush_by_mdid(mdid_val)
 
@@ -100,8 +211,14 @@ class SysInstrOps:
             0x5A0: self._sys_mfence_did,
         }.get(funct12)
         if handler is None and 0x120 <= funct12 <= 0x13F:
-            # SFENCE.VMA: funct7=0b0001001, 其 rs2 编码在 funct12 的低 5 位
+            # SFENCE.VMA: funct7 0b0001001，
+            # 其 rs2 编码在 funct12 的低 5 位
             handler = self._sys_sfence_vma
+        funct7 = f.func7
+        if handler is None and funct7 == 0x11:
+            handler = self._sys_hfence_vvma
+        if handler is None and funct7 == 0x31:
+            handler = self._sys_hfence_gvma
         if handler is None:
             raise ValueError(f"unknown privileged funct12={funct12:#05x}")
         handler(instr)
@@ -135,6 +252,8 @@ class SysInstrOps:
         saved_pc = self.pc
         if f.func3 == 0:
             self._sys_privileged(f, instr)
+        elif f.func3 == 4:
+            self._sys_hlv_hsv(f, instr)
         else:
             spec = CSR_OPS.get(f.func3)
             if spec is None:
