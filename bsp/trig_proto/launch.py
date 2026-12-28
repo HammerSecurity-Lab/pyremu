@@ -10,29 +10,30 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 import sys
 import time
 
 from bsp.trig_proto import boot_snapshot
-from bsp.trig_proto.args import parse_launch_args
+from bsp.trig_proto.args import get_image_builder, parse_launch_args
 from bsp.trig_proto.config import (
     configure_endpoint_peripherals,
     EndpointConfig,
 )
-from bsp.trig_proto.consts import ETH_PROTOCOLS
-from bsp.trig_proto.deploy import build_boot_args
-from bsp.trig_proto.links import (
-    attach_hci_serial,
-    attach_radio,
-    HciSerialLink,
+from bsp.trig_proto.consts import (
+    DEFAULT_KERNEL_LOAD_ADDR,
+    ETH_PROTOCOLS,
+    EXTRA_VIRTIO_BLK_BASE,
+    EXTRA_VIRTIO_BLK_IRQ,
 )
+from bsp.trig_proto.hci import attach_hci_serial, HciSerialLink
+from bsp.trig_proto.ieee802154 import attach_radio
 from bsp.trig_proto.types import (
     EndpointImage,
     EndpointLaunch,
     SnapshotTarget,
 )
-from pyremu import configs_gen
 from pyremu.basic_types.exceptions import ElfFormatError, TimeoutError
 from pyremu.cli import setup_logger
 from pyremu.debug.cli.args import ArgParserBuilder
@@ -45,33 +46,86 @@ from pyremu.debug.remote import DebugServer, DebugService
 from pyremu.emulator import Emulator, RunStopReason
 from pyremu.peripheral.link import LinkClientBackend
 from pyremu.peripheral.virtio.net import VirtIONet
-from pyremu.platform import PlatformConfig
+from pyremu.platform import PlatformConfig, VirtioBlkConfig
 from pyremu.proto_diff.protocols.ble.controller import MinimalController
 from pyremu.snapshot import SnapshotArchive, SnapshotError
 from pyremu.sock.net_link import NetLink, SocketNetLink
 from pyremu.sock.rdp.private.adapter import PrivateAdapter
 from pyremu.trace import BlockTracer
 
+EmulatorBoot = tuple[Emulator, BootContext]
+SnapshotAddress = tuple[Path, int]
+OpenedEndpoint = tuple[Emulator, bool]
+AttachedLink = tuple[VirtIONet, LinkClientBackend]
+QueryServicePair = tuple[DebugServer, DebugService]
+
 
 def _prepare_emulator(
     image: EndpointImage,
     endpoint: EndpointConfig,
     result_image: Path | None = None,
-) -> tuple[Emulator, BootContext]:
-    ns = ArgParserBuilder.build().parse_args(
-        build_boot_args(image, result_image)
+) -> EmulatorBoot:
+    boot_args = get_image_builder(image.os).boot_arguments(
+        image,
+        result_image,
     )
+    ns = ArgParserBuilder.build().parse_args(boot_args)
     setup_logger(ns.log_level)
     ctx = BootContext(ns=ns)
     PlatformLoader.prepare_platform(ctx)
     ImageLoader.prepare_firmware(ctx)
     PlatformLoader.prepare_peripherals(ctx)
     configure_endpoint_peripherals(ctx.periph, endpoint)
+    _configure_extra_blk(ctx.periph, image, result_image)
     ctx.bootargs = image.bootargs
     ns.bootargs = image.bootargs
     platform = PlatformLoader.platform_config(ctx)
     emu = Emulator(platform, bootargs=ctx.bootargs)
     return emu, ctx
+
+
+def _configure_extra_blk(
+    periph,
+    image: EndpointImage,
+    result_image: Path | None,
+) -> None:
+    """根磁盘引导的端点把结果盘挂到第二个 virtio-blk."""
+    if image.disk_image_path is None or result_image is None:
+        return
+    periph.extra_virtio_blks = (
+        VirtioBlkConfig(
+            base=EXTRA_VIRTIO_BLK_BASE,
+            irq=EXTRA_VIRTIO_BLK_IRQ,
+            image=str(result_image),
+            name="virtio_blk1",
+        ),
+    )
+
+
+def apply_result_image(
+    config: PlatformConfig,
+    image: EndpointImage,
+    result_image: Path | None,
+) -> None:
+    """把快照恢复后的平台配置指向本次运行的结果盘."""
+    if image.disk_image_path is not None:
+        if result_image is None:
+            return
+        blocks = list(config.periph.extra_virtio_blks)
+        if blocks:
+            blocks[0] = replace(blocks[0], image=str(result_image))
+        else:
+            blocks.append(
+                VirtioBlkConfig(
+                    base=EXTRA_VIRTIO_BLK_BASE,
+                    irq=EXTRA_VIRTIO_BLK_IRQ,
+                    image=str(result_image),
+                    name="virtio_blk1",
+                )
+            )
+        config.periph.extra_virtio_blks = tuple(blocks)
+        return
+    config.disk_image = None if result_image is None else str(result_image)
 
 
 def _boot(
@@ -93,15 +147,18 @@ def _boot(
     ImageLoader.load_kernel_image(
         emu,
         ns.kernel,
-        default_addr=ctx.platform.ram.base_addr
-        + configs_gen.FW_RESERVED_MEM_SIZE,
+        default_addr=(
+            image.kernel_load_addr
+            if image.kernel_load_addr is not None
+            else DEFAULT_KERNEL_LOAD_ADDR
+        ),
     )
     return emu
 
 
 def snapshot_target(
     launch: EndpointLaunch,
-) -> tuple[Path, int] | None:
+) -> SnapshotAddress | None:
     """返回端点快照文件路径与 /init 入口地址."""
     target = _snapshot_target(launch)
     if target is None:
@@ -115,7 +172,17 @@ def _snapshot_target(launch: EndpointLaunch) -> SnapshotTarget | None:
     if launch.snapshot_dir is None:
         return None
     try:
-        entry, init_digest = boot_snapshot.initrd_identity(launch.image.initrd)
+        if launch.image.loader_path is not None:
+            entry, init_digest = boot_snapshot.loader_identity(
+                launch.image.loader_path
+            )
+        elif launch.image.initrd_path is not None:
+            entry, init_digest = boot_snapshot.initrd_identity(
+                launch.image.initrd_path
+            )
+        else:
+            print("snapshot unavailable: 缺少引导输入", flush=True)
+            return None
         key = boot_snapshot.cache_key(launch, init_digest)
     except (OSError, ValueError, ElfFormatError) as exc:
         print(f"snapshot unavailable: {exc}", flush=True)
@@ -137,11 +204,7 @@ def _restore_snapshot(
     if not isinstance(platform_data, dict):
         raise ValueError("快照缺少平台配置")
     config = PlatformConfig.from_dict(platform_data)
-    config.disk_image = (
-        None
-        if launch.result_image is None
-        else str(launch.result_image)
-    )
+    apply_result_image(config, launch.image, launch.result_image)
     emu = Emulator(config, bootargs=launch.image.bootargs)
     try:
         archive.load(emu)
@@ -154,7 +217,7 @@ def _restore_snapshot(
 def _open_endpoint(
     launch: EndpointLaunch,
     target: SnapshotTarget | None,
-) -> tuple[Emulator, bool]:
+) -> OpenedEndpoint:
     if target is not None and target.path.is_file():
         try:
             emu = _restore_snapshot(launch, target.path)
@@ -224,8 +287,7 @@ def prepare_snapshot(
 def attach_link(
     emu: Emulator,
     link: NetLink,
-) -> tuple[VirtIONet, LinkClientBackend]:
-
+) -> AttachedLink:
     """把帧级链路接入 virtio_net, 返回设备与后端."""
     net = emu.peripherals.get("net0")
     if not isinstance(net, VirtIONet):
@@ -295,7 +357,7 @@ def _prepare_endpoint_timeout(
 def start_query_service(
     emu: Emulator,
     launch: EndpointLaunch,
-) -> tuple[DebugServer, DebugService] | None:
+) -> QueryServicePair | None:
     """启动端点查询服务; 未配置端口或绑定失败时返回 None."""
     if not launch.query_port:
         return None
@@ -314,7 +376,7 @@ def start_query_service(
 
 
 def stop_query_service(
-    service_pair: tuple[DebugServer, DebugService] | None,
+    service_pair: QueryServicePair | None,
 ) -> None:
     if service_pair is None:
         return
@@ -346,6 +408,26 @@ def _start_tracer(
     return tracer
 
 
+def _run_endpoint_session(
+    emu: Emulator,
+    launch: EndpointLaunch,
+    link: NetLink | None,
+    timeout: float,
+    stack: ExitStack,
+) -> None:
+    if link is not None:
+        protocol_link = attach_protocol_link(emu, link, launch)
+        if protocol_link is not None:
+            stack.callback(protocol_link.stop)
+    _start_query_server(emu, launch, stack)
+    # 端点为独立进程且只有一个 hart, 不需要让出处理器; 默认让出等待
+    # 会把每次设备队列通知的往返延后 yield_interval.
+    try:
+        emu.run(timeout=timeout, yield_every=0)
+    except TimeoutError:
+        print("endpoint: timeout", flush=True)
+
+
 def run_endpoint(
     launch: EndpointLaunch,
     link: NetLink | None,
@@ -365,19 +447,8 @@ def run_endpoint(
                 target,
                 is_restored,
             )
-            if timeout is None:
-                return
-            if link is not None:
-                protocol_link = attach_protocol_link(emu, link, launch)
-                if protocol_link is not None:
-                    stack.callback(protocol_link.stop)
-            _start_query_server(emu, launch, stack)
-            # 端点为独立进程且只有一个 hart, 不需要让出处理器; 默认让出等待
-            # 会把每次设备队列通知的往返延后 yield_interval.
-            try:
-                emu.run(timeout=timeout, yield_every=0)
-            except TimeoutError:
-                print("endpoint: timeout", flush=True)
+            if timeout is not None:
+                _run_endpoint_session(emu, launch, link, timeout, stack)
         finally:
             if tracer is not None:
                 tracer.export(launch.trace_path)
@@ -385,11 +456,7 @@ def run_endpoint(
 
 def main() -> int:
     endpoint_launch, link_path = parse_launch_args(sys.argv[1:])
-    link = (
-        SocketNetLink(path=link_path)
-        if link_path is not None
-        else None
-    )
+    link = SocketNetLink(path=link_path) if link_path is not None else None
     run_endpoint(endpoint_launch, link)
     return 0
 

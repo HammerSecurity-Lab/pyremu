@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from pyremu.crypto import sha256_hex
-from pyremu.proto_diff.actions import reverse_direction
-from pyremu.proto_diff.event_log import FrameRecord
+from pyremu.proto_diff.event_log import FrameRecord, FrameRecords
+from pyremu.proto_diff.ops import FragmentReassembler, reverse_direction
 from pyremu.proto_diff.protocols.common import (
     payload_bytes,
     payload_digest,
@@ -14,8 +14,10 @@ from pyremu.proto_diff.protocols.tcp.consts import (
     TCP_FLAG_SYN,
 )
 from pyremu.proto_diff.protocols.tcp.parser import tcp_from_meta
-from pyremu.proto_diff.reasm_pack import FragmentReassembler
-from pyremu.proto_diff.trace import TraceEvent, TraceNormalizer
+from pyremu.proto_diff.types import (
+    TraceEvent,
+    TraceNormalizer,
+)
 from pyremu.utils.mask import MASK32
 
 PROTOCOL = "tcp"
@@ -28,7 +30,7 @@ class TcpNormalizer(TraceNormalizer):
 
     def normalize(
         self,
-        records: tuple[FrameRecord, ...],
+        records: FrameRecords,
     ) -> list[TraceEvent]:
         base_seq = self._base_sequences(records)
         stream_digest = self._stream_digest(records, base_seq)
@@ -40,7 +42,7 @@ class TcpNormalizer(TraceNormalizer):
 
     @staticmethod
     def _base_sequences(
-        records: tuple[FrameRecord, ...],
+        records: FrameRecords,
     ) -> dict[str, int]:
         base: dict[str, int] = {}
         has_syn: set[str] = set()
@@ -59,7 +61,7 @@ class TcpNormalizer(TraceNormalizer):
 
     @staticmethod
     def _stream_digest(
-        records: tuple[FrameRecord, ...],
+        records: FrameRecords,
         base_seq: dict[str, int],
     ) -> str | None:
         """按相对序号拼接已捕获的负载字节, 返回整条流的摘要."""

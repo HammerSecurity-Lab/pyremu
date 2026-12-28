@@ -16,6 +16,7 @@ RISC-V 寄存器定义: 合并 abs_reg + gpr_fpr + csr.
 from enum import Enum
 from functools import partial
 
+from pyremu.basic_types import BoolStrPair, IntValues
 from pyremu.basic_types.exceptions import CsrAccessError
 from pyremu.configs_gen import PMP_ENTRIES, PYREMU_AIA, PYREMU_H_EXT
 from pyremu.disasm.regname import init_csr_map, init_gpr_map
@@ -411,7 +412,7 @@ csr_bank: dict[int, CSR] = {
 # AIA=1 时 AIA CSR 可访问; AIA=0 时全部返回 IllInstr (门控).
 # miselect / mireg / siselect / sireg / mtopei / stopei / mtopi / stopi
 # 必须在 AIA 禁用时统一不可达, 防止内核/固件误判 IMSIC 存在.
-AIA_CSR_ADDRS: tuple[int, ...] = (
+AIA_CSR_ADDRS: IntValues = (
     0x150,
     0x151,  # siselect, sireg
     0x15C,  # stopei
@@ -495,7 +496,7 @@ for i in range(3, 32):
     csr_bank[0xC80 + i] = _UmodeCSR(name=f"hpmcounter{i}h", xlen=32).strip_w()
 
 
-def check_csr(csr_id: int) -> tuple[bool, str]:
+def check_csr(csr_id: int) -> BoolStrPair:
     """检查 CSR 地址是否有效, 返回 (valid, name)."""
     csr_id &= 0xFFF
     if csr_id not in csr_bank:

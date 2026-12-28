@@ -8,7 +8,9 @@
 */
 
 #include <asm/sbi.h>
+#include <linux/atomic.h>
 #include <linux/context_tracking.h>
+#include <linux/cpumask.h>
 #include <linux/irqflags.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -17,9 +19,42 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
+#include <linux/wait.h>
 
 #include "drv_internal.h"
-#include "tee_enclave_drv.h"
+#include "enclave_abi.h"
+
+static atomic_t g_guest_count = ATOMIC_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(g_guest_wait);
+
+/*
+ * 同一时刻最多让一个 CPU 留在飞地之外. 飞地执行停留在机器模式期间该 hart
+ * 无法调度 Linux 任务; 若全部在线 CPU 都进入飞地, RCU 宽限期线程无法运行,
+ * 长时间批次会出现 rcu_sched stall 与 NMI 超时. 等待槽位的调用方在 Linux 中
+ * 睡眠, 使至少一个 CPU 保持可调度.
+ */
+static int guest_slot_limit(void) {
+	int cpus = num_online_cpus();
+	return cpus > 1 ? cpus - 1 : 1;
+}
+
+static void guest_slot_acquire(void) {
+	for (;;) {
+		int limit = guest_slot_limit();
+		int count = atomic_read(&g_guest_count);
+
+		if (count < limit &&
+			atomic_cmpxchg(&g_guest_count, count, count + 1) == count) {
+			return;
+		}
+		wait_event(g_guest_wait, atomic_read(&g_guest_count) < guest_slot_limit());
+	}
+}
+
+static void guest_slot_release(void) {
+	atomic_dec(&g_guest_count);
+	wake_up_all(&g_guest_wait);
+}
 
 /*
  * 进入飞地期间关中断并禁止抢占。所有待响应的中断均推迟到交还控制权后处理
@@ -72,13 +107,16 @@ static struct sbiret sbi_enclave_ecall_guest(
 	unsigned long a4_val,
 	unsigned long a5_val
 ) {
-	struct tee_guest_state guest_state = tee_guest_enter();
+	struct tee_guest_state guest_state;
 	struct sbiret ret;
 
-	ret = sbi_ecall(
+	guest_slot_acquire();
+	guest_state = tee_guest_enter();
+	ret			= sbi_ecall(
 		SBI_ENCLAVE_EXT_ID, func_id, a0_val, a1_val, a2_val, a3_val, a4_val, a5_val
 	);
 	tee_guest_exit(guest_state);
+	guest_slot_release();
 	return ret;
 }
 
@@ -262,7 +300,7 @@ int sbi_err_to_errno(long err) {
 	case SBI_ERR_TIMEOUT:
 		return -ETIMEDOUT;
 	case SBI_ERR_ENCLAVE_QUEUE_FULL:
-		/* 请求队列已存满: 本次请求未被受理, 已排队的请求不受影响, 稍后重试可被受理. */
+		/* 该 TA 已有未取回的模块请求: 本次请求未被受理, 已有请求不受影响. */
 		return -EBUSY;
 	case SBI_ERR_ENCLAVE_GONE:
 		/* 等待期内该编号的飞地已被终止: 该对象不再存在, 重试同一编号不会成功. */
@@ -271,4 +309,14 @@ int sbi_err_to_errno(long err) {
 	default:
 		return -EIO;
 	}
+}
+
+long tee_sbi_error(
+	const char *op,
+	long sbi_error
+) {
+	long rc = sbi_err_to_errno(sbi_error);
+
+	pr_err("tee_enclave: %s failed, sbi_error=%ld, errno=%ld\n", op, sbi_error, rc);
+	return rc;
 }

@@ -31,6 +31,9 @@ VIRTIO_PCI_MSIX_PBA_OFFSET = 0x2000
 VIRTIO_PCI_MSIX_VECTORS = 2
 
 
+AttachedVirtio = tuple[PciFunctionConfig, "PciVirtioNetRuntime"]
+
+
 class PciVirtioNetRuntime:
     """PCIe virtio-net 功能与 VirtIONet 设备语义之间的运行时绑定."""
 
@@ -150,7 +153,7 @@ class PciVirtioNetRuntime:
         bdf: PciBdf,
         mac: bytes,
         options: VirtioPciOptions | None = None,
-    ) -> tuple[PciFunctionConfig, PciVirtioNetRuntime]:
+    ) -> AttachedVirtio:
         """在主机桥上挂接 virtio-net 的 PCIe 功能并返回其运行时."""
         options = options or VirtioPciOptions()
         spec = cls.device_spec(

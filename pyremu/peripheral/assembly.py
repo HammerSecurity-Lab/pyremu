@@ -76,6 +76,15 @@ class LinkPollable(Protocol):
     def drain_link_rx(self, max_frames: int = 0) -> int: ...
 
 
+NamedUart = tuple[str, UART]
+NamedUarts = tuple[NamedUart, ...]
+NamedBlock = tuple[str, VirtIOBlock]
+NamedBlocks = tuple[NamedBlock, ...]
+Stoppables = tuple[StoppableDevice, ...]
+Resettables = tuple[ResettableDevice, ...]
+LinkPollables = tuple[LinkPollable, ...]
+
+
 class DeviceSet(Mapping[str, Device]):
     """设备名到实例的映射, 并提供按能力给出的视图.
 
@@ -110,7 +119,51 @@ class DeviceSet(Mapping[str, Device]):
         return dev if isinstance(dev, ConsoleDevice) else None
 
     @property
-    def stoppable(self) -> tuple[StoppableDevice, ...]:
+    def uarts(self) -> NamedUarts:
+        """按设备表顺序返回全部普通串口实例."""
+        return tuple(
+            (name, dev)
+            for name, dev in self._devices.items()
+            if isinstance(dev, UART) and not isinstance(dev, SerialPortUART)
+        )
+
+    @property
+    def virtio_blks(self) -> NamedBlocks:
+        """按设备表顺序返回全部 virtio-blk 实例."""
+        return tuple(
+            (name, dev)
+            for name, dev in self._devices.items()
+            if isinstance(dev, VirtIOBlock)
+        )
+
+    def set_hart_log_dir(self, log_dir: str | None) -> None:
+        """为全部串口设置每 hart 日志目录; 多串口时文件名带串口序号."""
+        uarts = self.uarts
+        is_multiple = len(uarts) > 1
+        for _name, uart in uarts:
+            uart.set_hart_log_dir(log_dir, is_multiple=is_multiple)
+
+    def wrap_phy_write(
+        self,
+        hart_id: int,
+        write: Callable,
+    ) -> Callable:
+        """包装物理写入口, 在写入任意串口区间时记录写者 hart 编号."""
+        uarts = [uart for _name, uart in self.uarts]
+        if not uarts:
+            return write
+
+        def _write(pa: int, data: bytes) -> None:
+            for uart in uarts:
+                if uart.base_addr <= pa < uart.base_addr + uart.size:
+                    uart.note_writer(hart_id)
+                    break
+            write(pa, data)
+
+        return _write
+
+    @property
+    def stoppable(self) -> Stoppables:
         """需要在关闭时停止的设备."""
         return tuple(
             dev
@@ -119,7 +172,7 @@ class DeviceSet(Mapping[str, Device]):
         )
 
     @property
-    def resettable(self) -> tuple[ResettableDevice, ...]:
+    def resettable(self) -> Resettables:
         """需要清除运行期状态的设备."""
         return tuple(
             dev
@@ -128,7 +181,7 @@ class DeviceSet(Mapping[str, Device]):
         )
 
     @property
-    def pollable(self) -> tuple[LinkPollable, ...]:
+    def pollable(self) -> LinkPollables:
         """需要由执行循环排空链路到达帧的设备."""
         return tuple(
             dev
@@ -196,14 +249,21 @@ class PeripheralFactory:
         cfg = self._ctx.config
         p = cfg.periph
         devices: dict[str, Device] = {}
-        if p.uart_base:
+        for index, name, base, irq in p.uart_entries():
+            if not base:
+                continue
             uart = UART(
-                base=p.uart_base,
+                base=base,
                 plic=self._ctx.int_ctrl,
-                irq=p.uart_irq,
+                irq=irq,
             )
-            self._ctx.bus.add_device(p.uart_base, uart)
-            devices["uart"] = uart
+            uart.set_uart_index(index)
+            if name != "uart":
+                uart.set_is_console(False)
+                uart.set_console_echo(False)
+                uart.set_console_submit(False)
+            self._ctx.bus.add_device(base, uart)
+            devices[name] = uart
         if p.spi_base:
             devices["spi"] = self._create_spi()
         if p.i2c_base:
@@ -214,15 +274,18 @@ class PeripheralFactory:
             gpio = GPIO(base=p.gpio_base)
             self._ctx.bus.add_device(p.gpio_base, gpio)
             devices["gpio"] = gpio
-        if p.virtio_blk_base and cfg.disk_image:
+        for index, name, base, irq, image in p.virtio_blk_entries():
+            image_path = cfg.disk_image if index == 0 else image
+            if not base or not image_path:
+                continue
             blk = VirtIOBlock(
-                image_path=cfg.disk_image,
+                image_path=image_path,
                 mem_read=self._ctx.mem_read,
                 mem_write=self._ctx.mem_write,
-                irq_sink=(p.virtio_blk_irq, self._ctx.irq_sink),
+                irq_sink=(irq, self._ctx.irq_sink),
             )
-            self._ctx.bus.add_device(p.virtio_blk_base, blk)
-            devices["virtio_blk"] = blk
+            self._ctx.bus.add_device(base, blk)
+            devices[name] = blk
         factories: dict[DeviceKind, Callable[[MmioSlot], Device]] = {
             DeviceKind.VIRTIO_NET: self._create_virtio_net,
             DeviceKind.SERIAL_PORT: self._create_serial_port,

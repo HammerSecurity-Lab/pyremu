@@ -10,7 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from pyremu.basic_types import IntPair
 from pyremu.utils.parse_bin import FirmwareImage
+
+ImageKinds = tuple["ImageKind", ...]
+
+
+ImageKey = tuple["ImageKind", int]
 
 
 class ImageKind(Enum):
@@ -54,7 +60,7 @@ class LoadedImage:
 def firmware_span(
     image: FirmwareImage,
     load_offset: int,
-) -> tuple[int, int]:
+) -> IntPair:
     """固件装入后的物理区间; 映像没有段时取入口地址处的空区间."""
     if not image.segments:
         start = image.entry_point + load_offset

@@ -145,7 +145,10 @@ def read_va_bytes(
     return bytes(result)
 
 
-def ip_bits() -> list[tuple[str, int, str]]:
+IpBit = tuple[str, int, str]
+
+
+def ip_bits() -> list[IpBit]:
     """mip/mie/sip/sie 位域描述."""
     return [
         ("USIP", 0, "U 模式软件中断挂起"),

@@ -5,51 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from pyremu.basic_types import StrValues
 from pyremu.basic_types.exceptions import LogFormatError
-from pyremu.utils.cast import cast_hex_bytes, cast_int, cast_str
-
-
-@dataclass(frozen=True, slots=True)
-class Patch:
-    """对原始帧的一次字节编辑; 偏移相对原始帧."""
-
-    offset: int
-    delete: int = 0
-    insert: bytes = b""
-    expect: bytes | None = None
-    # 生成该编辑的变异操作名; 日志未记录时为空.
-    operation: str | None = None
-
-    def to_json(self) -> dict:
-        fields: dict[str, Any] = {
-            "offset": self.offset,
-            "delete": self.delete,
-            "insert": self.insert.hex(),
-        }
-        if self.expect is not None:
-            fields["expect"] = self.expect.hex()
-        if self.operation is not None:
-            fields["operation"] = self.operation
-        return fields
-
-    @classmethod
-    def from_json(cls, fields: dict) -> Patch:
-        operation = fields.get("operation")
-        if operation is not None:
-            operation = cast_str(operation, error_type=LogFormatError)
-        return cls(
-            offset=cast_int(fields.get("offset"), error_type=LogFormatError),
-            delete=cast_int(fields.get("delete", 0), error_type=LogFormatError),
-            insert=cast_hex_bytes(
-                fields.get("insert", ""), error_type=LogFormatError
-            ),
-            expect=(
-                cast_hex_bytes(fields["expect"], error_type=LogFormatError)
-                if fields.get("expect") is not None
-                else None
-            ),
-            operation=operation,
-        )
+from pyremu.proto_diff.fuzz.outcome import parse_outcome, ParseOutcome
+from pyremu.proto_diff.ops import Action, Patch, Patches
+from pyremu.utils.cast import cast_int, cast_str
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +40,7 @@ class FrameRecord:
     action: str
     input: dict | None = None
     output: dict | None = None
-    patches: tuple[Patch, ...] = ()
+    patches: Patches = ()
     replay: ReplaySource | None = None
     delay_ms: int = 0
     received_ms: int = 0
@@ -138,6 +98,28 @@ class FrameRecord:
             ),
             seq=cast_int(fields.get("seq"), error_type=LogFormatError),
         )
+
+    def to_mutation_record(self) -> MutationRecord | None:
+        """返回非 pass 动作对应的变异记录."""
+        if self.action == Action.PASS:
+            return None
+        field_paths = tuple(
+            sorted({patch.field for patch in self.patches if patch.field})
+        )
+        operations = tuple(
+            sorted({patch.operation or "unknown" for patch in self.patches})
+        )
+        return MutationRecord(
+            direction=self.direction,
+            frame_index=self.frame,
+            action=Action(self.action),
+            field_paths=field_paths,
+            operations=operations,
+            outcome=parse_outcome(self.output),
+        )
+
+
+FrameRecords = tuple[FrameRecord, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,11 +197,54 @@ class FeedbackRecord:
         )
 
 
+FeedbackRecords = tuple[FeedbackRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MutationRecord:
+    """broker实施放行以外的动作记录"""
+
+    direction: str
+    frame_index: int
+    action: Action
+    field_paths: StrValues = ()
+    operations: StrValues = ()
+    outcome: ParseOutcome | None = None
+
+    def to_json(self) -> dict:
+        return {
+            "direction": self.direction,
+            "frame_index": self.frame_index,
+            "action": self.action.value,
+            "field_paths": list(self.field_paths),
+            "operations": list(self.operations),
+            "outcome": (
+                {
+                    "status": self.outcome.status,
+                    "field_count": self.outcome.field_count,
+                }
+                if self.outcome is not None
+                else None
+            ),
+        }
+
+
+MutationRecords = tuple[MutationRecord, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class EventLog:
     """一份完整日志."""
 
     header: dict
-    frames: tuple[FrameRecord, ...]
+    frames: FrameRecords
     footer: dict
-    feedback: tuple[FeedbackRecord, ...] = ()
+    feedback: FeedbackRecords = ()
+
+    def mutation_records(self) -> MutationRecords:
+        """返回动作不是 pass 的帧记录及其目标字段."""
+        return tuple(
+            mutation
+            for record in self.frames
+            if (mutation := record.to_mutation_record()) is not None
+        )

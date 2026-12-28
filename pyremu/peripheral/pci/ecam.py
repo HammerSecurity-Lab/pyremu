@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pyremu.basic_types import AddrRange
+from pyremu.basic_types import AddrRange, IntPair, IntValues
 from pyremu.check_configs import AddrSpaceKind, DevAddrAttrs, DevAddrSpace
 from pyremu.memory.bus import Device
 from pyremu.memory.consts import PTE_R, PTE_W
@@ -21,7 +21,13 @@ from pyremu.peripheral.pci.consts import (
     PCI_ECAM_FUNCTION_STRIDE,
 )
 from pyremu.peripheral.pci.sriov import PciResourceAllocator
-from pyremu.peripheral.pci.types import PciBdf, PciDeviceSpec
+from pyremu.peripheral.pci.types import PciBdf, PciBdfs, PciDeviceSpec
+
+PciFunctionAttachment = tuple[PciBdf, PciFunctionConfig]
+PciFunctionAttachments = tuple[PciFunctionAttachment, ...]
+DecodedBdf = tuple[PciBdf, int]
+BarRange = IntPair
+DevAddrSpaces = tuple[DevAddrSpace, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +39,7 @@ class PciBridgeConfig:
     bus_start: int = 0
     bus_end: int = 0
     bar_window: AddrRange | None = None
-    irq_sources: tuple[int, ...] | None = None
+    irq_sources: IntValues | None = None
 
     def __post_init__(self) -> None:
         if not AddrRange(0, PCI_BUS_COUNT).contains(self.bus_start):
@@ -177,18 +183,18 @@ class PciHostBridge(Device):
     def function_at(self, bdf: PciBdf) -> PciFunctionConfig | None:
         return self._functions.get(bdf)
 
-    def attached_bdfs(self) -> tuple[PciBdf, ...]:
+    def attached_bdfs(self) -> PciBdfs:
         return tuple(sorted(self._functions, key=lambda bdf: bdf.requester_id))
 
     def attached_functions(
         self,
-    ) -> tuple[tuple[PciBdf, PciFunctionConfig], ...]:
+    ) -> PciFunctionAttachments:
         """按请求号升序返回已挂接的功能."""
         return tuple(
             (bdf, self._functions[bdf]) for bdf in self.attached_bdfs()
         )
 
-    def _decode(self, offset: int) -> tuple[PciBdf, int]:
+    def _decode(self, offset: int) -> DecodedBdf:
         bus = self._bus_start + offset // PCI_ECAM_BUS_STRIDE
         within_bus = offset % PCI_ECAM_BUS_STRIDE
         device = within_bus // PCI_ECAM_DEVICE_STRIDE
@@ -226,7 +232,7 @@ class PciHostBridge(Device):
         device_id: int,
         addr: int,
         is_write: bool,
-    ) -> tuple[int, int] | None:
+    ) -> BarRange | None:
         """把设备 DMA 地址转换为物理地址与页大小."""
         if self._iommu is None:
             return addr, 0x1000
@@ -283,7 +289,7 @@ class PciHostBridge(Device):
             offset += chunk
             remaining -= chunk
 
-    def bar_addr_spaces(self) -> tuple[DevAddrSpace, ...]:
+    def bar_addr_spaces(self) -> DevAddrSpaces:
         """返回已分配 BAR 与 MSI-X 表/挂起位数组的地址空间."""
         spaces: list[DevAddrSpace] = []
         for bdf, function in self.attached_functions():
@@ -313,7 +319,7 @@ class PciHostBridge(Device):
         bdf: PciBdf,
         function: PciFunctionConfig,
         bar_base: int,
-    ) -> tuple[DevAddrSpace, ...]:
+    ) -> DevAddrSpaces:
         msix = function.spec.msix
         if msix is None:
             return ()

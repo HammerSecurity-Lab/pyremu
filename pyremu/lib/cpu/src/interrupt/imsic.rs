@@ -12,7 +12,7 @@
 //! 时 IPI 由 CLINT MSIP 投递, eip 生命周期由 Python 侧 trap_handler.py 管理.
 
 use crate::consts::CFG_AIA;
-use crate::shared::IrqCtx;
+use crate::interrupt::IrqCtx;
 use crate::state::HartState;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 
@@ -114,9 +114,9 @@ pub(crate) fn imsic_eip_set(
 	// 不对其他线程的 HartState 创建 &mut.
 	let target = unsafe { &*(hart_states.add(hart) as *const HartState) };
 	let file: &ImsicFile = if file_off == 0x0000 {
-		&target.imsic_m
+		&target.imsic.m
 	} else {
-		&target.imsic_s
+		&target.imsic.s
 	};
 	let mip_bit: u64 = if file_off == 0x0000 { 1 << 11 } else { 1 << 9 };
 	let word = (eip_num >> 5) as usize;
@@ -134,7 +134,7 @@ pub(crate) fn imsic_eip_set(
 	// 与 3 不要求 eie, 由 imsic_line_asserted 的 IPI 分支计入.
 	if imsic_line_asserted(file) {
 		target.mip.fetch_or(mip_bit, Ordering::AcqRel);
-		crate::shared::kick_hart(hart);
+		crate::smp::wake::kick_hart(hart);
 	}
 }
 
@@ -154,9 +154,9 @@ pub(crate) fn imsic_eip_clear(
 	// 共享引用: 访问的 eip 与 mip 均为原子字段.
 	let target = unsafe { &*(hart_states.add(hart) as *const HartState) };
 	let file: &ImsicFile = if file_off == 0x0000 {
-		&target.imsic_m
+		&target.imsic.m
 	} else {
-		&target.imsic_s
+		&target.imsic.s
 	};
 	let mip_bit: u64 = if file_off == 0x0000 { 1 << 11 } else { 1 << 9 };
 	let word = (eip_num >> 5) as usize;
@@ -284,12 +284,12 @@ pub(crate) fn try_handle_imsic_concurrent(
 	pa: u64,
 	val: u64,
 	_state: &HartState,
-	clint: &IrqCtx,
+	irq: &IrqCtx,
 ) -> bool {
 	if !CFG_AIA {
 		return false;
 	}
-	let addr = match decode_imsic_addr(pa, clint.harts.harts_num as u64) {
+	let addr = match decode_imsic_addr(pa, irq.harts.harts_num as u64) {
 		Some(a) => a,
 		None => return false,
 	};
@@ -298,9 +298,9 @@ pub(crate) fn try_handle_imsic_concurrent(
 
 	if addr.reg_off == 0x0000 {
 		return imsic_handle_seteipnum(
-			clint.harts.hart_states.get(),
-			clint.harts.hart_threads.get(),
-			clint.harts.harts_num,
+			irq.harts.hart_states.get(),
+			irq.harts.hart_threads.get(),
+			irq.harts.harts_num,
 			addr.hart,
 			file_tag,
 			eip_num,
@@ -308,7 +308,7 @@ pub(crate) fn try_handle_imsic_concurrent(
 	}
 	if addr.reg_off == 0x0008 {
 		imsic_handle_clreipnum(
-			clint.harts.hart_states.get(),
+			irq.harts.hart_states.get(),
 			addr.hart,
 			file_tag,
 			eip_num,
@@ -437,9 +437,9 @@ pub(crate) fn imsic_line_asserted(file: &ImsicFile) -> bool {
 /// eithreshold 与中断编号范围的过滤与 compute_stopi、compute_mtopi 一致.
 pub(crate) fn sync_imsic(state: &mut HartState) {
 	// ---- M 文件驱动 MEIP (bit 11) ----
-	if state.imsic_m.present != 0 {
-		let line = imsic_line_asserted(&state.imsic_m);
-		if state.imsic_m.eidelivery != 0 {
+	if state.imsic.m.present != 0 {
+		let line = imsic_line_asserted(&state.imsic.m);
+		if state.imsic.m.eidelivery != 0 {
 			// 完整 IMSIC 模式, 按线路电平驱动 MEIP.
 			if line {
 				state.mip.fetch_or(1 << 11, Ordering::AcqRel);
@@ -454,9 +454,9 @@ pub(crate) fn sync_imsic(state: &mut HartState) {
 	}
 
 	// ---- S 文件驱动 SEIP (bit 9) ----
-	if state.imsic_s.present != 0 {
-		let line = imsic_line_asserted(&state.imsic_s);
-		if state.imsic_s.eidelivery != 0 {
+	if state.imsic.s.present != 0 {
+		let line = imsic_line_asserted(&state.imsic.s);
+		if state.imsic.s.eidelivery != 0 {
 			if line {
 				state.mip.fetch_or(1 << 9, Ordering::AcqRel);
 			} else {
@@ -475,9 +475,9 @@ pub(crate) fn sync_imsic(state: &mut HartState) {
 #[inline]
 pub(crate) fn sync_imsic_one(state: &mut HartState, mfile: bool) {
 	let (file, mip_bit): (&ImsicFile, u64) = if mfile {
-		(&state.imsic_m, 1 << 11)
+		(&state.imsic.m, 1 << 11)
 	} else {
-		(&state.imsic_s, 1 << 9)
+		(&state.imsic.s, 1 << 9)
 	};
 	if file.present == 0 {
 		return;

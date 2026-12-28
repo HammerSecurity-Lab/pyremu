@@ -10,6 +10,7 @@ from pathlib import Path
 import time
 from typing import Any
 
+from pyremu.basic_types import DictValues
 from pyremu.proto_diff.event_log.consts import (
     CAPTURES,
     LOG_VERSION,
@@ -142,7 +143,7 @@ class EventLogWriter:
     def close(
         self,
         stop_reason: str = "done",
-        unfired: tuple[dict, ...] = (),
+        unfired: DictValues = (),
     ) -> None:
         if self._text is None:
             return

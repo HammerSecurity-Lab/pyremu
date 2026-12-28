@@ -33,8 +33,11 @@ from pyremu.peripheral.consts.spi import (
 from pyremu.peripheral.model.primitives import (
     Register,
     RegisterField,
+    RegisterFields,
     RegisterFieldState,
+    Registers,
     Switch,
+    Switches,
 )
 from pyremu.peripheral.model.runtime import RegisterBank
 from pyremu.peripheral.model.semantic import PeripheralModel
@@ -112,7 +115,7 @@ class SimpleSPIModel(PeripheralModel):
     name = "spi"
     description = "简单 SPI 主模式控制器"
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         return (
             Register("ctrl", SPI_REG_CTRL, description="控制寄存器"),
             Register(
@@ -141,7 +144,7 @@ class SimpleSPIModel(PeripheralModel):
             ),
         )
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         return (
             RegisterField("ctrl_en", "ctrl", 0, 1, description="SPI 使能"),
             RegisterField("ctrl_cpol", "ctrl", 1, 1, description="时钟极性"),
@@ -184,7 +187,7 @@ class SimpleSPIModel(PeripheralModel):
             RegisterField("div_value", "div", 0, 8, description="分频系数"),
         )
 
-    def switches(self) -> tuple[Switch, ...]:
+    def switches(self) -> Switches:
         return (
             Switch(
                 name="spi_enable",

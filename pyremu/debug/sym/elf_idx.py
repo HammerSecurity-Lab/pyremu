@@ -15,6 +15,7 @@ from array import array
 import bisect
 import struct
 
+from pyremu.basic_types import IntQuad, IntTriple
 from pyremu.basic_types.exceptions import ElfFormatError
 from pyremu.utils.math.hash import fnv1a_32
 from pyremu.utils.parse_bin.elf import (
@@ -130,7 +131,7 @@ class ElfSymbolIndex:
         self,
         data: bytes,
         offset: int,
-    ) -> tuple[int, int, int, int] | None:
+    ) -> IntQuad | None:
         """从已读入的符号表数据中取出一条记录; 不满足过滤条件时返回 None."""
         (
             st_name,
@@ -146,7 +147,7 @@ class ElfSymbolIndex:
             return None
         return st_name, st_info, st_value, st_size
 
-    def _symbol_record(self, sym_index: int) -> tuple[int, int, int] | None:
+    def _symbol_record(self, sym_index: int) -> IntTriple | None:
         """读取一个符号的 (名称偏移, 值, 大小)."""
         data = self._elf.pread(
             self._symtab_offset + sym_index * ELF64_SYM_SIZE,

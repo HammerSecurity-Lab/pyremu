@@ -10,9 +10,9 @@
     stdin -> Rust termio 线程 -> 接收环形缓冲区 -> drain_rx -> UART 接收缓冲区
     TXDATA -> 发送环形缓冲区 -> 归档线程 -> consume_tx_byte -> stdout
 
-libtermio.so 可用时由 Rust 线程接管 stdin、stdout 与终端属性; 不可用时退化为
-``FallbackPoller``, 以固定间隔轮询 stdin. 两种后端都只把输入写入接收环形缓冲区,
-由同一个读出路径写入 UART; 终端属性在回退时由调试器设置.
+libtermio.so 可用时由 Rust 线程接管 stdin、stdout 与终端属性; 不可用时由调用方
+显式调用 ``start_fallback()`` 启动 ``FallbackPoller``, 以固定间隔轮询 stdin.
+两种后端都只把输入写入接收环形缓冲区, 由同一个读出路径写入 UART.
 
 索引与通知:
 
@@ -26,7 +26,8 @@ libtermio.so 可用时由 Rust 线程接管 stdin、stdout 与终端属性; 不�
 
 Usage:
     term = TerminalIO(uart, wake_event, stdio_fds=(stdin_fd, stdout_fd))
-    native = term.start()  # True: Rust 线程接管终端; False: Python 回退
+    native = term.start()  # True: Rust 线程接管终端; False: 原生后端不可用
+    term.start_fallback()  # 显式启动 Python 轮询后端
     term.drain_rx()        # 把接收环形缓冲区的字节写入 UART 接收缓冲区
     term.drain_tx_logs()   # 把发送条目记入 hart 日志
     term.stop()            # 停止线程, 恢复终端, 读出残留数据
@@ -37,9 +38,11 @@ from __future__ import annotations
 import atexit
 import ctypes
 from dataclasses import dataclass
+import os
 import threading
 from typing import Any, Callable, TYPE_CHECKING
 
+from pyremu.basic_types import IntPair
 from pyremu.nexus import (
     termio_attach,
     termio_available,
@@ -47,6 +50,7 @@ from pyremu.nexus import (
     termio_stop,
     TermIoHandle,
 )
+from pyremu.termio.ansi import TerminalDisplay
 from pyremu.termio.fallback import FallbackPoller
 from pyremu.termio.notify import NotifyOps
 from pyremu.termio.rings import ByteRing, RX_CAP, TxRing
@@ -56,6 +60,10 @@ from pyremu.termio.tx_ops import TxOps
 
 if TYPE_CHECKING:
     from pyremu.peripheral.uart import UART
+
+
+class TerminalIOError(RuntimeError):
+    """原生终端后端启动失败."""
 
 
 @dataclass(frozen=True)
@@ -78,7 +86,7 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
         self,
         uart: UART,
         wake_event: threading.Event,
-        stdio_fds: tuple[int, int] = (0, 1),
+        stdio_fds: IntPair = (0, 1),
         hooks: TerminalHooks | None = None,
     ) -> None:
         """stdio_fds 为 (stdin 文件描述符, stdout 文件描述符).
@@ -99,7 +107,7 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
         # 归档线程写 tx_drain 并提交 stdout; Python 日志消费者另持 _tx_log_rd.
         self._tx = TxRing()
         self._tx_log_rd = 0
-        self._tx_drain_lock = threading.Lock()
+        self._tx_drain_lock = threading.Condition()
 
         # 接收环形缓冲区: Rust 写 rx_wr, Python 写 rx_rd. 推进 rx_rd 即向
         # Rust 发布消费进度, 对端据此在接收缓冲区容量不足时暂停读取 stdin.
@@ -114,8 +122,12 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
 
         # 运行状态与进入运行模式前保存的终端属性
         self._native_active = False
+        self._is_echo_muted = False
         self._atexit_registered = False
         self._saved_term_attrs: list | None = None
+        self._start_error: str | None = None
+        self._display: TerminalDisplay | None = None
+        self._host_size: IntPair | None = None
 
         # 控制台回显: 终端未接管 stdout 时由 UART 经该回调写出.
         if self._uart is not None:
@@ -165,6 +177,13 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
         return self._tx_stdout_fd
 
     @property
+    def native_tx_stdout_fd(self) -> int:
+        """Rust 输出线程使用的 eventfd; 启用显示层时为 -1."""
+        if self._display is not None:
+            return -1
+        return self._tx_stdout_fd
+
+    @property
     def tx_wr(self):
         """发送写索引 ctypes 对象, 由 CPU 引擎写, 按 32 位单调递增."""
         return self._tx.wr
@@ -207,16 +226,74 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
         """Rust termio 线程是否正在运行并接管终端."""
         return self._native_active
 
+    @property
+    def start_error(self) -> str | None:
+        """最近一次启动失败的说明; 成功启动后为 None."""
+        return self._start_error
+
     def start(self) -> bool:
-        """启动后台 I/O.
+        """启动原生终端后台 I/O.
 
         Returns:
             True: Rust 线程接管终端;
-            False: 回退到 Python 轮询线程.
+            False: libtermio.so 不可用, 未启动任何后端, 由调用方决定是否调用
+            ``start_fallback()``.
+
+        Raises:
+            TerminalIOError: libtermio.so 可用但终端线程启动失败.
         """
         if self._is_running():
             return self._native_active
+        self._start_error = None
+        if not termio_available():
+            self._start_error = "libtermio.so 不可用"
+            return False
+        self._prepare_start()
+        result = termio_attach(self._build_handle())
+        if result != 0:
+            self._restore_failed_start()
+            self._start_error = f"terminal_io_attach 返回 {result}"
+            raise TerminalIOError(self._start_error)
+        self._native_active = True
+        self._uart.set_console_echo(False)
+        self._uart.set_console_submit(self._display is not None)
+        self._is_echo_muted = True
+        self._start_display()
+        if not self._atexit_registered:
+            # 进程异常退出时恢复终端
+            atexit.register(self.stop)
+            self._atexit_registered = True
+        self.start_tx_archive_thread()
+        self.start_rx_daemon()
+        return True
 
+    def start_fallback(self) -> bool:
+        """显式启动 Python 轮询后端与收发守护线程.
+
+        Returns:
+            True: 轮询线程与收发守护线程已启动;
+            False: 轮询线程未启动, 原因写入 ``start_error``.
+        """
+        if self._is_running():
+            return self._fallback.is_running
+        self._start_error = None
+        self._prepare_start()
+        self._fallback.start()
+        if not self._fallback.is_running:
+            self._restore_failed_start()
+            self._start_error = "Python 轮询后端未启动"
+            return False
+        if self._display is not None and self._uart is not None:
+            self._uart.set_console_echo(False)
+            self._uart.set_console_submit(True)
+            self._is_echo_muted = True
+            self._start_display()
+        self.start_tx_archive_thread()
+        self.start_rx_daemon()
+        return True
+
+    def _prepare_start(self) -> None:
+        """启动前重建 eventfd、重置标志并进入逐字节转发模式."""
         # 必须先重建 eventfd, 否则线程在 poll.register(-1) 抛未捕获异常.
         if self._tx_notify_r < 0:
             self._create_notify_fds()
@@ -225,6 +302,7 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
         # 缓冲区中剩余的字节, 不必等守护线程被唤醒.
         if self._uart is not None:
             self._uart.set_rx_room_notifier(self.drain_rx)
+        self._configure_display()
 
         self._stop_flag.value = 0
         self._pause_flag.value = 0
@@ -232,23 +310,54 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
         self._enter_raw_mode()
         if self._uart is not None:
             self._uart.clear_rx()
-        if not termio_available() or termio_attach(self._build_handle()) != 0:
-            # 回退后端与被调试程序使用同一套环形缓冲区与守护线程:
-            # 输入由 FallbackPoller 写入接收缓冲区, 发送归档线程负责输出.
-            self._fallback.start()
-            self.start_tx_archive_thread()
-            self.start_rx_daemon()
-            return False
-        self._native_active = True
-        self._uart.set_console_echo(False)
-        self._uart.set_console_submit(False)
-        if not self._atexit_registered:
-            # 进程异常退出时恢复终端
-            atexit.register(self.stop)
-            self._atexit_registered = True
-        self.start_tx_archive_thread()
-        self.start_rx_daemon()
-        return True
+
+    def _configure_display(self) -> None:
+        """按宿主终端尺寸创建 ANSI 显示层."""
+        self._clear_display()
+        if self._uart is None:
+            return
+        try:
+            size = os.get_terminal_size(self._stdout_fd)
+        except OSError:
+            return
+        self._host_size = (size.columns, size.lines)
+        display = TerminalDisplay(size.columns, size.lines)
+        self._display = display
+        self._uart.set_tx_transform(display.feed)
+
+    def _clear_display(self) -> None:
+        self._display = None
+        self._host_size = None
+        if self._uart is not None:
+            self._uart.set_tx_transform(None)
+
+    def _start_display(self) -> None:
+        if self._display is not None and self._uart is not None:
+            self._uart.write_console_bytes(self._display.start())
+
+    def _refresh_terminal_size(self) -> None:
+        """检测宿主终端尺寸变化并重绘当前显示层."""
+        display = self._display
+        if display is None or self._uart is None:
+            return
+        try:
+            size = os.get_terminal_size(self._stdout_fd)
+        except OSError:
+            return
+        current = (size.columns, size.lines)
+        if current == self._host_size:
+            return
+        self._host_size = current
+        self._uart.write_console_bytes(display.resize(*current))
+
+    def _restore_failed_start(self) -> None:
+        """启动失败时撤销启动前设置的回调、终端属性与标志."""
+        if self._uart is not None:
+            self._uart.set_rx_room_notifier(None)
+        self._clear_display()
+        self._exit_raw_mode()
+        self._stop_flag.value = 0
+        self._pause_flag.value = 0
 
     def stop(self) -> None:
         """停止后台 I/O, 恢复终端属性, 读出残留数据.
@@ -280,8 +389,13 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
         self.drain_tx_logs()
         if self._uart is not None:
             self._uart.flush_tx_pending()
+        if self._display is not None and self._uart is not None:
+            self._uart.write_console_bytes(self._display.leave())
+        self._clear_display()
         if self._native_active:
             self._native_active = False
+        if self._is_echo_muted and self._uart is not None:
+            self._is_echo_muted = False
             self._uart.set_console_echo(True)
             self._uart.set_console_submit(True)
         self._exit_raw_mode()
@@ -320,7 +434,7 @@ class TerminalIO(NotifyOps, TtyOps, RxOps, TxOps):
         h.tx.ring.cap = self._tx.entry_cap
         h.tx.ring.wr = ctypes.addressof(self._tx.wr)
         h.tx.ring.rd = ctypes.addressof(self._tx.drain)
-        h.tx.notify_fd = self._tx_stdout_fd
+        h.tx.notify_fd = self.native_tx_stdout_fd
         h.stop_flag = ctypes.addressof(self._stop_flag)
         h.pause_flag = ctypes.addressof(self._pause_flag)
         return h

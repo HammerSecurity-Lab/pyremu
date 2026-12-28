@@ -4,45 +4,67 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import random
 
-from pyremu.proto_diff.event_log import Patch
-from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
+from pyremu.basic_types import Counter
+from pyremu.proto_diff.fuzz.automaton import TraceAutomaton
 from pyremu.proto_diff.fuzz.mutation import MutationRequest
-from pyremu.proto_diff.fuzz.policy.decision import LinkDecision
-from pyremu.proto_diff.fuzz.policy.source import PolicyHooks, PolicySource
-from pyremu.proto_diff.fuzz.seed_sequence import SeedFrame, SeedSequence
-from pyremu.utils.rand import seeded_rng
+from pyremu.proto_diff.fuzz.policy.source import (
+    LinkDecision,
+    PolicyHooks,
+    PolicySource,
+)
+from pyremu.proto_diff.fuzz.seed_editor import SeedSequenceEditor
+from pyremu.proto_diff.fuzz.seed_sequence import (
+    SeedFrame,
+    SeedFrames,
+    SeedSequence,
+    SeedSequenceProbability,
+    SequenceMutation,
+)
+from pyremu.proto_diff.ops import (
+    Patch,
+)
+from pyremu.proto_diff.semantics import SemanticFeedback
+from pyremu.trace.coverage import CoverageUpdate
+from pyremu.utils.math import normalize_weights, sample_weighted
+
+MutationResult = tuple[bytes, str | None]
 
 
 class SeedSequencePolicy(PolicyHooks):
     """按发送方向从种子序列选择报文替代当前帧并施加字段变异.
 
     种子序列由 Broker 捕获的协议流程报文构成; 当前方向存在种子报文时,
-    按 ``probability`` 选择序列中的下一个报文, 将其作为目标收到的帧, 并按
-    基础策略配置的变异方案修改种子报文. 未选中或缺少对应方向种子时报文
-    交给基础单帧策略处理.
+    每帧按 ``probability.selection_weights`` 选择下一段种子帧或委托基础
+    策略, 采用种子帧时按基础策略配置的变异方案修改报文. 每轮开始时按其余
+    权重分量对序列做结构变异; 缺少对应方向种子时交给基础单帧策略处理.
     """
 
     def __init__(
         self,
         base: PolicySource,
         sequence: SeedSequence,
-        probability: float = 1.0,
+        probability: SeedSequenceProbability = SeedSequenceProbability(),
         sequence_loader: Callable[[], SeedSequence] | None = None,
-        allow_empty: bool = False,
+        automaton: TraceAutomaton | None = None,
     ) -> None:
-        if not 0.0 <= probability <= 1.0:
-            raise ValueError("probability 必须在 0 到 1 之间")
-        if not sequence and sequence_loader is None and not allow_empty:
+        if not sequence and sequence_loader is None:
             raise ValueError("种子序列不能为空")
         self._base = base
         self._sequence = sequence
         self._probability = probability
         self._sequence_loader = sequence_loader
+        self.editor = SeedSequenceEditor(automaton, base.seed, 0)
+        self.automaton = self.editor.automaton
         self._seed = base.seed
         self._cursor = 0
-        self._novel_frames: tuple[SeedFrame, ...] = ()
+        self._round_counter = Counter()
+        self._novel_frames: SeedFrames = ()
+
+    @property
+    def _round(self) -> int:
+        """当前轮次编号; 首次调用 start_round 前与首次调用时均为 0."""
+        return max(self._round_counter.value - 1, 0)
 
     @property
     def seed(self) -> int:
@@ -60,8 +82,19 @@ class SeedSequencePolicy(PolicyHooks):
                     SeedSequence(self._novel_frames), loaded
                 )
         self._cursor = 0
+        self.automaton.reset_state()
+        self._round_counter()
         self._base.start_round()
         self._seed = self._base.seed
+        self.editor.reset(self._seed, self._round)
+        self._sequence = self._mutate_sequence(self._sequence)
+
+    def _mutate_sequence(self, sequence: SeedSequence) -> SeedSequence:
+        return self.editor.edit(
+            sequence,
+            self._probability,
+            self._base.mutations,
+        )
 
     @property
     def mutations(self) -> tuple:
@@ -84,29 +117,25 @@ class SeedSequencePolicy(PolicyHooks):
         index: int,
         frame: bytes,
     ) -> LinkDecision | None:
-        rng = seeded_rng(self._seed, direction, index, "seed")
         source = direction.split("->", 1)[0]
-        seed_frame = (
-            self._next_seed(source)
-            if self._probability > 0.0 and rng.random() < self._probability
-            else None
+        choice = sample_weighted(
+            normalize_weights(self._probability.selection_weights),
+            self.editor.rng.random(),
         )
+        seed_frame = self._next_seed(source) if choice == 0 else None
         if seed_frame is None:
             return self._base.event_for(direction, index, frame)
-        mutated = self._mutate(seed_frame.frame, rng)
+        mutated, field = self._mutate(seed_frame.frame)
         if mutated == frame:
             return None
-        return LinkDecision(
-            "corrupt",
-            patches=(
-                Patch(
-                    offset=0,
-                    delete=len(frame),
-                    insert=mutated,
-                    operation="seed",
-                ),
-            ),
+        patch = Patch(
+            offset=0,
+            delete=len(frame),
+            insert=mutated,
+            operation="seed",
+            field=field,
         )
+        return LinkDecision("corrupt", patches=(patch,))
 
     def observe(
         self,
@@ -118,23 +147,39 @@ class SeedSequencePolicy(PolicyHooks):
         self._base.observe(direction, index, frame, records)
 
     def on_feedback(self, feedback: SemanticFeedback) -> None:
+        self.automaton.advance(feedback.to_trace_event())
         self._base.on_feedback(feedback)
 
     def on_round_outcome(self, is_changed: bool) -> None:
         """把每轮离线结果转交基础策略."""
         self._base.on_round_outcome(is_changed)
 
-    def on_block_coverage(self, tokens: frozenset[str]) -> None:
-        """把一轮基本块覆盖转交基础策略."""
-        self._base.on_block_coverage(tokens)
+    def on_block_coverage(self, update: CoverageUpdate) -> None:
+        """把一轮基本块与迁移覆盖转交基础策略."""
+        self._base.on_block_coverage(update)
 
     def to_json(self) -> dict:
         base_json = self._base.to_json()
         return {
             "mode": "seed_sequence",
             "seed": self._seed,
-            "probability": self._probability,
-            "sequence_frames": len(self._sequence),
+            "round": self._round,
+            "weights": {
+                "delegate": self._probability.delegate,
+                "seed": self._probability.seed,
+                "unchanged": self._probability.unchanged,
+                "duplicate": self._probability.duplicate,
+                "delete": self._probability.delete,
+                "swap": self._probability.swap,
+                "truncate": self._probability.truncate,
+                "repeat": self._probability.repeat,
+                "insert": self._probability.insert,
+                "reorder": self._probability.reorder,
+                "combine": self._probability.combine,
+                "joint": self._probability.joint,
+            },
+            "frames": len(self._sequence),
+            "automaton": self.automaton.to_json(),
             "base": base_json,
         }
 
@@ -150,19 +195,22 @@ class SeedSequencePolicy(PolicyHooks):
                 return item
         return None
 
-    def _mutate(self, frame: bytes, rng: random.Random) -> bytes:
+    def _mutate(self, frame: bytes) -> MutationResult:
         mutations = self._base.mutations
         if not mutations:
-            return bytes(frame)
-        request: MutationRequest = mutations[rng.randrange(len(mutations))]
-        patch = request.mutate(frame, rng)
+            return bytes(frame), None
+        request: MutationRequest = mutations[
+            self.editor.rng.randrange(len(mutations))
+        ]
+        patch = request.mutate(frame, self.editor.rng)
         if patch is None:
-            return bytes(frame)
+            return bytes(frame), None
         return (
             frame[: patch.offset]
             + patch.insert
-            + frame[patch.offset + patch.delete :]
+            + frame[patch.offset + patch.delete :],
+            patch.field,
         )
 
 
-__all__ = ["SeedSequencePolicy"]
+__all__ = ["SeedSequencePolicy", "SeedSequenceProbability", "SequenceMutation"]

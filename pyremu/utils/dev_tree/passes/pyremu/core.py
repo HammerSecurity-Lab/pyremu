@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pyremu.basic_types import IntPair
 from pyremu.check_configs import check_reserved_ranges
 from pyremu.platform import InterruptMode, PlatformConfig
 from pyremu.utils.dev_tree.dtb.writer import (
@@ -31,7 +32,7 @@ class DtbBuilder:
         devices: DefaultDtbDev,
         bootargs: str | None,
         initrd: Initrd | None,
-        reserved_ranges: list[tuple[int, int]],
+        reserved_ranges: list[IntPair],
     ) -> None:
         self._cfg = cfg
         self._devices = devices
@@ -126,7 +127,7 @@ def build_default_dtb(
     devices: DefaultDtbDev | None = None,
     bootargs: str | None = None,
     initrd: Initrd | None = None,
-    reserved_ranges: list[tuple[int, int]] | None = None,
+    reserved_ranges: list[IntPair] | None = None,
 ) -> bytes:
     """基于平台配置和外设映射构建完整的 DTB blob.
 

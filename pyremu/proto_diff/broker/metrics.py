@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from pyremu.proto_diff.actions import Action
 from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
+from pyremu.proto_diff.fuzz.outcome import parse_outcome
+from pyremu.proto_diff.ops import Action
+from pyremu.proto_diff.semantics import SemanticFeedback
 from pyremu.utils.math import quantile
 
 # 位置种类超过该值时只输出 corrupt 的子操作计数.
@@ -30,6 +31,8 @@ class BrokerMetrics:
     _corrupt_sub_operations: dict[str, int] = field(default_factory=dict)
     _corrupt_positions: dict[str, int] = field(default_factory=dict)
     feedback: dict[str, int] = field(default_factory=dict)
+    parse_status: dict[str, int] = field(default_factory=dict)
+    corrupt_parse_status: dict[str, int] = field(default_factory=dict)
 
     def add_incoming(self, source: str, size: int) -> None:
         self.frames_in += 1
@@ -40,6 +43,14 @@ class BrokerMetrics:
         self.actions[record.action] = self.actions.get(record.action, 0) + 1
         if record.action == Action.CORRUPT:
             self._add_corrupt(record)
+        outcome = parse_outcome(record.output)
+        if outcome is not None:
+            status = outcome.status
+            self.parse_status[status] = self.parse_status.get(status, 0) + 1
+            if record.action == Action.CORRUPT:
+                self.corrupt_parse_status[status] = (
+                    self.corrupt_parse_status.get(status, 0) + 1
+                )
         latency = record.released_ms - record.received_ms
         if record.received_ms > 0 and latency >= 0:
             self._latencies_ms.append(latency)
@@ -96,8 +107,13 @@ class BrokerMetrics:
             "actions": dict(sorted(actions.items())),
             "directions": dict(sorted(self.directions.items())),
             "feedback": dict(sorted(self.feedback.items())),
+            "parse_status": dict(sorted(self.parse_status.items())),
             "latency": latency,
         }
+        if self.corrupt_parse_status:
+            result["corrupt_parse_status"] = dict(
+                sorted(self.corrupt_parse_status.items())
+            )
         if (
             self._corrupt_positions
             and len(self._corrupt_positions) <= CORRUPT_POSITION_LIMIT

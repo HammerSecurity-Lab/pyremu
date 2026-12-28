@@ -12,8 +12,8 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 /* 540: 建立批次. 成功时 batch_id 为出参. */
 long tee_ioctl_batch_begin(unsigned long arg) {
@@ -44,15 +44,7 @@ long tee_ioctl_batch_begin(unsigned long arg) {
 	);
 	vfree(manifest_buf);
 	if ((long)ret.error < 0) {
-		if ((long)ret.error == SBI_ERR_NO_SHMEM) {
-			pr_debug(
-				"tee_enclave: BATCH_BEGIN(540) capacity rejection, error=%ld\n",
-				ret.error
-			);
-		} else {
-			pr_err("tee_enclave: BATCH_BEGIN(540) failed, error=%ld\n", ret.error);
-		}
-		return sbi_err_to_errno((long)ret.error);
+		return tee_sbi_error("BATCH_BEGIN(540)", (long)ret.error);
 	}
 	kargs.batch_id = (unsigned long long)ret.error;
 	if (copy_to_user((void __user *)arg, &kargs, sizeof(kargs))) {

@@ -2,21 +2,38 @@
 
 from __future__ import annotations
 
+from pyremu.basic_types import IntPair, IntTriple
 from pyremu.proto_diff.consts import (
     ETH_HEADER_LEN,
     ETH_IPV4,
     ETH_IPV6,
-    ICMP_HEADER_LEN,
     IPPROTO_ICMP,
     IPPROTO_ICMPV6,
     IPPROTO_TCP,
     IPPROTO_UDP,
     IPV4_MIN_HEADER_LEN,
     IPV6_HEADER_LEN,
-    TCP_HEADER_LEN,
     UDP_HEADER_LEN,
 )
+from pyremu.proto_diff.protocols.eth.fields import (
+    ip_payload_end,
+    ipv6_layout,
+)
+from pyremu.proto_diff.protocols.schema import load_protocol_schema
+from pyremu.proto_diff.protocols.schema.locator import SchemaFieldLocator
+from pyremu.proto_diff.protocols.schema.runtime import parse_layer
 from pyremu.utils.checksum import checksum16
+from pyremu.utils.type_aux.byte_seq import read_be
+
+_IPV4_LOCATOR = SchemaFieldLocator("ethernet", "ipv4")
+_IPV6_LOCATOR = SchemaFieldLocator("ethernet", "ipv6")
+_UDP_LOCATOR = SchemaFieldLocator("ethernet", "udp")
+_PROTOCOL_SCHEMAS = {
+    IPPROTO_TCP: "tcp",
+    IPPROTO_UDP: "udp",
+    IPPROTO_ICMP: "icmpv4",
+    IPPROTO_ICMPV6: "icmpv6",
+}
 
 
 def repair_ethernet_dependencies(
@@ -50,22 +67,56 @@ def _restore_lengths(
         _restore_ipv6_lengths(original, data, delta)
 
 
+def _restore_udp_length(
+    original: bytes,
+    data: bytearray,
+    original_start: int,
+    transport_start: int,
+    transport_delta: int,
+) -> None:
+    if (
+        len(original) < original_start + UDP_HEADER_LEN
+        or len(data) < transport_start + UDP_HEADER_LEN
+    ):
+        return
+    original_span = _UDP_LOCATOR.span(original, "length")
+    data_span = _UDP_LOCATOR.span(bytes(data), "length")
+    if original_span is None or data_span is None:
+        return
+    length = read_be(original, original_span[0], original_span[1])
+    if length < UDP_HEADER_LEN:
+        return
+    length = min(length + transport_delta, 0xFFFF)
+    offset, size = data_span
+    data[offset : offset + size] = length.to_bytes(size, "big")
+
+
 def _ipv4_ihls(
     original: bytes,
     data: bytearray,
-) -> tuple[int, int] | None:
+) -> IntPair | None:
     start = ETH_HEADER_LEN
-    if len(original) < start + IPV4_MIN_HEADER_LEN:
+    if (
+        len(original) < start + IPV4_MIN_HEADER_LEN
+        or len(data) < start + IPV4_MIN_HEADER_LEN
+    ):
         return None
-    if len(data) < start + IPV4_MIN_HEADER_LEN:
+    original_span = _IPV4_LOCATOR.span(original, "version_ihl")
+    data_span = _IPV4_LOCATOR.span(bytes(data), "version_ihl")
+    if original_span is None or data_span is None:
         return None
-    if original[start] >> 4 != 4 or data[start] >> 4 != 4:
+    original_byte = original[original_span[0]]
+    data_byte = data[data_span[0]]
+    if original_byte >> 4 != 4 or data_byte >> 4 != 4:
         return None
-    original_ihl = (original[start] & 0x0F) * 4
-    ihl = (data[start] & 0x0F) * 4
-    if original_ihl < IPV4_MIN_HEADER_LEN or ihl < IPV4_MIN_HEADER_LEN:
-        return None
-    if start + original_ihl > len(original) or start + ihl > len(data):
+    original_ihl = (original_byte & 0x0F) * 4
+    ihl = (data_byte & 0x0F) * 4
+    if (
+        original_ihl < IPV4_MIN_HEADER_LEN
+        or ihl < IPV4_MIN_HEADER_LEN
+        or start + original_ihl > len(original)
+        or start + ihl > len(data)
+    ):
         return None
     return original_ihl, ihl
 
@@ -79,29 +130,34 @@ def _restore_ipv4_lengths(
     if ihls is None:
         return
     original_ihl, ihl = ihls
-    start = ETH_HEADER_LEN
-    total = int.from_bytes(original[start + 2 : start + 4], "big")
-    if total < original_ihl:
-        return
-    total = min(total + delta, 0xFFFF)
-    data[start + 2 : start + 4] = total.to_bytes(2, "big")
-    if original[start + 9] != IPPROTO_UDP or data[start + 9] != IPPROTO_UDP:
-        return
-    original_start = start + original_ihl
-    transport_start = start + ihl
+    original_total = _IPV4_LOCATOR.span(original, "total_length")
+    data_total = _IPV4_LOCATOR.span(bytes(data), "total_length")
+    original_protocol = _IPV4_LOCATOR.span(original, "protocol")
+    data_protocol = _IPV4_LOCATOR.span(bytes(data), "protocol")
     if (
-        len(original) < original_start + UDP_HEADER_LEN
-        or len(data) < transport_start + UDP_HEADER_LEN
+        original_total is None
+        or data_total is None
+        or original_protocol is None
+        or data_protocol is None
     ):
         return
-    length = int.from_bytes(
-        original[original_start + 4 : original_start + 6],
-        "big",
-    )
-    if length < UDP_HEADER_LEN:
+    total = read_be(original, original_total[0], original_total[1])
+    if (
+        total < original_ihl
+        or original[original_protocol[0]] != IPPROTO_UDP
+        or data[data_protocol[0]] != IPPROTO_UDP
+    ):
         return
-    length = min(length + delta, 0xFFFF)
-    data[transport_start + 4 : transport_start + 6] = length.to_bytes(2, "big")
+    total = min(total + delta, 0xFFFF)
+    offset, size = data_total
+    data[offset : offset + size] = total.to_bytes(size, "big")
+    _restore_udp_length(
+        original,
+        data,
+        ETH_HEADER_LEN + original_ihl,
+        ETH_HEADER_LEN + ihl,
+        delta - (ihl - original_ihl),
+    )
 
 
 def _restore_ipv6_lengths(
@@ -115,15 +171,27 @@ def _restore_ipv6_lengths(
         or len(data) < start + IPV6_HEADER_LEN
     ):
         return
-    if original[start] >> 4 != 6 or data[start] >> 4 != 6:
+    original_version = _IPV6_LOCATOR.span(original, "version_flow")
+    data_version = _IPV6_LOCATOR.span(bytes(data), "version_flow")
+    if (
+        original_version is None
+        or data_version is None
+        or original[original_version[0]] >> 4 != 6
+        or data[data_version[0]] >> 4 != 6
+    ):
         return
-    length = int.from_bytes(original[start + 4 : start + 6], "big")
+    original_length = _IPV6_LOCATOR.span(original, "payload_length")
+    data_length = _IPV6_LOCATOR.span(bytes(data), "payload_length")
+    if original_length is None or data_length is None:
+        return
+    length = read_be(original, original_length[0], original_length[1])
     if length == 0:
         return
     length = min(length + delta, 0xFFFF)
-    data[start + 4 : start + 6] = length.to_bytes(2, "big")
-    original_upper = _ipv6_upper(original, start)
-    current_upper = _ipv6_upper(bytes(data), start)
+    offset, size = data_length
+    data[offset : offset + size] = length.to_bytes(size, "big")
+    original_upper = _ipv6_upper(original)
+    current_upper = _ipv6_upper(bytes(data))
     if (
         original_upper is None
         or current_upper is None
@@ -133,84 +201,61 @@ def _restore_ipv6_lengths(
         return
     original_start = original_upper[1]
     transport_start = current_upper[1]
-    if (
-        len(original) < original_start + UDP_HEADER_LEN
-        or len(data) < transport_start + UDP_HEADER_LEN
-    ):
-        return
-    udp_length = int.from_bytes(
-        original[original_start + 4 : original_start + 6],
-        "big",
+    transport_delta = (current_upper[2] - transport_start) - (
+        original_upper[2] - original_start
     )
-    if udp_length < UDP_HEADER_LEN:
-        return
-    udp_length = min(udp_length + delta, 0xFFFF)
-    data[transport_start + 4 : transport_start + 6] = udp_length.to_bytes(
-        2, "big"
+    _restore_udp_length(
+        original,
+        data,
+        original_start,
+        transport_start,
+        transport_delta,
     )
 
 
 def _ipv6_upper(
     frame: bytes | bytearray,
-    start: int,
-) -> tuple[int, int, int] | None:
-    """跳过 IPv6 扩展头, 返回上层协议、传输层起点与 IPv6 负载终点."""
-    if len(frame) < start + IPV6_HEADER_LEN:
+) -> IntTriple | None:
+    """按协议定义跳过 IPv6 扩展头, 返回上层协议与传输层位置."""
+    raw = bytes(frame)
+    layout = ipv6_layout(raw)
+    if layout is None:
         return None
-    payload_length = int.from_bytes(frame[start + 4 : start + 6], "big")
-    end = min(start + IPV6_HEADER_LEN + payload_length, len(frame))
-    cursor = start + IPV6_HEADER_LEN
-    next_header = frame[start + 6]
-    for _ in range(8):
-        if next_header == 44:
-            if cursor + 8 > end:
-                return None
-            next_header = frame[cursor]
-            cursor += 8
-            continue
-        if next_header not in (0, 43, 60):
-            return next_header, cursor, end
-        if cursor + 2 > end:
-            return None
-        header_length = (frame[cursor + 1] + 1) * 8
-        if cursor + header_length > end:
-            return None
-        next_header = frame[cursor]
-        cursor += header_length
-    return None
+    end = ip_payload_end(raw)
+    if end is None:
+        end = len(raw)
+    return layout.protocol, layout.transport_start, end
 
 
 def _repair_ipv4(data: bytearray) -> None:
     start = ETH_HEADER_LEN
     if len(data) < start + IPV4_MIN_HEADER_LEN:
         return
-    if data[start] >> 4 != 4:
+    raw = bytes(data)
+    version_span = _IPV4_LOCATOR.span(raw, "version_ihl")
+    if version_span is None:
         return
-    ihl = (data[start] & 0x0F) * 4
+    version_byte = raw[version_span[0]]
+    if version_byte >> 4 != 4:
+        return
+    ihl = (version_byte & 0x0F) * 4
     if ihl < IPV4_MIN_HEADER_LEN or start + ihl > len(data):
         return
-    total_length = int.from_bytes(data[start + 2 : start + 4], "big")
+    total_span = _IPV4_LOCATOR.span(raw, "total_length")
+    protocol_span = _IPV4_LOCATOR.span(raw, "protocol")
+    if total_span is None or protocol_span is None:
+        return
+    total_length = read_be(raw, total_span[0], total_span[1])
     end = start + total_length
     if total_length < ihl or end > len(data):
         end = len(data)
-    _write_checksum(
-        data,
-        start,
-        start + ihl,
-        start + 10,
-    )
-    protocol = data[start + 9]
+    _write_protocol_checksum(data, "ipv4", start, start + ihl)
+    protocol = raw[protocol_span[0]]
     transport_start = start + ihl
     if end <= transport_start:
         return
     pseudo = (
-        _ipv4_pseudo(
-            data,
-            start,
-            transport_start,
-            end,
-            protocol,
-        )
+        _ipv4_pseudo(data, transport_start, end, protocol)
         if protocol in (IPPROTO_TCP, IPPROTO_UDP)
         else b""
     )
@@ -227,22 +272,20 @@ def _repair_ipv6(data: bytearray) -> None:
     start = ETH_HEADER_LEN
     if len(data) < start + IPV6_HEADER_LEN:
         return
-    if data[start] >> 4 != 6:
+    raw = bytes(data)
+    version_span = _IPV6_LOCATOR.span(raw, "version_flow")
+    if version_span is None:
         return
-    upper = _ipv6_upper(bytes(data), start)
+    if raw[version_span[0]] >> 4 != 6:
+        return
+    upper = _ipv6_upper(raw)
     if upper is None:
         return
     protocol, transport_start, end = upper
     if end <= transport_start:
         return
     pseudo = (
-        _ipv6_pseudo(
-            data,
-            start,
-            transport_start,
-            end,
-            protocol,
-        )
+        _ipv6_pseudo(data, transport_start, end, protocol)
         if protocol in (IPPROTO_TCP, IPPROTO_UDP, IPPROTO_ICMPV6)
         else b""
     )
@@ -257,14 +300,19 @@ def _repair_ipv6(data: bytearray) -> None:
 
 def _ipv4_pseudo(
     data: bytearray,
-    ip_start: int,
     start: int,
     end: int,
     protocol: int,
 ) -> bytes:
+    raw = bytes(data)
+    src = _IPV4_LOCATOR.span(raw, "src")
+    dst = _IPV4_LOCATOR.span(raw, "dst")
+    if src is None or dst is None:
+        return b""
     length = end - start
     return (
-        bytes(data[ip_start + 12 : ip_start + 20])
+        raw[src[0] : src[0] + src[1]]
+        + raw[dst[0] : dst[0] + dst[1]]
         + bytes((0, protocol))
         + (length & 0xFFFF).to_bytes(2, "big")
     )
@@ -272,15 +320,19 @@ def _ipv4_pseudo(
 
 def _ipv6_pseudo(
     data: bytearray,
-    ip_start: int,
     start: int,
     end: int,
     protocol: int,
 ) -> bytes:
+    raw = bytes(data)
+    src = _IPV6_LOCATOR.span(raw, "src")
+    dst = _IPV6_LOCATOR.span(raw, "dst")
+    if src is None or dst is None:
+        return b""
     length = end - start
     return (
-        bytes(data[ip_start + 8 : ip_start + 24])
-        + bytes(data[ip_start + 24 : ip_start + 40])
+        raw[src[0] : src[0] + src[1]]
+        + raw[dst[0] : dst[0] + dst[1]]
         + length.to_bytes(4, "big")
         + b"\x00\x00\x00"
         + bytes((protocol,))
@@ -294,71 +346,34 @@ def _repair_transport(
     protocol: int,
     pseudo: bytes,
 ) -> None:
-    length = end - start
-    if protocol == IPPROTO_TCP:
-        if length < TCP_HEADER_LEN:
-            return
-        _write_checksum(
-            data,
-            start,
-            end,
-            start + 16,
-            pseudo,
-        )
+    schema_name = _PROTOCOL_SCHEMAS.get(protocol)
+    if schema_name is None:
         return
-    if protocol == IPPROTO_UDP:
-        if length < UDP_HEADER_LEN:
-            return
-        value = _segment_checksum(
-            data,
-            start,
-            end,
-            start + 6,
-            pseudo,
-        )
-        if value == 0:
-            value = 0xFFFF
-        data[start + 6 : start + 8] = value.to_bytes(2, "big")
-        return
-    if protocol in (IPPROTO_ICMP, IPPROTO_ICMPV6):
-        if length < ICMP_HEADER_LEN:
-            return
-        _write_checksum(
-            data,
-            start,
-            end,
-            start + 2,
-            pseudo,
-        )
+    _write_protocol_checksum(data, schema_name, start, end, pseudo)
 
 
-def _write_checksum(
+def _write_protocol_checksum(
     data: bytearray,
+    schema_name: str,
     start: int,
     end: int,
-    checksum_offset: int,
     pseudo: bytes = b"",
 ) -> None:
-    value = _segment_checksum(
-        data,
-        start,
-        end,
-        checksum_offset,
-        pseudo,
-    )
-    data[checksum_offset : checksum_offset + 2] = value.to_bytes(2, "big")
-
-
-def _segment_checksum(
-    data: bytearray,
-    start: int,
-    end: int,
-    checksum_offset: int,
-    pseudo: bytes,
-) -> int:
-    data[checksum_offset : checksum_offset + 2] = b"\x00\x00"
-    segment = bytes(data[start:end])
-    return checksum16(pseudo + segment)
+    schema = load_protocol_schema(schema_name)
+    checksum = schema.checksum
+    if checksum is None:
+        return
+    result = parse_layer(schema_name, bytes(data), start, end)
+    span = result.field_spans.get(checksum.field)
+    if span is None:
+        return
+    offset, stop = span
+    size = stop - offset
+    data[offset:stop] = b"\x00" * size
+    value = checksum16(pseudo + bytes(data[start:end]))
+    if value == 0 and checksum.replace_zero:
+        value = checksum.replace_zero
+    data[offset:stop] = value.to_bytes(size, "big")
 
 
 __all__ = ["repair_ethernet_dependencies"]

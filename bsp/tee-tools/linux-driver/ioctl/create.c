@@ -11,8 +11,8 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_create(unsigned long arg) {
 	struct tee_create_args kargs;
@@ -53,8 +53,7 @@ long tee_ioctl_create(unsigned long arg) {
 	);
 
 	if ((long)ret.error < 0) {
-		pr_err("tee_enclave: CREATE(400) failed, error=%ld\n", ret.error);
-		rc = sbi_err_to_errno((long)ret.error);
+		rc = tee_sbi_error("CREATE(400)", (long)ret.error);
 		goto out;
 	}
 	/* 成功时 a0 为 enclave_id, 写回用户态. */

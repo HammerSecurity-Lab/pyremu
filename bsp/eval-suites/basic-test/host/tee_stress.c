@@ -76,8 +76,8 @@ static void *worker(void *arg) {
 		return NULL;
 	}
 
-	uint64_t enclave_id				 = cargs.enclave_id;
-	struct tee_enclave_run_args args = {
+	uint64_t enclave_id		 = cargs.enclave_id;
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = 0,
 		.max_seconds = 0,
@@ -87,9 +87,9 @@ static void *worker(void *arg) {
 	rc = ioctl(fd, TEE_IOC_ENTER, &args);
 
 	/* 请求停用当前可信应用 — 即使 ENTER 失败也尝试. TEE_IOC_SHUTDOWN 为 _IOW,
-	 * 驱动 copy_from_user 读取 struct tee_enclave_token_args (目标飞地编号 + 管理
+	 * 驱动 copy_from_user 读取 struct tee_token_args (目标飞地编号 + 管理
 	 * 令牌); 本线程的飞地由纯 TEE_IOC_CREATE 创建, 其登记的管理令牌为 0. */
-	struct tee_enclave_token_args sd_args = {
+	struct tee_token_args sd_args = {
 		.enclave_id = enclave_id,
 		.token		= 0,
 	};
@@ -173,7 +173,7 @@ int main(
 		die("open " TEE_DEVICE_PATH);
 	}
 	struct tee_mem_info mem;
-	if (ioctl(info_fd, TEE_IOC_GET_MEM, &mem) == 0) {
+	if (ioctl(info_fd, TEE_IOC_GET_AVAILABLE_MEM, &mem) == 0) {
 		puts("=== TEE Enclave Concurrent Stress Test ===\n");
 		printf(
 			"[info] initial memory: avail=%lu max_contiguous=%lu (2MiB units)\n\n",

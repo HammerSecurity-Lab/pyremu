@@ -10,6 +10,8 @@ from rich.table import Table
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.utils.type_aux.string import fmt_size, hex_addr
 
+DeviceMapRow = tuple[str, str, int, int, str]
+
 
 class DeviceMapOps(SharedAttrs):
     """物理地址区间显示."""
@@ -25,7 +27,7 @@ class DeviceMapOps(SharedAttrs):
         """
         storage = self._emu.bus.storage_intervals
         listed = {(base, size) for _name, base, size in storage}
-        rows: list[tuple[str, str, int, int, str]] = [
+        rows: list[DeviceMapRow] = [
             (name, "存储", base, size, "-") for name, base, size in storage
         ]
         for base, dev in self._emu.bus.device_entries():

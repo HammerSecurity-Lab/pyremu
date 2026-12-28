@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 import random
 
-from pyremu.proto_diff.event_log import Patch
+from pyremu.basic_types import BytesStrPair, IntPair
 from pyremu.proto_diff.fuzz.fields import (
     field_locator,
     PROTOCOL_FIELD_PREFIXES,
@@ -20,6 +20,10 @@ from pyremu.proto_diff.fuzz.mutation.values import (
     heuristic_value,
     make_value,
     MutationStrategy,
+)
+from pyremu.proto_diff.ops import (
+    Patch,
+    Patches,
 )
 from pyremu.utils.cast import cast_hex_bytes, cast_str
 
@@ -40,6 +44,18 @@ class MutationRequest:
         if self.end_field is None:
             return self.field
         return f"{self.field}..{self.end_field}"
+
+    def to_spec(self) -> str:
+        """返回紧凑的 ``field[:strategy]`` 描述."""
+        spec = f"{self.field_span_label}:{self.strategy.value}"
+        if self.value is None:
+            return spec
+        raw = (
+            self.value.hex()
+            if isinstance(self.value, bytes)
+            else str(self.value)
+        )
+        return f"{spec}={raw}"
 
     def to_json(self) -> dict:
         fields: dict = {
@@ -109,7 +125,7 @@ class MutationRequest:
             end_field=end_field,
         )
 
-    def resolve_span(self, frame: bytes) -> tuple[int, int] | None:
+    def resolve_span(self, frame: bytes) -> IntPair | None:
         """解析变异请求覆盖的字节区间 ``(offset, size)``."""
         locator = field_locator(self.field)
         if locator is None:
@@ -163,13 +179,14 @@ class MutationRequest:
             insert=new,
             expect=old,
             operation=operation,
+            field=self.field_span_label,
         )
 
     def mutate_all(
         self,
         frame: bytes,
         rng: random.Random,
-    ) -> tuple[Patch, ...]:
+    ) -> Patches:
         """返回本次变异实际产生的全部互不重叠的字节编辑."""
         if self.strategy is not MutationStrategy.DEPENDENT:
             patch = self.mutate(frame, rng)
@@ -194,6 +211,7 @@ class MutationRequest:
                     insert=repaired[start:index],
                     expect=frame[start:index],
                     operation=operation,
+                    field=self.field_span_label,
                 )
             )
         return tuple(patches)
@@ -202,7 +220,7 @@ class MutationRequest:
         self,
         frame: bytes,
         rng: random.Random,
-    ) -> tuple[bytes, str] | None:
+    ) -> BytesStrPair | None:
         span = self.resolve_span(frame)
         if span is None:
             return None
@@ -219,8 +237,8 @@ class MutationRequest:
             return None
         return repaired, operation
 
-    @staticmethod
     def _combined_patch(
+        self,
         frame: bytes,
         repaired: bytes,
         operation: str,
@@ -239,6 +257,7 @@ class MutationRequest:
             insert=repaired[start:end],
             expect=frame[start:end],
             operation=operation,
+            field=self.field_span_label,
         )
 
     @staticmethod
@@ -262,3 +281,6 @@ def validate_target_mutations(
             prefix = path.partition(".")[0]
             if prefix not in allowed:
                 raise ValueError(f"字段 {path} 不属于目标协议 {target}")
+
+
+MutationRequests = tuple[MutationRequest, ...]

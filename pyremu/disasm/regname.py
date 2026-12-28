@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from pyremu.basic_types import BoolStrPair
+
 # 默认占位: 模块加载时名称数据尚未注入, 查询回退为 ?x<编号> 形式.
 _gpr_names: list[str] = []
 _gpr_aliases: list[str] = []
@@ -42,7 +44,7 @@ def gpr_alias(idx: int) -> str:
     return ""
 
 
-def check_csr(csr_id: int) -> tuple[bool, str]:
+def check_csr(csr_id: int) -> BoolStrPair:
     """检查 CSR 地址是否有效, 返回 (valid, name)."""
     csr_id &= 0xFFF
     name = _csr_names.get(csr_id, "")

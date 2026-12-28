@@ -19,6 +19,12 @@ class TestCounter:
         counter = Counter()
         assert counter() == 0
 
+    def test_value_reads_without_increment(self):
+        counter = Counter(3)
+        assert counter.value == 3
+        assert counter() == 3
+        assert counter.value == 4
+
     def test_reset_clears_to_zero(self):
         counter = Counter(5)
         counter()

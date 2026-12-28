@@ -12,7 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef __FreeBSD__
 #include <sys/mount.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -67,12 +69,14 @@ size_t transfer_chunk_length(
 }
 
 void ensure_devtmpfs(void) {
+#ifndef __FreeBSD__
 	if (mkdir("/dev", 0755) < 0 && errno != EEXIST) {
 		return;
 	}
 	if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) < 0 && errno != EBUSY) {
 		return;
 	}
+#endif
 }
 
 static void write_result_all(
@@ -106,9 +110,10 @@ int result_open(void) {
 }
 
 void result_sync(void) {
-	if (result_device_fd >= 0) {
-		fsync(result_device_fd);
+	if (result_device_fd < 0) {
+		return;
 	}
+	fsync(result_device_fd);
 }
 
 void result_write(
@@ -121,8 +126,10 @@ void result_write(
 		return;
 	}
 	write_result_all(fd, offset, data, length);
+#ifndef __FreeBSD__
 	/* 立即发起写回, 使端点被终止时已写出的数据仍能在块设备侧保留. */
 	(void)sync_file_range(fd, (off_t)offset, (off_t)length, SYNC_FILE_RANGE_WRITE);
+#endif
 }
 
 uint8_t payload_byte(unsigned long long offset) {

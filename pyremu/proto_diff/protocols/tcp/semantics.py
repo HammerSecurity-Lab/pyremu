@@ -5,14 +5,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pyremu.basic_types import FieldPairs
 from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.frame_link.semantics import (
-    FeedbackKind,
-    PendingRequest,
-    ResponseTracker,
-    SemanticFeedback,
-    SemanticModel,
-)
 from pyremu.proto_diff.protocols.tcp.consts import (
     TCP_FLAG_ACK,
     TCP_FLAG_FIN,
@@ -20,6 +14,16 @@ from pyremu.proto_diff.protocols.tcp.consts import (
     TCP_FLAG_SYN,
 )
 from pyremu.proto_diff.protocols.tcp.parser import tcp_from_meta
+from pyremu.proto_diff.semantics import (
+    FeedbackKind,
+    PendingRequest,
+    ResponseTracker,
+    SemanticFeedback,
+    SemanticFeedbacks,
+)
+from pyremu.proto_diff.types import (
+    SemanticModel,
+)
 from pyremu.utils.mask import MASK32
 
 
@@ -38,7 +42,7 @@ class TcpSemanticModel(SemanticModel):
         self._tracker = ResponseTracker(self.protocol, timeout_ms)
         self._last_ack: dict[str, int] = {}
 
-    def observe(self, record: FrameRecord) -> tuple[SemanticFeedback, ...]:
+    def observe(self, record: FrameRecord) -> SemanticFeedbacks:
         tcp = tcp_from_meta(record.output)
         if tcp is None:
             return ()
@@ -54,7 +58,7 @@ class TcpSemanticModel(SemanticModel):
         self._register_request(record, flags, seq, tcp)
         return tuple(feedback)
 
-    def expire(self, now_ms: int) -> tuple[SemanticFeedback, ...]:
+    def expire(self, now_ms: int) -> SemanticFeedbacks:
         return self._tracker.expire(now_ms)
 
     def next_deadline_ms(self) -> int | None:
@@ -72,14 +76,9 @@ class TcpSemanticModel(SemanticModel):
             return self._handle_reset(record)
         candidates = self._tracker.responses_to(record.direction)
         if not candidates:
-            if (
-                payload_length == 0
-                and flags & TCP_FLAG_ACK
-                and not flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)
-                and self._last_ack.get(record.direction) == ack
-            ):
-                return [self._duplicate_ack(record)]
-            return []
+            return self._no_candidate_response(
+                record, flags, seq, ack, payload_length
+            )
         syn_candidates = [
             item for item in candidates if self._expectation(item).is_syn
         ]
@@ -91,6 +90,35 @@ class TcpSemanticModel(SemanticModel):
         if not (flags & TCP_FLAG_ACK) or not ack_candidates:
             return []
         return self._match_ack_response(record, ack_candidates, ack)
+
+    def _no_candidate_response(
+        self,
+        record: FrameRecord,
+        flags: int,
+        seq: int,
+        ack: int,
+        payload_length: int,
+    ) -> list[SemanticFeedback]:
+        if flags & TCP_FLAG_SYN and flags & TCP_FLAG_ACK:
+            return [
+                SemanticFeedback(
+                    protocol=self.protocol,
+                    kind=FeedbackKind.UNEXPECTED_RESPONSE,
+                    direction=record.direction,
+                    rule="tcp.syn-ack",
+                    response_frame=record.frame,
+                    fields=(("ack", ack), ("seq", seq)),
+                    record_seq=record.seq,
+                )
+            ]
+        if (
+            payload_length == 0
+            and flags & TCP_FLAG_ACK
+            and not flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)
+            and self._last_ack.get(record.direction) == ack
+        ):
+            return [self._duplicate_ack(record)]
+        return []
 
     def _match_syn_response(
         self,
@@ -149,8 +177,8 @@ class TcpSemanticModel(SemanticModel):
     def _handle_reset(self, record: FrameRecord) -> list[SemanticFeedback]:
         pending = self._tracker.pending()
         self._last_ack.clear()
-        if not pending:
-            return [
+        return (
+            [
                 SemanticFeedback(
                     protocol=self.protocol,
                     kind=FeedbackKind.UNEXPECTED_RESPONSE,
@@ -160,7 +188,9 @@ class TcpSemanticModel(SemanticModel):
                     record_seq=record.seq,
                 )
             ]
-        return self._finish_invalid(record, pending, "tcp.rst", None)
+            if not pending
+            else self._finish_invalid(record, pending, "tcp.rst", None)
+        )
 
     def _duplicate_ack(self, record: FrameRecord) -> SemanticFeedback:
         return SemanticFeedback(
@@ -178,9 +208,9 @@ class TcpSemanticModel(SemanticModel):
         seq: int,
         tcp: dict,
     ) -> None:
-        if flags & TCP_FLAG_RST:
-            return
-        if flags & TCP_FLAG_SYN and flags & TCP_FLAG_ACK:
+        if (flags & TCP_FLAG_RST) or (
+            flags & TCP_FLAG_SYN and flags & TCP_FLAG_ACK
+        ):
             return
         if flags & TCP_FLAG_SYN:
             self._tracker.add(
@@ -256,7 +286,7 @@ class TcpSemanticModel(SemanticModel):
         for item in candidates:
             self._tracker.complete(item)
             if ack is None:
-                values: tuple[tuple[str, object], ...] = ()
+                values: FieldPairs = ()
             else:
                 expected = self._expectation(item).expected_ack
                 values = (

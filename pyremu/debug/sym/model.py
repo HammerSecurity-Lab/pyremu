@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from pyremu.basic_types import IntTriple, StrValues
 from pyremu.utils.file_ops import FileFlags
 from pyremu.utils.mask import mask64
 
@@ -64,7 +65,12 @@ class SymMod:
         return "有效" if self.is_valid else "失效"
 
 
-def module_spaces(mod: SymMod) -> tuple[str, ...]:
+SelectionKey = IntTriple
+ModuleSelection = tuple[SymMod, str, str]
+RuntimeAddresses = tuple[int | None, int | None]
+
+
+def module_spaces(mod: SymMod) -> StrValues:
     """模块已知基址对应的地址空间."""
     spaces: list[str] = []
     if mod.pa_base is not None:
@@ -86,7 +92,7 @@ def link_addr_of(mod: SymMod, addr: int, space: str) -> int | None:
     return None
 
 
-def _selection_key(mod: SymMod, has_pa: bool) -> tuple[int, int, int]:
+def _selection_key(mod: SymMod, has_pa: bool) -> SelectionKey:
     """覆盖范围最广者优先, 相同取先加载者, 仍相同取物理区间.
 
     选取时比较元组的大小, 故物理区间取 1, 虚拟区间取 0.
@@ -97,14 +103,14 @@ def _selection_key(mod: SymMod, has_pa: bool) -> tuple[int, int, int]:
 def select_module(
     mods: list[SymMod],
     addr: int,
-) -> tuple[SymMod, str, str] | None:
+) -> ModuleSelection | None:
     """选取覆盖 *addr* 且能解析出符号名的模块.
 
     Returns:
         (模块, 地址空间, 符号名); 没有模块能解析时返回 None.
     """
-    best: tuple[SymMod, str, str] | None = None
-    best_key: tuple[int, int, int] | None = None
+    best: ModuleSelection | None = None
+    best_key: SelectionKey | None = None
     for mod in mods:
         if mod.index is None:
             continue
@@ -125,14 +131,14 @@ def select_module(
 def name_to_runtime_addr(
     mods: list[SymMod],
     name: str,
-) -> tuple[int | None, int | None] | None:
+) -> RuntimeAddresses | None:
     """按名称查找运行时地址.
 
     Returns:
         (物理地址, 虚拟地址); 未知的一侧为 None; 没有模块含该名称时返回 None.
     """
-    best: tuple[int | None, int | None] | None = None
-    best_key: tuple[int, int, int] | None = None
+    best: RuntimeAddresses | None = None
+    best_key: SelectionKey | None = None
     for mod in mods:
         if mod.index is None:
             continue

@@ -36,8 +36,11 @@ from pyremu.peripheral.consts import (
 from pyremu.peripheral.model.primitives import (
     Register,
     RegisterField,
+    RegisterFields,
     RegisterFieldState,
+    Registers,
     Switch,
+    Switches,
 )
 from pyremu.peripheral.model.runtime import RegisterBank
 from pyremu.peripheral.model.semantic import PeripheralModel
@@ -64,7 +67,6 @@ class I2C(Device):
         self._busy: bool = False
         self._nack: bool = False
 
-        # 模拟从设备寄存器 (简化: 单一目标地址)
         self._slave_data: dict[int, int] = {}  # reg_addr -> value
 
     def set_slave_data(self, reg: int, val: int) -> None:
@@ -152,7 +154,7 @@ class I2CModel(PeripheralModel):
     name = "i2c"
     description = "I2C 主模式控制器"
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         return (
             Register("ctrl", I2C_REG_CTRL, description="控制寄存器"),
             Register(
@@ -176,7 +178,7 @@ class I2CModel(PeripheralModel):
             ),
         )
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         return (
             RegisterField("ctrl_en", "ctrl", 0, 1, description="控制器使能"),
             RegisterField("ctrl_start", "ctrl", 1, 1, description="起始条件"),
@@ -228,7 +230,7 @@ class I2CModel(PeripheralModel):
             ),
         )
 
-    def switches(self) -> tuple[Switch, ...]:
+    def switches(self) -> Switches:
         return (
             Switch(
                 name="i2c_controller",

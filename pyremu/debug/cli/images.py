@@ -23,6 +23,8 @@ from pyremu.utils import dev_tree
 from pyremu.utils.parse_bin import FirmwareImage, parse_firmware
 from pyremu.utils.type_aux.string import fmt_size
 
+LoadedFirmware = tuple[FirmwareImage, int]
+
 
 class ImageLoader:
     """固件、内核、initramfs 与磁盘镜像的装载."""
@@ -51,7 +53,7 @@ class ImageLoader:
         base_addr: int,
         ram_base: int,
         rom: AddrRange | None = None,
-    ) -> tuple[FirmwareImage, int]:
+    ) -> LoadedFirmware:
         """解析固件并计算装载偏移.
 
         返回 (image, load_offset). 段的链接地址最小值不低于 ram_base,

@@ -136,12 +136,15 @@ class SnapshotError(RuntimeError):
     """快照格式非法、版本不匹配或恢复失败."""
 
 
+DifferenceValues = tuple[object, ...]
+
+
 class SnapshotPlatformMismatchError(SnapshotError):
     """快照平台配置或设备布局与当前模拟器不一致."""
 
     def __init__(
         self,
-        differences: tuple[object, ...],
+        differences: DifferenceValues,
     ) -> None:
         self.differences = differences
         super().__init__("快照平台配置与当前模拟器不一致")

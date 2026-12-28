@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.compare import Comparator
-from pyremu.proto_diff.frame_link.semantics import (
-    CompositeSemanticModel,
-    SemanticTraceNormalizer,
-)
-from pyremu.proto_diff.packet import FrameParser
+from pyremu.proto_diff.differential.compare import StrictComparator
 from pyremu.proto_diff.protocols.arp import (
     ArpComparator,
     ArpNormalizer,
@@ -16,7 +11,12 @@ from pyremu.proto_diff.protocols.arp import (
 from pyremu.proto_diff.protocols.eth.fields import (
     register_fields as _register_fields,
 )
-from pyremu.proto_diff.protocols.eth.fragment import Ipv6FragmentReassembler
+from pyremu.proto_diff.protocols.eth.fragment import (
+    Ipv4FragmentReassembler,
+    Ipv6FragmentReassembler,
+)
+from pyremu.proto_diff.protocols.eth.integrity import PacketIntegrityModel
+from pyremu.proto_diff.protocols.eth.ip_normalizer import IpNormalizer
 from pyremu.proto_diff.protocols.eth.parser import EthParser
 from pyremu.proto_diff.protocols.icmp import (
     IcmpComparator,
@@ -35,7 +35,15 @@ from pyremu.proto_diff.protocols.udp import (
     UdpComparator,
     UdpNormalizer,
 )
-from pyremu.proto_diff.trace import TraceNormalizer
+from pyremu.proto_diff.semantics import (
+    CompositeSemanticModel,
+    SemanticTraceNormalizer,
+)
+from pyremu.proto_diff.types import (
+    Comparator,
+    FrameParser,
+    TraceNormalizers,
+)
 
 _register_fields()
 
@@ -45,9 +53,10 @@ def default_frame_parser() -> FrameParser:
     return EthParser()
 
 
-def default_normalizers() -> tuple[TraceNormalizer, ...]:
-    """返回 ARP、ICMP、TCP 与 UDP 的归一化器."""
+def default_normalizers() -> TraceNormalizers:
+    """返回 IP、ARP、ICMP、TCP 与 UDP 的归一化器."""
     return (
+        IpNormalizer(),
         ArpNormalizer(),
         IcmpNormalizer(),
         Icmpv6Normalizer(),
@@ -64,6 +73,7 @@ class EthSemanticModel(CompositeSemanticModel):
     def __init__(self, timeout_ms: int | None = None) -> None:
         super().__init__(
             (
+                PacketIntegrityModel(),
                 TcpSemanticModel(timeout_ms),
                 IcmpSemanticModel(timeout_ms),
                 Icmpv6SemanticModel(timeout_ms),
@@ -79,14 +89,18 @@ def default_semantic_model(
     return EthSemanticModel(timeout_ms)
 
 
-def default_semantic_normalizers() -> tuple[TraceNormalizer, ...]:
+def default_semantic_normalizers(
+    timeout_ms: int | None = None,
+) -> TraceNormalizers:
     """返回 ARP、TCP 与 ICMP 语义反馈轨迹的归一化器."""
-    return (SemanticTraceNormalizer(EthSemanticModel),)
+    return (SemanticTraceNormalizer(EthSemanticModel, timeout_ms),)
 
 
 def default_comparators() -> dict[str, Comparator]:
-    """返回 ARP、ICMP、TCP 与 UDP 的语义比较器."""
+    """返回 IP、ARP、ICMP、TCP 与 UDP 的语义比较器."""
     return {
+        "ipv4": StrictComparator("ipv4"),
+        "ipv6": StrictComparator("ipv6"),
         "arp": ArpComparator(),
         "icmp": IcmpComparator(),
         "icmpv6": Icmpv6Comparator(),
@@ -98,6 +112,7 @@ def default_comparators() -> dict[str, Comparator]:
 __all__ = [
     "EthParser",
     "EthSemanticModel",
+    "Ipv4FragmentReassembler",
     "Ipv6FragmentReassembler",
     "default_comparators",
     "default_frame_parser",

@@ -5,12 +5,22 @@ pub(crate) mod imsic;
 pub(crate) mod plic;
 pub(crate) mod wfi;
 
+pub(crate) mod aia;
+pub(crate) mod context;
+mod hypervisor;
+
+pub(crate) use self::context::{HartTable, IrqCtx, TimerCtx, MSIP_PENDING_STRIDE};
+pub(crate) use hypervisor::{
+	effective_mideleg, pending_bits, select_hs_vs_interrupt, virtual_timer_target,
+	wake_mask_bits,
+};
+
 use self::clint::{sync_msip, sync_mtip};
 use crate::consts::riscv_mode;
 use crate::consts::HOST_MDID;
 use crate::ffi::FfiExtIrqCtx;
 use crate::peripheral::bus::BusCtx;
-use crate::shared::IrqCtx;
+
 use crate::state::HartState;
 use std::sync::atomic::Ordering;
 
@@ -24,21 +34,20 @@ const MIE_STIE: u64 = 1 << 5; // S 模式定时器中断
 const MIE_MSIE: u64 = 1 << 3; // M 模式软件中断
 const MIE_SSIE: u64 = 1 << 1; // S 模式软件中断
 
-pub(crate) use imsic::{
-	imsic_eip_set, imsic_reg_read, imsic_reg_write, imsic_topei_claim_iid,
-	imsic_topei_peek, sync_imsic_one, IID_M_IPI, IID_S_IPI,
-};
-
-pub(crate) fn check_pending_interrupts(state: &HartState) -> Option<(u64, bool)> {
-	let pending = state.mip_value() & state.mie;
+pub(crate) fn check_pending_interrupts_at(
+	state: &HartState,
+	mtime: u64,
+) -> Option<(u64, bool)> {
+	let pending = pending_bits(state, mtime);
 	if pending == 0 {
 		return None;
 	}
-
-	// 优先级顺序: MEI、MSI、MTI、SEI、SSI、STI。
-	//
-	// mideleg 对应位为 1 的中断委派到 S 模式: 仅当 S 级全局中断已打开时投递,
-	// 否则保持挂起. 未委派的中断在 M 模式投递. M 模式下委派中断一律保持挂起.
+	if state.exec.mode == riscv_mode::M && state.mstatus & (1 << 3) == 0 {
+		return None;
+	}
+	let s_mode_global = state.exec.mode < riscv_mode::S
+		|| (state.exec.mode == riscv_mode::S && state.mstatus & (1 << 1) != 0);
+	let mideleg = effective_mideleg(state);
 	let checks: [(u64, u64); 6] = [
 		(MIE_MEIE, 11),
 		(MIE_MSIE, 3),
@@ -47,117 +56,28 @@ pub(crate) fn check_pending_interrupts(state: &HartState) -> Option<(u64, bool)>
 		(MIE_SSIE, 1),
 		(MIE_STIE, 5),
 	];
-
-	// M 模式下 mstatus.MIE 为 0 时, 全局中断关闭, 不再判定其余中断.
-	if state.mode == riscv_mode::M && state.mstatus & (1 << 3) == 0 {
-		return None;
-	}
-
-	// S 级全局中断使能: U 模式下 S 级中断可直接投递, S 模式下要求 mstatus.SIE 为 1.
-	let s_mode_global = state.mode < riscv_mode::S
-		|| (state.mode == riscv_mode::S && state.mstatus & (1 << 1) != 0);
-
-	for (mask, cause) in &checks {
-		if pending & mask == 0 {
+	let masked = pending & state.mie;
+	for (mask, cause) in checks {
+		if masked & mask == 0 {
 			continue;
 		}
-		let delegated = state.mideleg & mask != 0;
-		// 委派中断在 S 级全局中断关闭时保持挂起, 既不在 M 模式投递, 也不在 S 模式投递.
-		// M 模式下 S 级全局中断恒为关闭, 委派中断因此在该模式保持挂起.
+		let delegated = mideleg & mask != 0;
 		if delegated && !s_mode_global {
 			continue;
 		}
-		// 委派中断投递到 S 模式, 未委派的中断投递到 M 模式
-		return Some((*cause, !delegated));
+		return Some((cause, !delegated));
 	}
-	None
-}
-
-/// 计算 AIA 路径的 MTOPI 值.
-///
-/// 返回 ``(value, 0)``, value 为 ``(IID << 16) | priority`` 或 0. 优先级依次为 MEI、
-/// MSI、MTI, 对应 IID 11、3、7. 外部中断取自 IMSIC M 文件的 ``imsic_topei_peek``,
-/// 不使用 ``mip.MEIP``, 该位要到下一条指令边界执行 ``sync_imsic`` 才更新. 返回
-/// IID 3 时清除 ``mip.MSIP``, 使下一次读取 MTOPI 得不到同一 IPI.
-pub(crate) fn compute_mtopi(state: &mut HartState, _mtime: u64) -> (u64, u8) {
-	let mip_mie = state.mip_value() & state.mie;
-
-	// 1. IMSIC M 文件有挂起的中断时返回 IID=11, 即 MEI; 此处不区分 IPI 与外部中断,
-	//    具体原因码在读取 MTOPEI 时给出.
-	let (raw, _) = imsic_topei_peek(&state.imsic_m);
-	if raw != 0 {
-		// IPI 与外部中断在此都返回 IID=11, 即 MEI.
-		let prio = raw & 0xFF;
-		return ((11u64 << 16) | prio, 0);
-	}
-	// 2. MSIP 对应 IID=3, 即 IRQ_M_SOFT.
-	if (mip_mie & (1 << 3)) != 0 {
-		let val = 3u64 << 16 | 1;
-		// 读取 MTOPI 返回 IID=3 即认为该 IPI 已得到响应, 随即清除 mip.MSIP;
-		// 不清除时下一次读取 MTOPI 仍返回同一 IPI.
-		state.mip.fetch_and(!(1 << 3), Ordering::AcqRel);
-		return (val, 0);
-	}
-	// 3. MTIP 对应 IID=7, 即 IRQ_M_TIMER.
-	if (mip_mie & (1 << 7)) != 0 {
-		let val = 7u64 << 16 | 1;
-		return (val, 0);
-	}
-	(0, 0)
-}
-
-/// 计算 AIA 路径的 STOPI 值.
-///
-/// 返回 ``(value, 0)``, value 为 ``(IID << 16) | priority`` 或 0. 优先级依次为 SEI、
-/// SSI、STI, 对应 IID 9、1、5. 外部中断取自 IMSIC S 文件的 ``imsic_topei_peek``.
-pub(crate) fn compute_stopi(state: &mut HartState, mtime: u64) -> (u64, u8) {
-	let mip_mie = state.mip_value() & state.mie;
-
-	// 1. IMSIC S 文件有挂起的中断时返回 IID=9, 即 SEI; 此处不区分 IPI 与外部中断,
-	//    具体原因码在读取 STOPEI 时给出.
-	let (raw, _) = imsic_topei_peek(&state.imsic_s);
-	if raw != 0 {
-		// IPI 与外部中断在此都返回 IID=9, 即 SEI.
-		let prio = raw & 0xFF;
-		return ((9u64 << 16) | prio, 0);
-	}
-	// 2. SSIP 对应 IID=1, 即 IRQ_S_SOFT.
-	if (mip_mie & (1 << 1)) != 0 {
-		let val = 1u64 << 16 | 1;
-		// 读取 STOPI 返回 IID=1 即认为该 IPI 已得到响应, 随即清除 mip.SSIP;
-		// 不清除时下一次读取 STOPI 仍返回同一 IPI. 该位也可由 sip 写入置位.
-		state.mip.fetch_and(!(1 << 1), Ordering::AcqRel);
-		return (val, 0);
-	}
-	// 3. STIP 对应 IID=5, 即 IRQ_S_TIMER.
-	//
-	// 1. stimecmp 为 0 表示本 hart 未使用 sstc 定时器, 例如设备树未声明 sstc 时固件
-	//    以 mtimecmp 承担 S 模式定时器并经 ``csrw mip`` 置位 mip.STIP, 挂起状态取该位.
-	// 2. stimecmp 不为 0 时挂起状态只取共享 mtime 与 stimecmp 的比较结果. 该条件与
-	//    ``sync_mtip`` 置位 mip.STIP 的条件一致; 按本 hart 的指令计数换算的 deadline
-	//    在全部 hart 停止等待、共享 mtime 按宿主时间推进之后落后于 mtime, 不能用于
-	//    判定挂起状态, 否则陷态投递后 TOPI 报告 0, 陷态处理函数不排空该中断.
-	// 3. 陷态处理函数清除 mip.STIP, 并在 stimecmp 不晚于当前 mtime 时把它上调为
-	//    当前 mtime 加 4, 因此再次读取 STOPI 得到 0.
-	let sti_pending = if state.stimecmp == 0 {
-		(state.mip.load(Ordering::Acquire) & (1 << 5)) != 0
-	} else {
-		mtime >= state.stimecmp
-	};
-	if (state.mie & (1 << 5)) != 0 && sti_pending {
-		let val = 5u64 << 16 | 1;
-		return (val, 0);
-	}
-	(0, 0)
+	select_hs_vs_interrupt(state, pending)
 }
 
 pub(crate) fn check_and_deliver_interrupt_concurrent(
 	state: &mut HartState,
-	_clint: &IrqCtx,
+	irq: &IrqCtx,
 ) -> bool {
-	if let Some((cause, is_m_mode)) = check_pending_interrupts(state) {
+	let mtime = unsafe { &*irq.timer.mtime }.load(Ordering::Relaxed);
+	if let Some((cause, is_m_mode)) = check_pending_interrupts_at(state, mtime) {
 		let code = mcause_val(cause, true);
-		if is_m_mode {
+		if is_m_mode && !state.is_h_active() {
 			deliver_trap_mmode(state, code, 0);
 		} else {
 			deliver_trap(state, code, 0);
@@ -184,9 +104,9 @@ pub(crate) fn sync_ext_irq_mip(
 /// 同步硬件中断线路, 并投递优先级最高的挂起中断.
 /// 投递了陷阱时返回 true, 调用方应继续主循环.
 pub(crate) fn step_interrupts(state: &mut HartState, bus: &BusCtx) -> bool {
-	let clint = bus.irq();
-	sync_mtip(state, clint);
-	sync_msip(state, clint);
+	let irq = bus.irq();
+	sync_mtip(state, irq);
+	sync_msip(state, irq);
 
 	// IMSIC 文件中已无来源的挂起位在此清除; 归属判定见 interrupt::ext_line.
 	ext_line::clear_stale_files(state);
@@ -196,14 +116,14 @@ pub(crate) fn step_interrupts(state: &mut HartState, bus: &BusCtx) -> bool {
 	// 中断控制器路径. 例如, 传统 PLIC 模式下强制使能会使 M 级外部陷阱进入 OpenSBI
 	// 无法处理的 irqchip, 经 sbi_trap_error 与 sbi_hart_hang 使整个 SMP 启动停滞.
 	let mip = state.mip.load(Ordering::Acquire);
-	if state.imsic_m.present != 0
+	if state.imsic.m.present != 0
 		&& (mip & (1 << 11)) != 0
 		&& (state.mie & (1 << 11)) == 0
 	{
 		state.mie |= 1 << 11;
 	}
-	if state.imsic_s.present != 0
-		&& state.mdid == HOST_MDID
+	if state.imsic.s.present != 0
+		&& state.exec.mdid == HOST_MDID
 		&& (mip & (1 << 9)) != 0
 		&& (state.mie & (1 << 9)) == 0
 	{
@@ -213,7 +133,7 @@ pub(crate) fn step_interrupts(state: &mut HartState, bus: &BusCtx) -> bool {
 	// 覆盖设备拉高早于受调试程序使能所产生的置位, 以及读取 claim 寄存器清除
 	// pending 之后仍置位的两位. IMSIC 存在、PLIC 基址为 0 或两位均为 0 时跳过.
 	bus.sync_legacy_ext_mip(state, mip);
-	check_and_deliver_interrupt_concurrent(state, clint)
+	check_and_deliver_interrupt_concurrent(state, irq)
 }
 
 #[cfg(test)]
@@ -221,25 +141,24 @@ mod tests {
 	use super::*;
 	use crate::consts::riscv_mode;
 	use crate::ffi::FfiExtIrqCtx;
-	use crate::shared::IrqCtx;
 	use crate::state::HartState;
 	use std::cell::Cell;
 	use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-	fn clint_with_msip(level: u8) -> (IrqCtx, *const AtomicU8) {
+	fn irq_with_msip(level: u8) -> (IrqCtx, *const AtomicU8) {
 		let msip = Box::new(AtomicU8::new(level));
 		let msip_ptr: *const AtomicU8 = &*msip;
 		let mtime = Box::new(AtomicU64::new(0));
 		let mtimecmp = Box::new(AtomicU64::new(0));
-		let clint = IrqCtx {
-			timer: crate::shared::TimerCtx {
+		let irq = IrqCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0x2000000,
 				mtime: &*mtime as *const AtomicU64,
 				mtime_frac: std::ptr::null(),
 				mtimecmp: &*mtimecmp as *const AtomicU64,
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip: msip_ptr,
 				harts_num: 1,
 				msip_pending: Cell::new(std::ptr::null()),
@@ -252,7 +171,7 @@ mod tests {
 		std::mem::forget(msip);
 		std::mem::forget(mtime);
 		std::mem::forget(mtimecmp);
-		(clint, msip_ptr)
+		(irq, msip_ptr)
 	}
 
 	/// MSIP 投递不改变 CLINT 电平位与 ``mip.MSIP``.
@@ -261,21 +180,21 @@ mod tests {
 	fn msip_delivery_keeps_clint_level_bit() {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::M;
+		state.exec.mode = riscv_mode::M;
 		state.mstatus = 1 << 3; // MIE 置位
 		state.mie = 1 << 3; // MSIE 置位
 		state.mtvec = 0x80000000;
 		state.pc = 0x1000;
 		state.mip.store(1 << 3, Ordering::Release); // MSIP 挂起
 
-		let (clint, msip_ptr) = clint_with_msip(1);
+		let (irq, msip_ptr) = irq_with_msip(1);
 		assert_eq!(
 			unsafe { &*msip_ptr }.load(Ordering::Acquire) & 1,
 			1,
 			"前置: CLINT 电平位应为 1"
 		);
 
-		let delivered = check_and_deliver_interrupt_concurrent(&mut state, &clint);
+		let delivered = check_and_deliver_interrupt_concurrent(&mut state, &irq);
 
 		assert!(delivered, "MSIP 应被投递");
 		assert_eq!(
@@ -288,7 +207,7 @@ mod tests {
 			1 << 3,
 			"MSIP 投递不得清除 mip.MSIP"
 		);
-		assert_eq!(state.mode, riscv_mode::M, "应保持 M 模式");
+		assert_eq!(state.exec.mode, riscv_mode::M, "应保持 M 模式");
 		assert_eq!(state.pc, 0x80000000, "应跳转 mtvec");
 	}
 
@@ -299,7 +218,7 @@ mod tests {
 	fn msip_delivery_leaves_msip_byte_unchanged() {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::M;
+		state.exec.mode = riscv_mode::M;
 		state.mstatus = 1 << 3; // MIE 置位
 		state.mie = 1 << 3; // MSIE 置位
 		state.mtvec = 0x80000000;
@@ -307,14 +226,14 @@ mod tests {
 		state.mip.store(1 << 3, Ordering::Release); // MSIP 挂起
 
 		// 字节编码为 ``level | (edge << 1)``, 取 level 为 1、edge 为 3 时得到 0b111.
-		let (clint, msip_ptr) = clint_with_msip(0b111);
+		let (irq, msip_ptr) = irq_with_msip(0b111);
 		assert_eq!(
 			unsafe { &*msip_ptr }.load(Ordering::Acquire),
 			0b111,
 			"前置: 字节应含 level=1 + edge=3"
 		);
 
-		let delivered = check_and_deliver_interrupt_concurrent(&mut state, &clint);
+		let delivered = check_and_deliver_interrupt_concurrent(&mut state, &irq);
 
 		assert!(delivered, "MSIP 应被投递");
 		let raw = unsafe { &*msip_ptr }.load(Ordering::Acquire);
@@ -329,7 +248,7 @@ mod tests {
 	fn mti_delegated_to_s_when_mideleg_set() {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::S;
+		state.exec.mode = riscv_mode::S;
 		state.mstatus = 1 << 1; // SIE 置位
 		state.mie = 1 << 7; // MTIE 置位
 		state.mideleg = 1 << 7; // 委派 MTI, 在 S 模式投递
@@ -338,13 +257,13 @@ mod tests {
 		state.pc = 0x1000;
 		state.mip.store(1 << 7, Ordering::Release); // MTIP 挂起
 
-		let (clint, _) = clint_with_msip(0);
+		let (irq, _) = irq_with_msip(0);
 
-		let delivered = check_and_deliver_interrupt_concurrent(&mut state, &clint);
+		let delivered = check_and_deliver_interrupt_concurrent(&mut state, &irq);
 
 		assert!(delivered, "MTI 应被投递");
 		assert_eq!(
-			state.mode,
+			state.exec.mode,
 			riscv_mode::S,
 			"委派中断应投递到 S 模式而非 M 模式 (修复前硬编码投递 M -> 死循环)"
 		);
@@ -359,7 +278,7 @@ mod tests {
 	fn delegated_mti_stays_pending_in_mmode() {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::M;
+		state.exec.mode = riscv_mode::M;
 		state.mstatus = 1 << 3; // MIE 置位
 		state.mie = 1 << 7; // MTIE 置位
 		state.mideleg = 1 << 7; // 委派 MTI, 在 S 模式投递
@@ -367,13 +286,13 @@ mod tests {
 		state.pc = 0x1000;
 		state.mip.store(1 << 7, Ordering::Release); // MTIP 挂起
 
-		let (clint, _) = clint_with_msip(0);
+		let (irq, _) = irq_with_msip(0);
 
-		let delivered = check_and_deliver_interrupt_concurrent(&mut state, &clint);
+		let delivered = check_and_deliver_interrupt_concurrent(&mut state, &irq);
 
 		assert!(!delivered, "委派中断在 M 模式应保持挂起, 等 hart 降到 S/U");
 		assert_eq!(state.pc, 0x1000, "不应跳转 (未投递)");
-		assert_eq!(state.mode, riscv_mode::M, "应保持 M 模式");
+		assert_eq!(state.exec.mode, riscv_mode::M, "应保持 M 模式");
 	}
 
 	/// ``ext_irq`` 的处理只为不由 IMSIC 文件负责的线路就地置位 MEIP 与 SEIP.
@@ -392,8 +311,8 @@ mod tests {
 
 		// 线路不由 IMSIC 负责: 在此就地置位 MEIP 与 SEIP.
 		let mut legacy: HartState = unsafe { std::mem::zeroed() };
-		legacy.imsic_m.present = 0;
-		legacy.imsic_s.present = 0;
+		legacy.imsic.m.present = 0;
+		legacy.imsic.s.present = 0;
 		legacy.mip.store(0, Ordering::Release);
 		assert!(
 			sync_ext_irq_mip(&mut legacy, ext_ptr),
@@ -413,10 +332,10 @@ mod tests {
 		// AIA 模式且 eidelivery 为 1 时, MEIP 与 SEIP 由 IMSIC 文件的 eip 派生,
 		// 此处不得置位.
 		let mut aia: HartState = unsafe { std::mem::zeroed() };
-		aia.imsic_m.present = 1;
-		aia.imsic_m.eidelivery = 1;
-		aia.imsic_s.present = 1;
-		aia.imsic_s.eidelivery = 1;
+		aia.imsic.m.present = 1;
+		aia.imsic.m.eidelivery = 1;
+		aia.imsic.s.present = 1;
+		aia.imsic.s.eidelivery = 1;
 		aia.mip.store(0, Ordering::Release);
 		assert!(
 			sync_ext_irq_mip(&mut aia, ext_ptr),
@@ -430,10 +349,10 @@ mod tests {
 
 		// IMSIC 存在但 eidelivery 为 0 时, 线路不由 IMSIC 负责, 在此就地置位 SEIP.
 		let mut aia_off: HartState = unsafe { std::mem::zeroed() };
-		aia_off.imsic_m.present = 1;
-		aia_off.imsic_m.eidelivery = 0;
-		aia_off.imsic_s.present = 1;
-		aia_off.imsic_s.eidelivery = 0;
+		aia_off.imsic.m.present = 1;
+		aia_off.imsic.m.eidelivery = 0;
+		aia_off.imsic.s.present = 1;
+		aia_off.imsic.s.eidelivery = 0;
 		aia_off.mip.store(0, Ordering::Release);
 		assert!(
 			sync_ext_irq_mip(&mut aia_off, ext_ptr),
@@ -464,14 +383,14 @@ mod tests {
 		let ext_ptr: *mut FfiExtIrqCtx = &mut ext;
 
 		let mut state: HartState = unsafe { std::mem::zeroed() };
-		state.imsic_s.present = 1;
-		state.imsic_s.eidelivery = 1;
+		state.imsic.s.present = 1;
+		state.imsic.s.eidelivery = 1;
 		state.mip.store(0, Ordering::Release);
 
 		// 设备线程刚注入一条外部 MSI: eip 与 eie 的对应位同时置位, eie 此前由受调试程序使能.
-		state.imsic_s.eip[0].store(1 << EXT_IID, Ordering::Release);
-		state.imsic_s.eie[0].store(1 << EXT_IID, Ordering::Release);
-		imsic::imsic_update_eip_ext_any(&mut state.imsic_s);
+		state.imsic.s.eip[0].store(1 << EXT_IID, Ordering::Release);
+		state.imsic.s.eie[0].store(1 << EXT_IID, Ordering::Release);
+		imsic::imsic_update_eip_ext_any(&mut state.imsic.s);
 
 		assert!(
 			sync_ext_irq_mip(&mut state, ext_ptr),
@@ -485,9 +404,9 @@ mod tests {
 		);
 
 		// 受调试程序读取 ``stopei`` 响应该中断后, IMSIC 已无挂起的中断.
-		imsic_topei_claim_iid(&mut state.imsic_s, EXT_IID);
+		imsic::imsic_topei_claim_iid(&mut state.imsic.s, EXT_IID);
 		assert_eq!(
-			state.imsic_s.eip_ext_any.load(Ordering::Acquire),
+			state.imsic.s.eip_ext_any.load(Ordering::Acquire),
 			0,
 			"claim 之后 eip_ext_any 缓存必须归零"
 		);
@@ -515,8 +434,8 @@ mod tests {
 		let ext_ptr: *mut FfiExtIrqCtx = &mut ext;
 
 		let mut state: HartState = unsafe { std::mem::zeroed() };
-		state.imsic_s.present = 1;
-		state.imsic_s.eidelivery = 1;
+		state.imsic.s.present = 1;
+		state.imsic.s.eidelivery = 1;
 		// 模拟其他路径已置位 SEIP 且受调试程序尚未响应该中断, 例如 WFI 唤醒路径.
 		state.mip.store(1 << 9, Ordering::Release);
 

@@ -12,8 +12,8 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 /* 541: 交付一项. 成功时 index 为出参. */
 long tee_ioctl_batch_add(unsigned long arg) {
@@ -49,8 +49,7 @@ long tee_ioctl_batch_add(unsigned long arg) {
 		kargs.payload_size, (unsigned long)argv_buf, kargs.argc
 	);
 	if ((long)ret.error < 0) {
-		pr_err("tee_enclave: BATCH_ADD(541) failed, error=%ld\n", ret.error);
-		rc = sbi_err_to_errno((long)ret.error);
+		rc = tee_sbi_error("BATCH_ADD(541)", (long)ret.error);
 		goto out;
 	}
 	kargs.index = (unsigned long long)ret.error;

@@ -21,7 +21,6 @@ class _TestStatusDbg(DbgTestBase, StatusOps):
 
     def __init__(self, emu, hart_id=0):
         super().__init__(emu, hart_id)
-        self._instr_count = 0
 
 
 def _make_sdbg(harts_num=1, ram_size=0x10000):

@@ -1,18 +1,19 @@
 //! CSR 读取、写入与陷态处理的单元测试.
+use crate::instr::isa_ext::misa_value;
 
 use crate::consts::riscv_mode;
 use crate::consts::CFG_AIA;
-use crate::csr::*;
 use crate::ffi::InstrToBeExec;
+use crate::instr::csr::*;
 use crate::instr::isa_ext::IsaExt;
+use crate::interrupt::IrqCtx;
 use crate::mem::pmp::{PmpCtx, PMP_A_TOR, PMP_L};
-use crate::shared::IrqCtx;
 use crate::state::HartState;
 use std::sync::atomic::Ordering;
 
 fn test_state() -> HartState {
 	let mut s: HartState = unsafe { std::mem::zeroed() };
-	s.mode = riscv_mode::M;
+	s.exec.mode = riscv_mode::M;
 	s
 }
 
@@ -27,18 +28,18 @@ fn test_pmp() -> PmpCtx {
 /// 创建一个 ``IrqCtx``, 其中 ``mtime`` 指向真实计数器,
 /// 使测试中的 ``ctx.mtime()`` 可用. ``mtimecmp`` 与 ``msip`` 为空指针,
 /// 需要推进定时器的测试必须自行设置.
-fn test_clint(mtime_val: u64) -> IrqCtx {
+fn test_irq(mtime_val: u64) -> IrqCtx {
 	let mtime_box = Box::new(std::sync::atomic::AtomicU64::new(mtime_val));
 	let mtime_ptr = Box::into_raw(mtime_box) as *const std::sync::atomic::AtomicU64;
 	IrqCtx {
-		timer: crate::shared::TimerCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: mtime_ptr,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: std::ptr::null(),
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: std::ptr::null(),
 			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
@@ -48,25 +49,25 @@ fn test_clint(mtime_val: u64) -> IrqCtx {
 	}
 }
 
-fn test_csr_ctx<'a>(state: &'a mut HartState, clint: &'a IrqCtx) -> CsrContext<'a> {
+fn test_csr_ctx<'a>(state: &'a mut HartState, irq: &'a IrqCtx) -> CsrContext<'a> {
 	// 使测试过程中，引用具有 'static 生命周期.
-	CsrContext::new(state, 0, Box::leak(Box::new(test_pmp())), clint)
+	CsrContext::new(state, 0, Box::leak(Box::new(test_pmp())), irq)
 }
 
 fn test_csr_ctx_pmp<'a>(
 	state: &'a mut HartState,
 	pmp: &'a PmpCtx,
-	clint: &'a IrqCtx,
+	irq: &'a IrqCtx,
 ) -> CsrContext<'a> {
-	CsrContext::new(state, 0, pmp, clint)
+	CsrContext::new(state, 0, pmp, irq)
 }
 
 #[test]
 fn read_mstatus() {
 	let mut s = test_state();
 	s.mstatus = 0x1880; // MPP 为 S, MPIE 为 1
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, st) = csr_read(&mut ctx, MSTATUS);
 	assert_eq!(st, CSR_OK);
 	assert_eq!(v, 0x1880 | MSTATUS_UXL_64, "UXL 读出恒为 2");
@@ -77,8 +78,8 @@ fn read_mstatus() {
 fn read_sstatus_excludes_mprv() {
 	let mut s = test_state();
 	s.mstatus = MSTATUS_MPRV | MSTATUS_SIE;
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, st) = csr_read(&mut ctx, SSTATUS);
 	assert_eq!(st, CSR_OK);
 	assert_eq!(v & MSTATUS_MPRV, 0, "sstatus 不得出现 MPRV");
@@ -89,13 +90,13 @@ fn read_sstatus_excludes_mprv() {
 #[test]
 fn read_sstatus_uxl_is_two() {
 	let mut s = test_state();
-	let clint = test_clint(0);
+	let irq = test_irq(0);
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, SSTATUS, MSTATUS_UXL);
 		assert_eq!(st, CSR_OK);
 	}
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, st) = csr_read(&mut ctx, SSTATUS);
 	assert_eq!(st, CSR_OK);
 	assert_eq!(
@@ -110,30 +111,30 @@ fn read_sstatus_uxl_is_two() {
 #[test]
 fn mstatus_sd_derived_from_fs() {
 	let mut s = test_state();
-	let clint = test_clint(0);
+	let irq = test_irq(0);
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		assert_eq!(csr_write(&mut ctx, MSTATUS, 1 << 13), CSR_OK);
 	}
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, _) = csr_read(&mut ctx, MSTATUS);
 	assert_eq!(v & MSTATUS_SD, 0, "FS 不为 3 时 SD 为 0");
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		assert_eq!(
 			csr_write(&mut ctx, MSTATUS, MSTATUS_FS | MSTATUS_SD),
 			CSR_OK
 		);
 	}
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, _) = csr_read(&mut ctx, MSTATUS);
 	assert_eq!(v & MSTATUS_SD, MSTATUS_SD, "FS 为 3 时 SD 为 1");
 	// 清除 FS 后 SD 随之清除, 不受写入的 SD 位影响
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		assert_eq!(csr_write(&mut ctx, MSTATUS, 0), CSR_OK);
 	}
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, _) = csr_read(&mut ctx, MSTATUS);
 	assert_eq!(v & MSTATUS_SD, 0, "FS 清零后 SD 为 0");
 }
@@ -142,8 +143,8 @@ fn mstatus_sd_derived_from_fs() {
 fn read_sstatus_view() {
 	let mut s = test_state();
 	s.mstatus = MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP;
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, st) = csr_read(&mut ctx, SSTATUS);
 	assert_eq!(st, CSR_OK);
 	assert_eq!(
@@ -155,21 +156,21 @@ fn read_sstatus_view() {
 #[test]
 fn write_satp_flushes_tlb() {
 	let mut s = test_state();
-	s.mmu_mode = 8;
+	s.exec.mmu_mode = 8;
 	// 预先设置好 TLB
-	s.itlb[0].valid = 1;
-	s.dtlb[0].valid = 1;
+	s.tlb.itlb[0].valid = 1;
+	s.tlb.dtlb[0].valid = 1;
 	// 写入 satp
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, SATP, 0x8000000000000000u64); // Sv39 模式, PPN 为 0
 		assert_eq!(st, CSR_OK);
 	}
-	assert_eq!(s.mmu_mode, 8);
+	assert_eq!(s.exec.mmu_mode, 8);
 	// 两个 TLB 的条目均应失效
-	assert_eq!(s.itlb[0].valid, 0);
-	assert_eq!(s.dtlb[0].valid, 0);
+	assert_eq!(s.tlb.itlb[0].valid, 0);
+	assert_eq!(s.tlb.dtlb[0].valid, 0);
 }
 
 /// satp 的 ASID 位 [59:44] 固定为 0, TLB 条目不使用 ASID 标记.
@@ -181,8 +182,8 @@ fn write_satp_asid_hardwired_zero() {
 	// 写入全 1 的 ASID, 再读回检查可写位
 	let probe = 0x8000000000000000u64 | (0xFFFFu64 << 44) | 0x82f1b;
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, SATP, probe);
 		assert_eq!(st, CSR_OK);
 		let (v, st) = csr_read(&mut ctx, SATP);
@@ -194,7 +195,7 @@ fn write_satp_asid_hardwired_zero() {
 		assert_ne!(v, probe, "old behavior (raw ASID stored) must not reappear");
 	}
 	// 掩码不得影响 MODE 与 PPN
-	assert_eq!(s.mmu_mode, 8);
+	assert_eq!(s.exec.mmu_mode, 8);
 }
 
 #[test]
@@ -202,8 +203,8 @@ fn write_sstatus_updates_mstatus_fields() {
 	let mut s = test_state();
 	// 通过 sstatus 写入 SIE 位
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, SSTATUS, MSTATUS_SIE);
 		assert_eq!(st, CSR_OK);
 	}
@@ -213,8 +214,8 @@ fn write_sstatus_updates_mstatus_fields() {
 #[test]
 fn write_unknown_csr_triggers_exit() {
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let st = csr_write(&mut ctx, 0x7C0, 0); // 自定义 CSR, 加速引擎未实现
 	assert_eq!(st, CSR_EXIT);
 }
@@ -227,8 +228,8 @@ fn write_sie_updates_mie() {
 	s.mideleg = 1 << 5; // STIE 已委派
 	s.mie = 0;
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, SIE, 1 << 5); // 通过 sie 写入 STIE
 		assert_eq!(st, CSR_OK);
 	}
@@ -241,8 +242,8 @@ fn write_sie_updates_mie() {
 	s.mideleg = 1 << 5;
 	s.mie = 0;
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, SIE, (1 << 5) | (1 << 3)); // STIE 与 MSIP
 		assert_eq!(st, CSR_OK);
 	}
@@ -261,8 +262,8 @@ fn read_sie_shows_delegated_bits() {
 	let mut s2 = test_state();
 	s2.mideleg = (1 << 5) | (1 << 1); // STIE 与 SSIE 已委派
 	s2.mie = (1 << 5) | (1 << 3); // mie 中 STIE 与 MSIE 置位
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s2, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s2, &irq);
 	let (v, st) = csr_read(&mut ctx, SIE);
 	assert_eq!(st, CSR_OK);
 	assert_eq!(
@@ -279,8 +280,8 @@ fn write_sip_updates_mip() {
 	s.mideleg = 1 << 1; // 已委派 SSIP
 	s.mip.store(0, Ordering::Release);
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, SIP, 1 << 1); // 通过 sip 写入 SSIP
 		assert_eq!(st, CSR_OK);
 	}
@@ -302,8 +303,8 @@ fn write_sip_preserves_stip_and_seip() {
 	s.mip
 		.store((1 << 5) | (1 << 9) | (1 << 1), Ordering::Release);
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, SIP, 0); // 尝试清除全部挂起位
 		assert_eq!(st, CSR_OK);
 	}
@@ -333,8 +334,8 @@ fn write_mip_writes_stip_and_software_seip() {
 	s.mip
 		.store((1 << 5) | (1 << 9) | (1 << 1), Ordering::Release);
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, MIP, 0); // 尝试清除全部挂起位
 		assert_eq!(st, CSR_OK);
 	}
@@ -358,8 +359,8 @@ fn write_mip_writes_stip_and_software_seip() {
 
 	// 写入置位 STIP: M 模式固件据此把 S 模式定时器中断交给 S 模式.
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, MIP, 1 << 5);
 		assert_eq!(st, CSR_OK);
 	}
@@ -376,8 +377,8 @@ fn write_mip_ignores_read_only_u_bits() {
 	let mut s = test_state();
 	s.mip.store(0, Ordering::Release);
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, MIP, (1 << 0) | (1 << 4) | (1 << 8));
 		assert_eq!(st, CSR_OK);
 	}
@@ -399,8 +400,8 @@ fn csrs_mip_ssip_does_not_latch_software_seip() {
 	s.gprs[5] = 1 << 1; // t0 的位 1 为 1, 位 9 为 0
 	let mut r = make_instr_group();
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		// CSRRS x0, mip, t0: funct3 为 010, rs1 为 5, rd 为 0, csr 为 0x344
 		let adv = handle_csr(&mut ctx, 0, 5, MIP, 0b010, 0x3442A073, &mut r);
 		assert_eq!(adv, 4);
@@ -412,8 +413,8 @@ fn csrs_mip_ssip_does_not_latch_software_seip() {
 	);
 	assert_eq!(s.software_seip, 0, "写入掩码不含位 9, 软件 SEIP 不得被置位");
 	s.mip.fetch_and(!(1 << 9), Ordering::AcqRel); // 中断控制器撤销外部线
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, _) = csr_read(&mut ctx, MIP);
 	assert_eq!(v & (1 << 9), 0, "撤销外部线后 SEIP 必须为 0");
 }
@@ -426,8 +427,8 @@ fn csrc_mip_ssip_does_not_latch_software_seip() {
 	s.gprs[5] = 1 << 1;
 	let mut r = make_instr_group();
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		// CSRRC x0, mip, t0: funct3 为 011, rs1 为 5, rd 为 0, csr 为 0x344
 		let adv = handle_csr(&mut ctx, 0, 5, MIP, 0b011, 0x3442B073, &mut r);
 		assert_eq!(adv, 4);
@@ -435,8 +436,8 @@ fn csrc_mip_ssip_does_not_latch_software_seip() {
 	assert_eq!(s.mip.load(Ordering::Acquire) & (1 << 1), 0, "SSIP 应被清除");
 	assert_eq!(s.software_seip, 0, "写入掩码不含位 9, 软件 SEIP 不得被置位");
 	s.mip.fetch_and(!(1 << 9), Ordering::AcqRel);
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, _) = csr_read(&mut ctx, MIP);
 	assert_eq!(v & (1 << 9), 0, "撤销外部线后 SEIP 必须为 0");
 }
@@ -449,8 +450,8 @@ fn csrw_mip_clears_software_seip() {
 	s.gprs[5] = 0;
 	let mut r = make_instr_group();
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		// CSRRW x0, mip, t0: funct3 为 001, rs1 为 5, rd 为 0, csr 为 0x344
 		let adv = handle_csr(&mut ctx, 0, 5, MIP, 0b001, 0x34429073, &mut r);
 		assert_eq!(adv, 4);
@@ -466,8 +467,8 @@ fn csrs_mip_seip_sets_software_seip() {
 	s.gprs[5] = 1 << 9;
 	let mut r = make_instr_group();
 	{
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let adv = handle_csr(&mut ctx, 0, 5, MIP, 0b010, 0x3442A073, &mut r);
 		assert_eq!(adv, 4);
 	}
@@ -481,9 +482,9 @@ fn mip_seip_reads_software_or_external() {
 	let mut s = test_state();
 	// sip 的读出值为 mip 与 mideleg 按位与, 委派 SEI 后 sip 才可见该位
 	s.mideleg |= 1 << 9;
-	let clint = test_clint(0);
+	let irq = test_irq(0);
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, MIP, 1 << 9);
 		assert_eq!(st, CSR_OK);
 		let (v, _) = csr_read(&mut ctx, MIP);
@@ -494,7 +495,7 @@ fn mip_seip_reads_software_or_external() {
 	// 外部线拉高.
 	s.mip.fetch_or(1 << 9, Ordering::AcqRel);
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let (v, _) = csr_read(&mut ctx, MIP);
 		assert_eq!(v & (1 << 9), 1 << 9);
 		let (sv, _) = csr_read(&mut ctx, SIP);
@@ -502,7 +503,7 @@ fn mip_seip_reads_software_or_external() {
 	}
 	// 软件清除 SEIP, 外部线仍在.
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let st = csr_write(&mut ctx, MIP, 0);
 		assert_eq!(st, CSR_OK);
 		let (v, _) = csr_read(&mut ctx, MIP);
@@ -515,7 +516,7 @@ fn mip_seip_reads_software_or_external() {
 	// 外部线撤除, 读出值随之变为 0.
 	s.mip.fetch_and(!(1 << 9), Ordering::AcqRel);
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		let (v, _) = csr_read(&mut ctx, MIP);
 		assert_eq!(v & (1 << 9), 0, "外部线与软件位均为 0 时读出值为 0");
 	}
@@ -524,8 +525,8 @@ fn mip_seip_reads_software_or_external() {
 #[test]
 fn read_time() {
 	let mut s = test_state();
-	let clint = test_clint(123456789);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(123456789);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, st) = csr_read(&mut ctx, 0xC01);
 	assert_eq!(st, CSR_OK);
 	assert_eq!(v, 123456789);
@@ -535,8 +536,8 @@ fn read_time() {
 #[test]
 fn read_timeh_is_illegal_on_rv64() {
 	let mut s = test_state();
-	let clint = test_clint(0x123456789AB);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0x123456789AB);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (_, st) = csr_read(&mut ctx, 0xC81);
 	assert_eq!(st, CSR_ILL, "RV64 上 timeh 的访问必须判为非法");
 }
@@ -546,8 +547,8 @@ fn read_timeh_is_illegal_on_rv64() {
 fn read_mcycle_from_per_hart_instr_count() {
 	let mut s = test_state();
 	s.total_instrs = 5;
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let (v, st) = csr_read(&mut ctx, MCYCLE);
 	assert_eq!(st, CSR_OK);
 	assert_eq!(v, 5 * CYCLES_PER_INSTR);
@@ -560,8 +561,8 @@ fn read_mcycle_from_per_hart_instr_count() {
 #[test]
 fn write_read_only_csr_checks_write_mask() {
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	assert_eq!(csr_write(&mut ctx, CYCLE, 0), CSR_ILL);
 	assert_eq!(csr_write(&mut ctx, MVENDORID, 0), CSR_ILL);
 	assert_eq!(csr_write_masked(&mut ctx, CYCLE, 0, 0), CSR_OK);
@@ -572,8 +573,8 @@ fn write_read_only_csr_checks_write_mask() {
 fn read_minstret_exits_to_python() {
 	let mut s = test_state();
 	s.total_instrs = 0x1_2345_6789;
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	assert_eq!(csr_read(&mut ctx, MINSTRET), (0, CSR_EXIT));
 	assert_eq!(csr_read(&mut ctx, INSTRET), (0, CSR_EXIT));
 }
@@ -583,8 +584,8 @@ fn read_minstret_exits_to_python() {
 fn read_counter_high_halves_illegal_on_rv64() {
 	let mut s = test_state();
 	s.total_instrs = 0x1_2345_6789;
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	assert_eq!(csr_read(&mut ctx, MCYCLEH).1, CSR_ILL);
 	assert_eq!(csr_read(&mut ctx, CYCLEH).1, CSR_ILL);
 	assert_eq!(csr_read(&mut ctx, MINSTRETH).1, CSR_ILL);
@@ -602,13 +603,13 @@ fn counter_reads_are_independent_between_harts() {
 	let mut s1 = test_state();
 	s0.total_instrs = 3;
 	s1.total_instrs = 7;
-	let clint = test_clint(0);
+	let irq = test_irq(0);
 	let (v0, st0) = {
-		let mut ctx = test_csr_ctx(&mut s0, &clint);
+		let mut ctx = test_csr_ctx(&mut s0, &irq);
 		csr_read(&mut ctx, MCYCLE)
 	};
 	let (v1, st1) = {
-		let mut ctx = test_csr_ctx(&mut s1, &clint);
+		let mut ctx = test_csr_ctx(&mut s1, &irq);
 		csr_read(&mut ctx, MCYCLE)
 	};
 	assert_eq!((v0, st0), (3 * CYCLES_PER_INSTR, CSR_OK));
@@ -619,35 +620,35 @@ fn counter_reads_are_independent_between_harts() {
 ///
 #[test]
 fn counter_read_in_u_mode_requires_both_counteren() {
-	let clint = test_clint(0);
+	let irq = test_irq(0);
 
 	// mcounteren 置位而 scounteren 未置位: 拒绝.
 	let mut s = test_state();
-	s.mode = riscv_mode::U;
+	s.exec.mode = riscv_mode::U;
 	s.mcounteren = 0b111;
 	s.scounteren = 0;
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		assert_eq!(csr_read(&mut ctx, CYCLE).1, CSR_ILL);
 	}
 
 	// mcounteren 未置位而 scounteren 置位: 拒绝.
 	let mut s = test_state();
-	s.mode = riscv_mode::U;
+	s.exec.mode = riscv_mode::U;
 	s.mcounteren = 0;
 	s.scounteren = 0b111;
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		assert_eq!(csr_read(&mut ctx, CYCLE).1, CSR_ILL);
 	}
 
 	// 二者同时置位: 允许.
 	let mut s = test_state();
-	s.mode = riscv_mode::U;
+	s.exec.mode = riscv_mode::U;
 	s.mcounteren = 0b111;
 	s.scounteren = 0b111;
 	{
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		assert_eq!(csr_read(&mut ctx, CYCLE).1, CSR_OK);
 	}
 }
@@ -655,12 +656,12 @@ fn counter_read_in_u_mode_requires_both_counteren() {
 /// 计数器的 counteren 检查只作用于低半部分, 高半部分在 RV64 上不存在.
 #[test]
 fn counter_high_half_illegal_on_rv64() {
-	let clint = test_clint(0);
+	let irq = test_irq(0);
 	let mut s = test_state();
-	s.mode = riscv_mode::U;
+	s.exec.mode = riscv_mode::U;
 	s.mcounteren = 0b001;
 	s.scounteren = 0b001;
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	assert_eq!(csr_read(&mut ctx, CYCLE).1, CSR_OK);
 	assert_eq!(csr_read(&mut ctx, CYCLEH).1, CSR_ILL);
 	assert_eq!(csr_read(&mut ctx, INSTRET).1, CSR_ILL);
@@ -670,12 +671,12 @@ fn counter_high_half_illegal_on_rv64() {
 /// S 模式是否可读计数器只由 mcounteren 判定, 不读取 scounteren.
 #[test]
 fn counter_read_in_s_mode_uses_mcounteren_only() {
-	let clint = test_clint(0);
+	let irq = test_irq(0);
 	let mut s = test_state();
-	s.mode = riscv_mode::S;
+	s.exec.mode = riscv_mode::S;
 	s.mcounteren = 0b010;
 	s.scounteren = 0;
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	assert_eq!(csr_read(&mut ctx, TIME).1, CSR_OK);
 	assert_eq!(csr_read(&mut ctx, TIMEH).1, CSR_ILL, "timeh 仅 RV32 存在");
 	assert_eq!(csr_read(&mut ctx, CYCLE).1, CSR_ILL);
@@ -684,11 +685,11 @@ fn counter_read_in_s_mode_uses_mcounteren_only() {
 /// M 模式读计数器不受 counteren 限制.
 #[test]
 fn counter_read_in_m_mode_ignores_counteren() {
-	let clint = test_clint(0);
+	let irq = test_irq(0);
 	let mut s = test_state();
 	s.mcounteren = 0;
 	s.scounteren = 0;
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	assert_eq!(csr_read(&mut ctx, CYCLE).1, CSR_OK);
 	assert_ne!(csr_read(&mut ctx, INSTRET).1, CSR_ILL);
 }
@@ -700,8 +701,8 @@ fn csrrs_mcycle_stays_in_acceleration() {
 	let mut s = test_state();
 	s.total_instrs = 123;
 	let mut r = make_instr_group();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let adv = handle_csr(&mut ctx, 10, 0, MCYCLE, 0b010, 0xB000_2573, &mut r);
 	assert_eq!(adv, 4, "rdmcycle 必须在一轮加速执行中完成");
 	assert_eq!(r.exit_reason, 0, "rdmcycle 不得设置退出原因");
@@ -732,8 +733,8 @@ fn handle_csr_write_with_rd_x0() {
 	s.gprs[5] = 0xDEAD_BEEF; // t0 为待写入的值
 	let mut r = make_instr_group();
 	let (advance, mscratch_val) = {
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		// CSRRW x0, mscratch, t0: funct3 为 001, rs1 为 5 即 t0, rd 为 0, csr 为 0x340
 		let adv = handle_csr(&mut ctx, 0, 5, MSCRATCH, 0b001, 0x34051073, &mut r);
 		(adv, ctx.state.mscratch)
@@ -751,8 +752,8 @@ fn handle_csr_write_imm_with_rd_x0() {
 	let mut s = test_state();
 	let mut r = make_instr_group();
 	let (advance, mscratch_val) = {
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		// CSRRWI x0, mscratch, 5: funct3 为 101, rs1 字段为 5, rd 为 0, csr 为 0x340
 		let adv = handle_csr(&mut ctx, 0, 5, MSCRATCH, 0b101, 0x340552f3, &mut r);
 		(adv, ctx.state.mscratch)
@@ -772,8 +773,8 @@ fn handle_csr_read_to_rd() {
 	s.mscratch = 0xCAFE;
 	let mut r = make_instr_group();
 	let (advance, mscratch_val, gpr5_val) = {
-		let clint = test_clint(0);
-		let mut ctx = test_csr_ctx(&mut s, &clint);
+		let irq = test_irq(0);
+		let mut ctx = test_csr_ctx(&mut s, &irq);
 		// CSRRS t0, mscratch, x0: funct3 为 010, rs1 为 0, rd 为 5
 		let adv = handle_csr(&mut ctx, 5, 0, MSCRATCH, 0b010, 0x3402b2f3, &mut r);
 		(adv, ctx.state.mscratch, ctx.state.gprs[5])
@@ -801,8 +802,8 @@ fn test_pmp_real(num: u8) -> (PmpCtx, Vec<u8>, Vec<u64>) {
 fn pmpcfg_write_packs_bytes() {
 	let (pmp, cfg, _addr) = test_pmp_real(16);
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	// pmpcfg0 位于 0x3A0, 覆盖条目 0 至 7.
 	// 写入条目 0 为 0xAB, 条目 2 为 0xCD, 分别位于字节位置 0 与 2.
 	let val: u64 = 0xAB | (0xCDu64 << 16);
@@ -827,8 +828,8 @@ fn pmpcfg_write_out_of_range_is_noop() {
 		num: 4,
 	};
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	// pmpcfg0 写入条目 0 至 7, 但 num 为 4, 只存在条目 0 至 3.
 	let st = csr_write(&mut ctx, 0x3A0, 0xFF_FF_FF_FF_FF_FF_FF_FFu64);
 	assert_eq!(st, CSR_OK);
@@ -848,8 +849,8 @@ fn pmpcfg_write_out_of_range_is_noop() {
 fn pmpcfg_odd_returns_ill() {
 	let (pmp, _cfg, _addr) = test_pmp_real(8);
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	// pmpcfg1 位于 0x3A1, 在 RV64 上非法.
 	let st = csr_write(&mut ctx, 0x3A1, 0);
 	assert_eq!(st, CSR_ILL);
@@ -859,8 +860,8 @@ fn pmpcfg_odd_returns_ill() {
 fn pmpaddr_write_works() {
 	let (pmp, _cfg, addr) = test_pmp_real(16);
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	// pmpaddr3 位于 0x3B3, 写入条目 3.
 	let st = csr_write(&mut ctx, 0x3B3, 0xDEAD_BEEF_CAFE_BABEu64);
 	assert_eq!(st, CSR_OK);
@@ -881,8 +882,8 @@ fn pmpaddr_write_ignored_when_next_entry_is_locked_tor() {
 		num: 2,
 	};
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	assert_eq!(csr_write(&mut ctx, 0x3B0, 0x400), CSR_OK);
 	assert_eq!(addr[0], 0, "锁定 TOR 条目的下界不得改写");
 	assert_eq!(addr[1], 0);
@@ -900,8 +901,8 @@ fn pmpaddr_write_allowed_when_next_entry_is_unlocked_tor() {
 		num: 2,
 	};
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	assert_eq!(csr_write(&mut ctx, 0x3B0, 0x400), CSR_OK);
 	assert_eq!(addr[0], 0x400);
 }
@@ -918,8 +919,8 @@ fn pmpaddr_write_allowed_when_next_entry_is_locked_without_tor() {
 		num: 2,
 	};
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	assert_eq!(csr_write(&mut ctx, 0x3B0, 0x400), CSR_OK);
 	assert_eq!(addr[0], 0x400);
 }
@@ -928,8 +929,8 @@ fn pmpaddr_write_allowed_when_next_entry_is_locked_without_tor() {
 fn pmpaddr_write_out_of_range_is_noop() {
 	let (pmp, _cfg, addr) = test_pmp_real(4);
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	// pmpaddr4 位于 0x3B4, 但 num 为 4, 有效索引为 0 至 3.
 	let st = csr_write(&mut ctx, 0x3B4, 0xFFFF_FFFF_FFFF_FFFFu64);
 	assert_eq!(st, CSR_OK);
@@ -940,8 +941,8 @@ fn pmpaddr_write_out_of_range_is_noop() {
 fn pmp_write_does_not_exit() {
 	let (pmp, _cfg, _addr) = test_pmp_real(8);
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx_pmp(&mut s, &pmp, &irq);
 	// 全部 PMP 写入都应返回 CSR_OK, 不退出到 Python.
 	assert_eq!(csr_write(&mut ctx, 0x3A0, 0), CSR_OK); // pmpcfg0
 	assert_eq!(csr_write(&mut ctx, 0x3A2, 0), CSR_OK); // pmpcfg2
@@ -980,8 +981,8 @@ fn aia_expected_status() -> u8 {
 #[test]
 fn aia_csr_read_status() {
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let expected = aia_expected_status();
 	for (addr, name) in &AIA_CSRS {
 		let (_val, st) = csr_read(&mut ctx, *addr);
@@ -992,8 +993,8 @@ fn aia_csr_read_status() {
 #[test]
 fn aia_csr_write_status() {
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	let expected = aia_expected_status();
 	for (addr, name) in &AIA_CSRS {
 		// mtopi 与 stopi 的 CSR 地址编码为只读, 有写入掩码时触发 IllInstr.
@@ -1018,15 +1019,15 @@ fn stopi_write_back_does_not_claim_external_eip() {
 		return; // 仅在 AIA 构建下有意义
 	}
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 
 	// 准备 S 文件: eidelivery 为 1, eie 与 eip 置位 IID 10 对应的位.
-	ctx.state.imsic_s.present = 1;
-	ctx.state.imsic_s.eidelivery = 1;
-	ctx.state.imsic_s.eie[0].store(1 << 10, Ordering::Relaxed);
-	ctx.state.imsic_s.eip[0].store(1 << 10, Ordering::Relaxed);
-	crate::interrupt::imsic::imsic_update_eip_ext_any(&mut ctx.state.imsic_s);
+	ctx.state.imsic.s.present = 1;
+	ctx.state.imsic.s.eidelivery = 1;
+	ctx.state.imsic.s.eie[0].store(1 << 10, Ordering::Relaxed);
+	ctx.state.imsic.s.eip[0].store(1 << 10, Ordering::Relaxed);
+	crate::interrupt::imsic::imsic_update_eip_ext_any(&mut ctx.state.imsic.s);
 
 	// csrr stopi 读出主标识 SEI, 高 16 位为 9, 低半为优先级.
 	let (val, st) = csr_read(&mut ctx, 0xDB0);
@@ -1041,7 +1042,7 @@ fn stopi_write_back_does_not_claim_external_eip() {
 	let wst = csr_write_masked(&mut ctx, 0xDB0, val, 0);
 	assert_eq!(wst, CSR_OK);
 	assert_ne!(
-		ctx.state.imsic_s.eip[0].load(Ordering::Acquire) & (1 << 10),
+		ctx.state.imsic.s.eip[0].load(Ordering::Acquire) & (1 << 10),
 		0,
 		"stopi write-back must NOT claim the external eip"
 	);
@@ -1054,14 +1055,14 @@ fn mtopi_write_back_does_not_claim_external_eip() {
 		return; // 仅在 AIA 构建下有意义
 	}
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 
-	ctx.state.imsic_m.present = 1;
-	ctx.state.imsic_m.eidelivery = 1;
-	ctx.state.imsic_m.eie[0].store(1 << 10, Ordering::Relaxed);
-	ctx.state.imsic_m.eip[0].store(1 << 10, Ordering::Relaxed);
-	crate::interrupt::imsic::imsic_update_eip_ext_any(&mut ctx.state.imsic_m);
+	ctx.state.imsic.m.present = 1;
+	ctx.state.imsic.m.eidelivery = 1;
+	ctx.state.imsic.m.eie[0].store(1 << 10, Ordering::Relaxed);
+	ctx.state.imsic.m.eip[0].store(1 << 10, Ordering::Relaxed);
+	crate::interrupt::imsic::imsic_update_eip_ext_any(&mut ctx.state.imsic.m);
 
 	let (val, st) = csr_read(&mut ctx, 0xFB0);
 	assert_eq!(st, CSR_OK);
@@ -1074,7 +1075,7 @@ fn mtopi_write_back_does_not_claim_external_eip() {
 	let wst = csr_write_masked(&mut ctx, 0xFB0, val, 0);
 	assert_eq!(wst, CSR_OK);
 	assert_ne!(
-		ctx.state.imsic_m.eip[0].load(Ordering::Acquire) & (1 << 10),
+		ctx.state.imsic.m.eip[0].load(Ordering::Acquire) & (1 << 10),
 		0,
 		"mtopi write-back must NOT claim the external eip"
 	);
@@ -1085,8 +1086,8 @@ fn mtopi_write_back_does_not_claim_external_eip() {
 fn handle_csr_aia_miselect_read() {
 	let mut s = test_state();
 	let mut r = make_instr_group();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	// csrrs t0, miselect, x0: funct3 为 CSRRS, rd 为 5, rs1 为 0, csr 为 0x350
 	let advance = handle_csr(&mut ctx, 5, 0, MISELECT, 0b010, 0x3502F073u32, &mut r);
 	if CFG_AIA {
@@ -1108,14 +1109,14 @@ fn handle_csr_aia_miselect_write() {
 	let mut s = test_state();
 	s.gprs[10] = 0x70; // a0 为 IMSIC_EITHRESHOLD 的选择值
 	let mut r = make_instr_group();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	// csrrw x0, miselect, a0: funct3 为 CSRRW, rd 为 0, rs1 为 10, csr 为 0x350
 	let advance =
 		handle_csr(&mut ctx, 0, 10, MISELECT, 0b001, 0x35051073u32, &mut r);
 	if CFG_AIA {
 		assert_eq!(advance, 4, "AIA enabled -> normal advance");
-		assert_eq!(ctx.state.imsic_m.select, 0x70, "miselect stored");
+		assert_eq!(ctx.state.imsic.m.select, 0x70, "miselect stored");
 	} else {
 		assert_eq!(advance, 0, "AIA disabled -> IllInstr redirects PC");
 		assert_eq!(ctx.state.mcause & 0x7FFF_FFFF_FFFF_FFFF, 2);
@@ -1129,8 +1130,8 @@ fn handle_csr_mtopi_read() {
 	let mut s = test_state();
 	s.pc = 0x8000_0000; // 模拟真实的取指地址
 	let mut r = make_instr_group();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 	// csrrs t1, mtopi, x0: funct3 为 CSRRS, rd 为 6, rs1 为 0, csr 为 0xFB0
 	let advance = handle_csr(&mut ctx, 6, 0, 0xFB0, 0b010, 0xFB032F73u32, &mut r);
 	if CFG_AIA {
@@ -1145,31 +1146,31 @@ fn handle_csr_mtopi_read() {
 #[test]
 fn interrupt_no_act_for_mdid_and_pmpsplit() {
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 
 	let (_v, st) = csr_read(&mut ctx, 0x5C0);
 	assert_eq!(st, CSR_OK, "mdid read always OK");
 	assert_eq!(csr_write(&mut ctx, 0x5C0, 3), CSR_OK);
-	assert_eq!(ctx.state.mdid, 3);
+	assert_eq!(ctx.state.exec.mdid, 3);
 
 	// pmpsplit 位于 0x5C1
 	assert_eq!(csr_write(&mut ctx, 0x5C1, 1), CSR_OK);
-	assert_eq!(ctx.state.pmpsplit, 1);
+	assert_eq!(ctx.state.exec.pmpsplit, 1);
 }
 
 #[test]
 fn full_width_write_mdid() {
 	let mut s = test_state();
-	let clint = test_clint(0);
-	let mut ctx = test_csr_ctx(&mut s, &clint);
+	let irq = test_irq(0);
+	let mut ctx = test_csr_ctx(&mut s, &irq);
 
 	// 300 大于 u8 的最大值 255, 写入后读回仍为 300.
 	assert_eq!(csr_write(&mut ctx, 0x5C0, 300), CSR_OK);
-	assert_eq!(ctx.state.mdid, 300);
+	assert_eq!(ctx.state.exec.mdid, 300);
 
 	assert_eq!(csr_write(&mut ctx, 0x5C0, 256), CSR_OK);
-	assert_eq!(ctx.state.mdid, 256);
+	assert_eq!(ctx.state.exec.mdid, 256);
 
 	// 读回与写一致
 	let (v, st) = csr_read(&mut ctx, 0x5C0);

@@ -60,15 +60,13 @@ class SetupOps:
         ``self.harts`` 由构造流程置为空列表, 本函数只向其追加, 不另建列表.
         """
         attrs = RatifiedHartAttrs.from_platform(config.pmp_entries, config.isa)
-        console = self._peripherals.console
         for i in range(config.harts_num):
             h = Hart(id=i, ratified_hart_attrs=attrs)
             h.pc = config.prog_cnt
             h.mem_read_phy = self.bus.read
-            if console is None:
-                h.mem_write_phy = self.bus.write
-            else:
-                h.mem_write_phy = console.wrap_phy_write(h.id, self.bus.write)
+            h.mem_write_phy = self._peripherals.wrap_phy_write(
+                h.id, self.bus.write
+            )
             h.bus = self.bus
             self._interrupts.bind_hart(h)
             self.harts.append(h)
@@ -164,8 +162,7 @@ class SetupOps:
         if (
             self._termio is None
             or not native_available()
-            or PYREMU_H_EXT
-            or has_h_ext
+            or (has_h_ext and not PYREMU_H_EXT)
         ):
             return
 

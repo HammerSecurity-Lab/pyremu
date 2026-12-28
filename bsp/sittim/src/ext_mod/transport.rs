@@ -6,11 +6,13 @@
 
 #[cfg(target_arch = "riscv64")]
 use crate::consts::{
-	ENCLAVE_MODULE_STATUS_OK, ENCLAVE_SUSPEND_MODULE_LOAD,
-	ENCLAVE_SUSPEND_MODULE_SIZE,
+	ENCLAVE_MODULE_STATUS_NONE, ENCLAVE_MODULE_STATUS_OK,
+	ENCLAVE_SUSPEND_MODULE_LOAD, ENCLAVE_SUSPEND_MODULE_SIZE,
 };
 #[cfg(target_arch = "riscv64")]
 use crate::ecall_aux;
+#[cfg(target_arch = "riscv64")]
+use crate::syscall::concurrency::proc::getpid;
 
 /// 向宿主请求模块映像。
 pub trait Transport {
@@ -36,19 +38,20 @@ pub trait Transport {
 
 /// 经 M 模式 ecall 与宿主驱动请求模块映像的通路。
 ///
-/// 一次请求由一对调用闭合: 飞地以 `(模块编号 << 32) | 让出原因` 让出 (见
-/// `ENCLAVE_SUSPEND_MODULE_SIZE` 与 `ENCLAVE_SUSPEND_MODULE_LOAD`), M 模式把请求排入
-/// 该飞地的模块请求队列并交还宿主; 宿主经 503 号调用读出队首请求, 经 504 号或 505 号调用
-/// 应答, 再经 RESUME 交还飞地; 飞地随后经 508 号调用取回队首的结果并出队。
+/// 一次请求由一对调用闭合: 飞地以 `(模块编号 << 32) | 让出原因` 并向 a1 写入本 TA
+/// 标识后让出 (见 `ENCLAVE_SUSPEND_MODULE_SIZE` 与 `ENCLAVE_SUSPEND_MODULE_LOAD`),
+/// M 模式把请求记入该 TA 的独立状态并交还宿主; 宿主经 503 号调用读出待应答请求,
+/// 经 504 号或 505 号调用应答, 再经 RESUME 交还飞地; 飞地随后经 508 号调用按 TA
+/// 取回结果。
 ///
-/// 模块编号是唯一随请求传给宿主的量: 映像的字节数由宿主自己报告并经 504 号调用记入
-/// M 模式的元信息, 飞地按它决定映像接收缓冲区的大小, 二者都不由飞地推算。
+/// 模块编号与 TA 标识随请求传给 M 模式: 映像的字节数由宿主自己报告并经 504 号调用
+/// 记入该 TA 的状态, 飞地按它决定映像接收缓冲区的大小, 二者都不由飞地推算。
 ///
 /// 请求发出后本通路不再返回, 直到宿主应答并经 RESUME 交还飞地: 飞地在此不轮询, 也
 /// 不需要超时, 等待上界由宿主侧决定。
 ///
-/// 队列存满时 M 模式不接受本次请求, 让出调用随即以错误返回而不再让出, 此时 508 号调用
-/// 读到队首尚未被应答, 交付结果取 `ENCLAVE_MODULE_STATUS_NONE`, 本通路按取失败处理。
+/// 同一 TA 已有未取回的请求时 M 模式不接受本次请求, 让出调用随即以错误返回而不再
+/// 让出, 本通路按取失败处理。
 #[cfg(target_arch = "riscv64")]
 pub struct EcallTransport;
 
@@ -64,7 +67,7 @@ impl Transport for EcallTransport {
 	}
 
 	fn register_img_recv_buf(&self, va: u64, len: u64) -> bool {
-		ecall_aux::enclave_call_module_img_recv_buf(va, len) == 0
+		ecall_aux::enclave_call_module_img_recv_buf(va, len, getpid()) == 0
 	}
 
 	fn fetch(&self, module_id: u32, _size: u64) -> Option<u64> {
@@ -83,6 +86,13 @@ impl Transport for EcallTransport {
 /// 取回的是自己让出时的寄存器, 宿主的值不在其中, 故结果一律以 508 号调用取回。
 #[cfg(target_arch = "riscv64")]
 fn exchange(reason: u64, module_id: u32) -> (u64, u64, u64, u64) {
-	ecall_aux::enclave_call_suspend(((module_id as u64) << 32) | reason);
-	ecall_aux::enclave_call_module_result()
+	let ta_id = getpid();
+	let (ret, _, _) = ecall_aux::enclave_call_suspend_with_ta(
+		((module_id as u64) << 32) | reason,
+		ta_id,
+	);
+	if (ret as i64) < 0 {
+		return (ENCLAVE_MODULE_STATUS_NONE, 0, 0, 0);
+	}
+	ecall_aux::enclave_call_module_result(ta_id)
 }

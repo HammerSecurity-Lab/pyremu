@@ -8,8 +8,11 @@ import random
 import pytest
 
 from pyremu.utils.math import (
+    discrete_f_pmf,
     normalize_weights,
     quantile,
+    sample_discrete_f,
+    sample_geometric,
     sample_weighted,
     walk_weights,
 )
@@ -55,6 +58,40 @@ def test_sample_weighted_zero_sum_returns_none() -> None:
 def test_sample_weighted_rejects_invalid_unit() -> None:
     with pytest.raises(ValueError):
         sample_weighted((1.0,), 1.0)
+
+
+def test_discrete_f_pmf_is_normalized_and_f_shaped() -> None:
+    pmf = discrete_f_pmf(8)
+    assert len(pmf) == 8
+    assert sum(pmf) == pytest.approx(1.0)
+    assert all(probability > 0.0 for probability in pmf)
+    assert all(pmf[index] > pmf[index + 1] for index in range(len(pmf) - 1))
+    assert discrete_f_pmf(0) == ()
+    fallback = discrete_f_pmf(3, d1=0.0, d2=8.0)
+    assert fallback == pytest.approx((1.0 / 3.0,) * 3)
+
+
+def test_sample_discrete_f_maps_unit_interval() -> None:
+    assert sample_discrete_f(0.0, 5) == 1
+    assert sample_discrete_f(0.999999, 5) == 5
+    assert sample_discrete_f(0.5, 0) == 0
+    samples = {sample_discrete_f(index / 10.0, 5) for index in range(10)}
+    assert samples <= {1, 2, 3, 4, 5}
+
+
+def test_sample_geometric_has_mean_and_heavy_tail() -> None:
+    rng = random.Random(7)
+    samples = [sample_geometric(rng.random()) for _ in range(20000)]
+    mean = sum(samples) / len(samples)
+    tail = sum(1 for item in samples if item >= 5) / len(samples)
+    assert 1.4 < mean < 1.6
+    assert 0.008 < tail < 0.018
+
+
+def test_sample_geometric_boundaries_and_invalid_mean() -> None:
+    assert sample_geometric(0.0) == 1
+    assert sample_geometric(0.99) >= 4
+    assert sample_geometric(0.5, mean=1.0) == 1
 
 
 def test_walk_weights_clamps_negative_values() -> None:

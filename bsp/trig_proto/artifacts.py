@@ -6,24 +6,27 @@ from __future__ import annotations
 from contextlib import suppress
 import os
 from pathlib import Path
-import shutil
-import tempfile
 
 from bsp.trig_proto.types import RunConfig
+from pyremu.basic_types import IntQuad
+from pyremu.proto_diff.fuzz.corpus import CoverageCorpus
 from pyremu.utils.file_ops import file_signature
 
+PathList = tuple[Path, ...]
+ArtifactScan = tuple[dict[Path, IntQuad], set[Path]]
 
-def _artifact_roots(config: RunConfig) -> tuple[Path, ...]:
+
+def _artifact_roots(config: RunConfig) -> PathList:
     """列出当前轮可能写入的 output 与 build 根目录."""
-    candidates: list[Path] = [config.output]
-    if config.snapshot_dir is not None:
-        candidates.append(config.snapshot_dir)
-    if config.corpus_dir is not None:
-        candidates.append(config.corpus_dir)
+    candidates: list[Path] = [config.paths.output]
+    if config.paths.snapshot_dir is not None:
+        candidates.append(config.paths.snapshot_dir)
+    if config.paths.corpus_dir is not None:
+        candidates.append(config.paths.corpus_dir)
     candidates.extend(
-        image.payload.parent
+        image.payload_path.parent
         for image in (config.deployment.sender, config.deployment.receiver)
-        if image.payload is not None and config.snapshot_dir is None
+        if image.payload_path is not None and config.paths.snapshot_dir is None
     )
     roots: list[Path] = []
     for path in sorted(
@@ -37,10 +40,9 @@ def _artifact_roots(config: RunConfig) -> tuple[Path, ...]:
 
 
 def _scan_artifacts(
-    roots: tuple[Path, ...],
-    ignore: Path | None = None,
-) -> tuple[dict[Path, tuple[int, int, int, int]], set[Path]]:
-    files: dict[Path, tuple[int, int, int, int]] = {}
+    roots: PathList,
+) -> ArtifactScan:
+    files: dict[Path, IntQuad] = {}
     dirs: set[Path] = set()
     for root in roots:
         if not root.exists() or root.is_symlink():
@@ -51,9 +53,6 @@ def _scan_artifacts(
         for dirpath, dirnames, filenames in os.walk(root):
             base = Path(dirpath)
             dirs.add(base)
-            if ignore is not None and base == ignore:
-                dirnames.clear()
-                continue
             for name in dirnames:
                 dirs.add(base / name)
             for name in filenames:
@@ -66,13 +65,21 @@ def _scan_artifacts(
 class RoundArtifacts:
     """记录一轮测试开始前的产物状态, 中断时清理本轮生成的 output 与 build."""
 
-    def __init__(self, config: RunConfig) -> None:
-        self._roots = _artifact_roots(config)
+    def __init__(
+        self,
+        config: RunConfig,
+        is_full_scan: bool = True,
+    ) -> None:
+        self._roots = (
+            _artifact_roots(config) if is_full_scan else (config.paths.output,)
+        )
         self._before_files, self._before_dirs = _scan_artifacts(self._roots)
-        self._backup_dir: Path | None = None
-        self._backups: dict[Path, Path] = {}
-        if config.corpus_dir is not None:
-            self._backup_corpus(config.corpus_dir / "corpus.json")
+        self._backups: dict[Path, bytes] = {}
+        self._backup_links: dict[Path, Path] = {}
+        if config.paths.corpus_dir is not None:
+            self._backup_corpus(
+                config.paths.corpus_dir / CoverageCorpus.FILENAME
+            )
 
     def __enter__(self) -> RoundArtifacts:
         return self
@@ -86,26 +93,41 @@ class RoundArtifacts:
     def _backup_corpus(self, corpus_path: Path) -> None:
         if not corpus_path.is_file():
             return
-        corpus_path = corpus_path.resolve()
-        backup_dir = Path(
-            tempfile.mkdtemp(
-                prefix=".test-proto-artifacts-",
-                dir=corpus_path.parent,
-            )
-        ).resolve()
-        self._backup_dir = backup_dir
-        backup_path = backup_dir / corpus_path.name
+        resolved = corpus_path.resolve()
+        backup = resolved.with_name(
+            f".{resolved.name}.{os.getpid()}.{id(self)}.backup"
+        )
         try:
-            os.link(corpus_path, backup_path)
+            if backup.exists():
+                backup.unlink()
+            os.link(resolved, backup)
         except OSError:
-            shutil.copy2(corpus_path, backup_path)
-        self._backups[corpus_path] = backup_path
+            with suppress(OSError):
+                self._backups[resolved] = resolved.read_bytes()
+            return
+        self._backup_links[resolved] = backup
+        self._before_files[resolved] = file_signature(resolved)
+
+    def _restore_links(self) -> None:
+        for original, backup in self._backup_links.items():
+            try:
+                if not backup.exists():
+                    continue
+                if original.is_file() and (
+                    file_signature(original) == self._before_files.get(original)
+                ):
+                    backup.unlink()
+                else:
+                    original.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(backup, original)
+                self._before_files[original] = file_signature(original)
+            except OSError:
+                continue
+        self._backup_links.clear()
 
     def clean(self) -> None:
-        current_files, current_dirs = _scan_artifacts(
-            self._roots,
-            ignore=self._backup_dir,
-        )
+        self._restore_links()
+        current_files, current_dirs = _scan_artifacts(self._roots)
         for path, meta in current_files.items():
             if self._before_files.get(path) == meta:
                 continue
@@ -121,22 +143,22 @@ class RoundArtifacts:
         ):
             with suppress(OSError):
                 path.rmdir()
-        for original, backup in self._backups.items():
-            if not backup.exists():
-                continue
+        for original, content in self._backups.items():
             if original.is_file() and (
                 file_signature(original) == self._before_files.get(original)
             ):
                 continue
             with suppress(OSError):
                 original.parent.mkdir(parents=True, exist_ok=True)
-                backup.replace(original)
+                original.write_bytes(content)
         self.discard()
 
     def discard(self) -> None:
-        if self._backup_dir is not None:
-            shutil.rmtree(self._backup_dir, ignore_errors=True)
-            self._backup_dir = None
+        for backup in self._backup_links.values():
+            with suppress(OSError):
+                backup.unlink()
+        self._backup_links.clear()
+        self._backups.clear()
 
 
 __all__ = ["RoundArtifacts"]

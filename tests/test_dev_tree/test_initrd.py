@@ -66,6 +66,21 @@ def test_dtb_chosen_emitted_for_initrd_only():
     assert _read_u64_prop(fdt, chosen, "linux,initrd-start") == 0x9000_0000
 
 
+def test_dtb_chosen_emitted_for_stdout_path_only():
+    """无 bootargs 与 initrd 时仍须生成带 stdout-path 的 /chosen."""
+    emu = Emulator(make_test_config(ram_size=RAM_SIZE), bootargs="")
+    try:
+        blob = emu.build_default_dtb()
+    finally:
+        emu.close()
+    fdt = libfdt.Fdt(blob)
+    chosen = fdt.path_offset("/chosen")
+    assert (
+        bytes(fdt.getprop(chosen, "stdout-path")).rstrip(b"\0")
+        == b"/soc/serial@10000000"
+    )
+
+
 def test_load_initrd_writes_ram_and_records_range(tmp_path):
     """load_initrd 写入 RAM, 记录范围, 并进入生成的 DTB."""
     emu = Emulator(make_test_config(ram_size=RAM_SIZE))

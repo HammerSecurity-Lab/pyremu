@@ -137,7 +137,8 @@ def trap_is_interrupt(trap: TrapType) -> bool:
 
 # 中断优先级列表, 按优先级从高到低排列.
 # 预计算为模块级常量, 避免每条指令分配 list 与 6 个 tuple.
-INT_PRIORITY: list[tuple[int, TrapType]] = [
+TrapPriorityEntry = tuple[int, TrapType]
+INT_PRIORITY: list[TrapPriorityEntry] = [
     (1 << 11, TrapType.MmodeExternInterrupt),  # MEI
     (1 << 3, TrapType.MmodeSoftInterrupt),  # MSI
     (1 << 7, TrapType.MmodeTimerInterrupt),  # MTI

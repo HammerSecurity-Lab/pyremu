@@ -26,7 +26,7 @@ fn c1_alu_reg_op(v1: u64, v2: u64, bit12: u8, bit65: u8) -> Option<u64> {
 /// 非法编码返回 ``None``, 由调用方产生 IllInstr 陷态。
 #[inline]
 fn exec_c1_alu(state: &HartState, cf: &CompressedFields) -> Option<u64> {
-	let v1 = read_gpr(state, cf.rs1p);
+	let v1 = state.read_gpr(cf.rs1p);
 	match cf.sf {
 		0b00 => {
 			let shamt = ((cf.bit12 as u64) << 5) | ((cf.rs2 as u64) & 0x1f);
@@ -41,7 +41,7 @@ fn exec_c1_alu(state: &HartState, cf: &CompressedFields) -> Option<u64> {
 			Some(v1 & imm)
 		}
 		0b11 => {
-			let v2 = read_gpr(state, cf.rdp);
+			let v2 = state.read_gpr(cf.rdp);
 			c1_alu_reg_op(v1, v2, cf.bit12, cf.bit65)
 		}
 		_ => None,
@@ -87,12 +87,12 @@ fn handle_c0(
 				return 0;
 			}
 			let sp = state.gprs[2]; // x2 = sp
-			write_gpr(state, cf.rd, sp.wrapping_add(cf.imm));
+			state.write_gpr(cf.rd, sp.wrapping_add(cf.imm));
 			2
 		}
 		0b001 => {
 			// C.FLD: 从 rs1' 加 uimm 的地址读取双精度值到 fpr[rd'], 属于 RV64DC。
-			let addr = read_gpr(state, cf.rs1p).wrapping_add(cf.imm);
+			let addr = state.read_gpr(cf.rs1p).wrapping_add(cf.imm);
 			let pc_before = state.pc;
 			let val = match load_mem_compressed(
 				state,
@@ -114,13 +114,13 @@ fn handle_c0(
 			if state.pc != pc_before {
 				return 0;
 			}
-			state.fprs[cf.rdp as usize] = val;
+			state.fp.fprs[cf.rdp as usize] = val;
 			state.mstatus |= MSTATUS_FS_LS | MSTATUS_SD_LS;
 			2
 		}
 		0b010 => {
 			// C.LW: 从 rs1' 加 uimm 的地址读取 32 位值到 rd'。
-			let addr = read_gpr(state, cf.rs1p).wrapping_add(cf.imm);
+			let addr = state.read_gpr(cf.rs1p).wrapping_add(cf.imm);
 			let pc_before = state.pc;
 			let val = match load_mem_compressed(
 				state,
@@ -143,12 +143,12 @@ fn handle_c0(
 				return 0;
 			}
 			let final_val = sext32(val);
-			write_gpr(state, cf.rd, final_val);
+			state.write_gpr(cf.rd, final_val);
 			2
 		}
 		0b011 => {
 			// C.LD: 从 rs1' 加 uimm 的地址读取 64 位值到 rd'。
-			let addr = read_gpr(state, cf.rs1p).wrapping_add(cf.imm);
+			let addr = state.read_gpr(cf.rs1p).wrapping_add(cf.imm);
 			let pc_before = state.pc;
 			let val = match load_mem_compressed(
 				state,
@@ -170,13 +170,13 @@ fn handle_c0(
 			if state.pc != pc_before {
 				return 0;
 			}
-			write_gpr(state, cf.rd, val);
+			state.write_gpr(cf.rd, val);
 			2
 		}
 		0b101 => {
 			// C.FSD: 将 fpr[rd'] 的双精度值写入 rs1' 加 uimm 的地址, 属于 RV64DC。
-			let addr = read_gpr(state, cf.rs1p).wrapping_add(cf.imm);
-			let fpr_val = state.fprs[cf.rdp as usize];
+			let addr = state.read_gpr(cf.rs1p).wrapping_add(cf.imm);
+			let fpr_val = state.fp.fprs[cf.rdp as usize];
 			let pc_before = state.pc;
 			let ret = store_mem_compressed(
 				state,
@@ -200,8 +200,8 @@ fn handle_c0(
 		}
 		0b110 => {
 			// C.SW: 将 rs2' 的低 32 位写入 rs1' 加 uimm 的地址。
-			let addr = read_gpr(state, cf.rs1p).wrapping_add(cf.imm);
-			let rs2_val = read_gpr(state, cf.rdp) & 0xffff_ffff;
+			let addr = state.read_gpr(cf.rs1p).wrapping_add(cf.imm);
+			let rs2_val = state.read_gpr(cf.rdp) & 0xffff_ffff;
 			let pc_before = state.pc;
 			let ret = store_mem_compressed(
 				state,
@@ -224,8 +224,8 @@ fn handle_c0(
 		}
 		0b111 => {
 			// C.SD: 将 rs2' 写入 rs1' 加 uimm 的地址。
-			let addr = read_gpr(state, cf.rs1p).wrapping_add(cf.imm);
-			let rs2_val = read_gpr(state, cf.rdp);
+			let addr = state.read_gpr(cf.rs1p).wrapping_add(cf.imm);
+			let rs2_val = state.read_gpr(cf.rdp);
 			let pc_before = state.pc;
 			let ret = store_mem_compressed(
 				state,
@@ -263,15 +263,15 @@ fn handle_c1(state: &mut HartState, cf: &CompressedFields, instr_word: u32) -> u
 			let imm = cf.imm;
 			if cf.funct3 == 0b000 {
 				// C.ADDI: rd 增加 imm
-				let v = read_gpr(state, cf.rd).wrapping_add(imm);
-				write_gpr(state, cf.rd, v);
+				let v = state.read_gpr(cf.rd).wrapping_add(imm);
+				state.write_gpr(cf.rd, v);
 			} else if cf.funct3 == 0b001 {
 				// C.ADDIW: rd 取 rd 与 imm 之和的符号扩展 32 位值
-				let v = read_gpr(state, cf.rd).wrapping_add(imm) & 0xffff_ffff;
-				write_gpr(state, cf.rd, sext32(v));
+				let v = state.read_gpr(cf.rd).wrapping_add(imm) & 0xffff_ffff;
+				state.write_gpr(cf.rd, sext32(v));
 			} else {
 				// C.LI: rd 取 imm
-				write_gpr(state, cf.rd, imm);
+				state.write_gpr(cf.rd, imm);
 			}
 			2
 		}
@@ -288,7 +288,7 @@ fn handle_c1(state: &mut HartState, cf: &CompressedFields, instr_word: u32) -> u
 				if cf.imm == 0 {
 					return EXIT_SENTINEL;
 				}
-				write_gpr(state, cf.rd, (cf.imm << 12) & 0xffff_ffff_ffff_ffff);
+				state.write_gpr(cf.rd, (cf.imm << 12) & 0xffff_ffff_ffff_ffff);
 			}
 			2
 		}
@@ -296,7 +296,7 @@ fn handle_c1(state: &mut HartState, cf: &CompressedFields, instr_word: u32) -> u
 			// 压缩 ALU 操作: SRLI、SRAI、ANDI、SUB、XOR、OR、AND、SUBW 与 ADDW
 			match exec_c1_alu(state, cf) {
 				Some(r) => {
-					write_gpr(state, cf.rs1p, r);
+					state.write_gpr(cf.rs1p, r);
 					2
 				}
 				None => {
@@ -313,7 +313,7 @@ fn handle_c1(state: &mut HartState, cf: &CompressedFields, instr_word: u32) -> u
 		0b110 | 0b111 => {
 			// C.BEQZ 与 C.BNEZ
 			let rs1 = cf.rs1p; // rs1 来自位域 [9:7] 的压缩寄存器编码
-			let v = read_gpr(state, rs1);
+			let v = state.read_gpr(rs1);
 			let taken = if cf.funct3 == 0b110 { v == 0 } else { v != 0 };
 			if taken {
 				state.pc = state.pc.wrapping_add(cf.imm);
@@ -341,8 +341,8 @@ fn handle_c2(
 	match cf.funct3 {
 		0b000 => {
 			// C.SLLI: rd 左移 shamt 位
-			let v = read_gpr(state, cf.rd) << cf.imm;
-			write_gpr(state, cf.rd, v);
+			let v = state.read_gpr(cf.rd) << cf.imm;
+			state.write_gpr(cf.rd, v);
 			2
 		}
 		0b001 => {
@@ -373,7 +373,7 @@ fn handle_c2(
 			if state.pc != pc_before {
 				return 0;
 			}
-			state.fprs[cf.rd as usize] = val;
+			state.fp.fprs[cf.rd as usize] = val;
 			state.mstatus |= MSTATUS_FS_LS | MSTATUS_SD_LS;
 			2
 		}
@@ -406,7 +406,7 @@ fn handle_c2(
 				return 0;
 			}
 			let final_val = sext32(val);
-			write_gpr(state, cf.rd, final_val);
+			state.write_gpr(cf.rd, final_val);
 			2
 		}
 		0b011 => {
@@ -437,7 +437,7 @@ fn handle_c2(
 			if state.pc != pc_before {
 				return 0;
 			}
-			write_gpr(state, cf.rd, val);
+			state.write_gpr(cf.rd, val);
 			2
 		}
 		0b100 => {
@@ -460,7 +460,7 @@ fn handle_c2(
 				);
 				return 0;
 			} else if rs2 == 0 {
-				let target = read_gpr(state, rd_rs1);
+				let target = state.read_gpr(rd_rs1);
 				if cf.bit12 != 0 {
 					// C.JALR: ra 取 pc 加 2
 					state.gprs[1] = state.pc.wrapping_add(2);
@@ -470,13 +470,13 @@ fn handle_c2(
 			} else if cf.bit12 != 0 {
 				// C.ADD: rd 增加 rs2
 				let result_val =
-					read_gpr(state, rd_rs1).wrapping_add(read_gpr(state, rs2));
-				write_gpr(state, rd_rs1, result_val);
+					state.read_gpr(rd_rs1).wrapping_add(state.read_gpr(rs2));
+				state.write_gpr(rd_rs1, result_val);
 				2
 			} else {
 				// C.MV: rd 取 rs2
-				let v = read_gpr(state, rs2);
-				write_gpr(state, rd_rs1, v);
+				let v = state.read_gpr(rs2);
+				state.write_gpr(rd_rs1, v);
 				2
 			}
 		}
@@ -487,7 +487,7 @@ fn handle_c2(
 				return 0;
 			}
 			let addr = state.gprs[2].wrapping_add(cf.imm2);
-			let fpr_val = state.fprs[cf.rs2 as usize];
+			let fpr_val = state.fp.fprs[cf.rs2 as usize];
 			let pc_before = state.pc;
 			let ret = store_mem_compressed(
 				state,
@@ -512,7 +512,7 @@ fn handle_c2(
 		0b110 => {
 			// C.SWSP: 将 rs2 的低 32 位写入 sp 加 uimm 的地址。
 			let addr = state.gprs[2].wrapping_add(cf.imm2);
-			let val = read_gpr(state, cf.rs2) & 0xffff_ffff;
+			let val = state.read_gpr(cf.rs2) & 0xffff_ffff;
 			let pc_before = state.pc;
 			let ret = store_mem_compressed(
 				state,
@@ -536,7 +536,7 @@ fn handle_c2(
 		0b111 => {
 			// C.SDSP: 将 rs2 写入 sp 加 uimm 的地址。
 			let addr = state.gprs[2].wrapping_add(cf.imm2);
-			let val = read_gpr(state, cf.rs2);
+			let val = state.read_gpr(cf.rs2);
 			let pc_before = state.pc;
 			let ret = store_mem_compressed(
 				state,
@@ -584,17 +584,17 @@ fn load_mem_compressed(
 		Ok(t) => t,
 		Err(TranslateFault::PageFault(cause)) => {
 			deliver_trap(state, mcause_val(cause, false), va);
-			return Some(0); // 陷态已直接分发; 调用方必须检查 state.mode
+			return Some(0); // 陷态已直接分发; 调用方必须检查 state.exec.mode
 		}
 		Err(_) => {
 			deliver_trap(state, mcause_val(exc_code::LD_ACCESS_FAULT, false), va);
-			return Some(0); // 陷态已直接分发; 调用方必须检查 state.mode
+			return Some(0); // 陷态已直接分发; 调用方必须检查 state.exec.mode
 		}
 	};
 
 	if !pmp_ok(state, PmpAccess::read(tr.pa, size as u32), exec.pmp) {
 		deliver_trap(state, mcause_val(exc_code::LD_ACCESS_FAULT, false), va);
-		return Some(0); // 陷态已直接分发; 调用方必须检查 state.mode
+		return Some(0); // 陷态已直接分发; 调用方必须检查 state.exec.mode
 	}
 
 	// 跨页访问按两页分别翻译, 取舍与存储路径相同.
@@ -602,7 +602,7 @@ fn load_mem_compressed(
 		let (val, is_ok) =
 			read_ram_cross_page(state, exec.walk, va, tr.pa, size, exec.pmp);
 		if !is_ok {
-			return Some(0); // 陷态已直接分发; 调用方必须检查 state.mode
+			return Some(0); // 陷态已直接分发; 调用方必须检查 state.exec.mode
 		}
 		return Some(val);
 	}

@@ -11,9 +11,7 @@
 
 from __future__ import annotations
 
-import ctypes
 from enum import IntEnum
-import struct
 
 from pyremu.core.priv_defs import RiscvMode
 from pyremu.lib import HartState
@@ -26,13 +24,6 @@ _MODE_FROM_U8: dict[int, RiscvMode] = {
     2: RiscvMode.H,
     3: RiscvMode.M,
 }
-
-# IMSIC 的 eip 与 eie 各为 64 个 u32 字
-# 两处列表按小端序整体设置到 HartState.
-_IMSIC_PACK_FORMAT = "<64I"
-_IMSIC_PACK_BYTES = 64 * 4
-# 第 0 个字中对应 S 模式与 M 模式软件中断的位, 不属于外部中断.
-_IMSIC_IPI_WORD0_MASK = (1 << 1) | (1 << 3)
 
 
 class ExitReason(IntEnum):
@@ -49,31 +40,6 @@ class ExitReason(IntEnum):
     NOT_MAINRAM = 6
     BREAKPOINT = 7
     TIMEOUT = 8
-
-
-def _has_ext_interrupt(eip: list[int]) -> int:
-    """判定 eip 中是否有中断编号不小于 6 的位."""
-    if eip[0] & ~_IMSIC_IPI_WORD0_MASK:
-        return 1
-    return int(any(eip[1:]))
-
-
-def _merge_eip(
-    engine_words: tuple[int, ...],
-    before: bytes | None,
-    current: list[int],
-) -> list[int]:
-    """合并引擎写回的 eip 与设备线程在单轮执行期间置位的位.
-
-    ``before`` 为编组时刻的 eip; ``current`` 中不在 ``before`` 里的位由设备线程
-    在编组之后置位, 合并结果必须保留. ``before`` 为 ``None`` 时没有可保留的位.
-    """
-    if before is None:
-        return list(engine_words)
-    before_words = struct.unpack(_IMSIC_PACK_FORMAT, before)
-    return [
-        e | (c & ~p) for e, c, p in zip(engine_words, current, before_words)
-    ]
 
 
 class HartFfiOps:
@@ -102,19 +68,21 @@ class HartFfiOps:
         state.mideleg = self.csrs["mideleg"].val
 
         state.pc = self.pc
-        state.mode = self.mode.value
-        state.mmu_mode = self.mmu_mode
+        state.exec.mode = self.mode.value
+        state.exec.mmu_mode = self.mmu_mode
 
-        state.reservation_valid = int(self.reservation_valid)
-        state.reservation_addr = self.reservation_addr
-        state.reservation_value = self._reservation_value
+        self._marshall_h(state)
 
-        state.waiting = int(self._waiting)
-        state.wfi_woken = int(self._wfi_woken)
-        state.halted = int(self._halted)
+        state.reservation.valid = int(self.reservation_valid)
+        state.reservation.addr = self.reservation_addr
+        state.reservation.value = self._reservation_value
 
-        state.mdid = self.mdid_val
-        state.pmpsplit = self.pmpsplit_val
+        state.exec.waiting = int(self._waiting)
+        state.exec.wfi_woken = int(self._wfi_woken)
+        state.exec.halted = int(self._halted)
+
+        state.exec.mdid = self.mdid_val
+        state.exec.pmpsplit = self.pmpsplit_val
 
         state.mscratch = self.csrs["mscratch"].val
         state.sscratch = self.csrs["sscratch"].val
@@ -123,19 +91,19 @@ class HartFfiOps:
         state.scounteren = (
             self.csrs["scounteren"].val if "scounteren" in self.csrs else 0
         )
-        state.stimecmp = (
+        state.timer.stimecmp = (
             self.csrs["stimecmp"].val if "stimecmp" in self.csrs else 0
         )
 
         # 直接拷贝, 不经写入路径重算: 引擎的写入路径已在写入时刻固定截止点,
         # 经写入路径重算会把它置 0
-        state.stip_deadline = self._stip_deadline
-        state.mtip_deadline = self._mtip_deadline
+        state.timer.stip_deadline = self._stip_deadline
+        state.timer.mtip_deadline = self._mtip_deadline
 
         state.total_instrs = self._total_instrs
 
-        state.fprs[:] = self.fpr_bits
-        state.fcsr = self.csrs["fcsr"].val & 0xFF
+        state.fp.fprs[:] = self.fpr_bits
+        state.fp.fcsr = self.csrs["fcsr"].val & 0xFF
 
         self._marshall_imsic(state)
 
@@ -163,25 +131,27 @@ class HartFfiOps:
         self.csrs["mideleg"].val = state.mideleg
 
         self.pc = state.pc
-        self.mode = _MODE_FROM_U8.get(state.mode, RiscvMode.M)
-        self._mmu_mode = state.mmu_mode
+        self.mode = _MODE_FROM_U8.get(state.exec.mode, RiscvMode.M)
+        self._mmu_mode = state.exec.mmu_mode
 
-        self._reservation_valid = state.reservation_valid != 0
-        self._reservation_addr = state.reservation_addr
-        self._reservation_value = state.reservation_value
+        self._unmarshall_h(state)
 
-        self._waiting = state.waiting != 0
-        self._wfi_woken = state.wfi_woken != 0
-        self._halted = state.halted != 0
+        self._reservation_valid = state.reservation.valid != 0
+        self._reservation_addr = state.reservation.addr
+        self._reservation_value = state.reservation.value
 
-        self.mdid_val = state.mdid
-        self.pmpsplit_val = state.pmpsplit
+        self._waiting = state.exec.waiting != 0
+        self._wfi_woken = state.exec.wfi_woken != 0
+        self._halted = state.exec.halted != 0
+
+        self.mdid_val = state.exec.mdid
+        self.pmpsplit_val = state.exec.pmpsplit
 
         # TLB 计数只读出, 由引擎自身累加
-        self._speedup_itlb_hits = state.itlb_hits
-        self._speedup_itlb_misses = state.itlb_misses
-        self._speedup_dtlb_hits = state.dtlb_hits
-        self._speedup_dtlb_misses = state.dtlb_misses
+        self._speedup_itlb_hits = state.tlb.itlb_hits
+        self._speedup_itlb_misses = state.tlb.itlb_misses
+        self._speedup_dtlb_hits = state.tlb.dtlb_hits
+        self._speedup_dtlb_misses = state.tlb.dtlb_misses
 
         self.csrs["mscratch"].val = state.mscratch
         self.csrs["sscratch"].val = state.sscratch
@@ -189,21 +159,87 @@ class HartFfiOps:
         self.csrs["mcounteren"].val = state.mcounteren
         if "scounteren" in self.csrs:
             self.csrs["scounteren"].val = state.scounteren
-        self._csr_write_raw("stimecmp", state.stimecmp)
+        self._csr_write_raw("stimecmp", state.timer.stimecmp)
 
         # 与 marshall_to 对称, 保证往返之后取值不变
-        self._stip_deadline = state.stip_deadline
-        self._mtip_deadline = state.mtip_deadline
+        self._stip_deadline = state.timer.stip_deadline
+        self._mtip_deadline = state.timer.mtip_deadline
 
         self._total_instrs = state.total_instrs
 
-        self.fpr_bits[:] = state.fprs[:]
-        self.csrs["fcsr"].val = state.fcsr & 0xFF
-        self.csrs["frm"].val = (state.fcsr >> 5) & 0x7
-        self.csrs["fflags"].val = state.fcsr & 0x1F
+        self.fpr_bits[:] = state.fp.fprs[:]
+        self.csrs["fcsr"].val = state.fp.fcsr & 0xFF
+        self.csrs["frm"].val = (state.fp.fcsr >> 5) & 0x7
+        self.csrs["fflags"].val = state.fp.fcsr & 0x1F
 
         self._unmarshall_imsic(state)
-        # state.isa_exts 不写回: 扩展能力取自平台声明, 引擎只读, 不产生新取值.
+        # state.exec.isa_exts 不写回: 扩展能力取自平台声明, 引擎只读,
+        # 不产生新取值.
+
+    def _marshall_h(self, state: HartState) -> None:
+        """把 H 扩展状态写入 ``HartState``."""
+        h = state.h
+        h.is_virtual = int(self.is_virtual)
+        h.hstatus = self._raw_h_csr("hstatus")
+        h.hedeleg = self._raw_h_csr("hedeleg")
+        h.hideleg = self._raw_h_csr("hideleg")
+        h.hie = self._raw_h_csr("hie")
+        h.hvip = self._raw_h_csr("hvip")
+        h.hgeie = self._raw_h_csr("hgeie")
+        h.mtval2 = self._raw_h_csr("mtval2")
+        h.hgeip = self._guest_pending_mask()
+        h.htval = self._raw_h_csr("htval")
+        h.htinst = self._raw_h_csr("htinst")
+        h.mtinst = self._raw_h_csr("mtinst")
+        h.hgatp = self._raw_h_csr("hgatp")
+        h.hcounteren = self._raw_h_csr("hcounteren")
+        h.htimedelta = self._raw_h_csr("htimedelta")
+        h.vsstatus = self._raw_h_csr("vsstatus")
+        h.vsie = self._raw_h_csr("vsie")
+        h.vsatp = self._raw_h_csr("vsatp")
+        h.vstvec = self._raw_h_csr("vstvec")
+        h.vsscratch = self._raw_h_csr("vsscratch")
+        h.vsepc = self._raw_h_csr("vsepc")
+        h.vscause = self._raw_h_csr("vscause")
+        h.vstval = self._raw_h_csr("vstval")
+        h.vstimecmp = self._raw_h_csr("vstimecmp")
+
+    def _unmarshall_h(self, state: HartState) -> None:
+        """把 H 扩展状态写回本 hart; vsatp 与 hgatp 改变时刷新 TLB."""
+        h = state.h
+        self.is_virtual = h.is_virtual != 0
+        if h.vsatp != self._raw_h_csr("vsatp"):
+            self.vsatp_val = h.vsatp
+        if h.hgatp != self._raw_h_csr("hgatp"):
+            self.hgatp_val = h.hgatp
+        for name, value in (
+            ("hstatus", h.hstatus),
+            ("hedeleg", h.hedeleg),
+            ("hideleg", h.hideleg),
+            ("hie", h.hie),
+            ("hvip", h.hvip),
+            ("hgeie", h.hgeie),
+            ("htval", h.htval),
+            ("htinst", h.htinst),
+            ("mtinst", h.mtinst),
+            ("mtval2", h.mtval2),
+            ("hcounteren", h.hcounteren),
+            ("htimedelta", h.htimedelta),
+            ("vsstatus", h.vsstatus),
+            ("vsie", h.vsie),
+            ("vstvec", h.vstvec),
+            ("vsscratch", h.vsscratch),
+            ("vsepc", h.vsepc),
+            ("vscause", h.vscause),
+            ("vstval", h.vstval),
+            ("vstimecmp", h.vstimecmp),
+        ):
+            if name in self.csrs:
+                self.csrs[name].val = value
+
+    def _raw_h_csr(self, name: str) -> int:
+        """读取 H 扩展 CSR 的存储值; 未登记的 CSR 取 0."""
+        return self.csrs[name].val if name in self.csrs else 0
 
     def marshall_isa_exts(self, state: HartState) -> None:
         """把本 hart 的扩展能力写入 ``HartState`` 的 ``IsaExtBits``.
@@ -213,97 +249,5 @@ class HartFfiOps:
         """
         words, length = encode_isa_ext_bits(self.ratified_hart_attrs.isa_exts)
         for index, word in enumerate(words):
-            state.isa_exts.words[index] = word
-        state.isa_exts.len = length
-
-    def _marshall_imsic(self, state: HartState) -> None:
-        """把本 hart 的 IMSIC 状态写入 ``HartState`` 的 IMSIC 字段."""
-        imsic = self._imsic
-        if imsic is None or self.id >= imsic.harts_num:
-            # 该 hart 未接 IMSIC 时清 present, 使引擎的 MEIP/SEIP 清理不产生
-            # 作用; ImsicFile::empty() 默认 present=1, 不清除时该步骤会在每条
-            # 指令上执行, 外部中断无法排空, 守护线程置位的 eip 位会反复触发中断
-            state.imsic_m.present = 0
-            state.imsic_s.present = 0
-            self._imsic_pre_m_eip = None
-            self._imsic_pre_s_eip = None
-            return
-        # 持锁: 读取 eip/eie 快照与接收线程的置位互斥, 避免读到只改了一半的状态
-        with imsic._lock:
-            mf, sf = imsic._files[self.id]
-            # 保存 eip 快照, 供 _unmarshall_imsic 识别加速期间由接收线程置位的位
-            eip_m = struct.pack(_IMSIC_PACK_FORMAT, *mf.eip)
-            eip_s = struct.pack(_IMSIC_PACK_FORMAT, *sf.eip)
-            self._imsic_pre_m_eip = eip_m
-            self._imsic_pre_s_eip = eip_s
-            ctypes.memmove(state.imsic_m.eip, eip_m, _IMSIC_PACK_BYTES)
-            ctypes.memmove(
-                state.imsic_m.eie,
-                struct.pack(_IMSIC_PACK_FORMAT, *mf.eie),
-                _IMSIC_PACK_BYTES,
-            )
-            ctypes.memmove(state.imsic_s.eip, eip_s, _IMSIC_PACK_BYTES)
-            ctypes.memmove(
-                state.imsic_s.eie,
-                struct.pack(_IMSIC_PACK_FORMAT, *sf.eie),
-                _IMSIC_PACK_BYTES,
-            )
-            state.imsic_m.eidelivery = mf.eidelivery
-            state.imsic_m.eithreshold = mf.eithreshold
-            state.imsic_m.select = self._imsic_select_m
-            state.imsic_m.present = 1
-            state.imsic_m.eip_ext_any = _has_ext_interrupt(mf.eip)
-            state.imsic_m.pending_words = mf._pending_words
-            state.imsic_m.eip_dirty_words = 0
-            state.imsic_s.eidelivery = sf.eidelivery
-            state.imsic_s.eithreshold = sf.eithreshold
-            state.imsic_s.select = self._imsic_select_s
-            state.imsic_s.present = 1
-            state.imsic_s.eip_ext_any = _has_ext_interrupt(sf.eip)
-            state.imsic_s.pending_words = sf._pending_words
-            state.imsic_s.eip_dirty_words = 0
-
-    def _unmarshall_imsic(self, state: HartState) -> None:
-        """把 ``HartState`` 的 IMSIC 字段写回本 hart 的 IMSIC.
-
-        加速期间由接收线程置位的 eip 位保留: 这些位由 UART 接收经 APLIC 进入
-        IMSIC, 引擎并不知道, 直接以引擎的取值覆盖会丢失.
-        """
-        imsic = self._imsic
-        if imsic is None or self.id >= imsic.harts_num:
-            self._imsic_select_m = state.imsic_m.select
-            self._imsic_select_s = state.imsic_s.select
-            return
-        # 持锁: 写回 eip/eie 与接收线程的置位互斥; 不持锁时接收线程在编组到写回
-        # 之间置位的位会被引擎写回的旧值覆盖, 或在计算时读到只改了一半的状态
-        with imsic._lock:
-            mf, sf = imsic._files[self.id]
-            mf.eip[:] = _merge_eip(
-                struct.unpack_from(_IMSIC_PACK_FORMAT, state.imsic_m.eip),
-                self._imsic_pre_m_eip,
-                mf.eip,
-            )
-            sf.eip[:] = _merge_eip(
-                struct.unpack_from(_IMSIC_PACK_FORMAT, state.imsic_s.eip),
-                self._imsic_pre_s_eip,
-                sf.eip,
-            )
-            mf.eie[:] = struct.unpack_from(
-                _IMSIC_PACK_FORMAT, state.imsic_m.eie
-            )
-            sf.eie[:] = struct.unpack_from(
-                _IMSIC_PACK_FORMAT, state.imsic_s.eie
-            )
-            mf.eidelivery = state.imsic_m.eidelivery
-            mf.eithreshold = state.imsic_m.eithreshold
-            sf.eidelivery = state.imsic_s.eidelivery
-            sf.eithreshold = state.imsic_s.eithreshold
-            self._imsic_select_m = state.imsic_m.select
-            self._imsic_select_s = state.imsic_s.select
-            # 重新计算缓存, 接收线程可能置位了外部中断
-            mf._update_any_ext()
-            sf._update_any_ext()
-            state.imsic_m.pending_words = mf._pending_words
-            state.imsic_m.eip_dirty_words = 0
-            state.imsic_s.pending_words = sf._pending_words
-            state.imsic_s.eip_dirty_words = 0
+            state.exec.isa_exts.words[index] = word
+        state.exec.isa_exts.len = length

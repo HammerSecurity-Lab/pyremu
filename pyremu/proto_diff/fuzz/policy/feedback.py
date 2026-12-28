@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
-from pyremu.proto_diff.fuzz.policy.decision import LinkDecision
-from pyremu.proto_diff.fuzz.policy.link import LinkPolicy
-from pyremu.proto_diff.fuzz.policy.source import PolicyHooks
+from pyremu.basic_types import Counter, StrPair
+from pyremu.proto_diff.fuzz.policy.link import LinkPolicies
+from pyremu.proto_diff.fuzz.policy.source import (
+    LinkDecision,
+    PolicyHooks,
+)
+from pyremu.proto_diff.semantics import SemanticFeedback
 
 
 class FeedbackPolicy(PolicyHooks):
@@ -19,7 +22,7 @@ class FeedbackPolicy(PolicyHooks):
 
     def __init__(
         self,
-        seeds: tuple[LinkPolicy, ...],
+        seeds: LinkPolicies,
         switch_after: int = 8,
     ) -> None:
         if not seeds:
@@ -28,23 +31,18 @@ class FeedbackPolicy(PolicyHooks):
             raise ValueError("switch_after 必须为正整数")
         self._seeds = seeds
         self._switch_after = switch_after
-        self._current = 0
-        self._duplicates = 0
-        self._signatures: list[set[tuple[str, str]]] = [set() for _ in seeds]
-        self._selected: list[int] = [0 for _ in seeds]
+        self.current_index = 0
+        self._duplicates = Counter()
+        self._signatures: list[set[StrPair]] = [set() for _ in seeds]
+        self._selected = [Counter() for _ in seeds]
 
     @property
     def seed(self) -> int:
-        return self._seeds[self._current].seed
-
-    @property
-    def current_index(self) -> int:
-        """当前选中的种子下标."""
-        return self._current
+        return self._seeds[self.current_index].seed
 
     @property
     def mutations(self) -> tuple:
-        return self._seeds[self._current].mutations
+        return self._seeds[self.current_index].mutations
 
     def start_round(self) -> None:
         """开始新一轮, 清空各策略的可重放历史."""
@@ -57,7 +55,9 @@ class FeedbackPolicy(PolicyHooks):
         index: int,
         frame: bytes,
     ) -> LinkDecision | None:
-        return self._seeds[self._current].event_for(direction, index, frame)
+        return self._seeds[self.current_index].event_for(
+            direction, index, frame
+        )
 
     def observe(
         self,
@@ -66,41 +66,42 @@ class FeedbackPolicy(PolicyHooks):
         frame: bytes,
         records: tuple,
     ) -> None:
-        self._seeds[self._current].observe(direction, index, frame, records)
+        self._seeds[self.current_index].observe(
+            direction, index, frame, records
+        )
 
     def on_feedback(self, feedback: SemanticFeedback) -> None:
         """按反馈签名更新当前种子的探索状态."""
         signature = (feedback.kind.value, feedback.rule)
-        covered = self._signatures[self._current]
+        covered = self._signatures[self.current_index]
         if signature not in covered:
             covered.add(signature)
-            self._duplicates = 0
+            self._duplicates.reset()
             return
-        self._duplicates += 1
-        if self._duplicates >= self._switch_after:
+        if self._duplicates() + 1 >= self._switch_after:
             self._select_next()
 
     def _select_next(self) -> None:
-        self._selected[self._current] += 1
+        self._selected[self.current_index]()
         order = sorted(
             range(len(self._seeds)),
             key=lambda index: (
                 len(self._signatures[index]),
-                self._selected[index],
+                self._selected[index].value,
                 index,
             ),
         )
         for index in order:
-            if index != self._current:
-                self._current = index
+            if index != self.current_index:
+                self.current_index = index
                 break
-        self._duplicates = 0
+        self._duplicates.reset()
 
     def to_json(self) -> dict:
         return {
             "mode": "feedback",
             "switch_after": self._switch_after,
-            "current_index": self._current,
+            "current_index": self.current_index,
             "seeds": [seed.to_json() for seed in self._seeds],
         }
 

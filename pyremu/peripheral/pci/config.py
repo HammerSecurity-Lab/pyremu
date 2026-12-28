@@ -8,6 +8,7 @@ import ctypes
 import struct
 from typing import Protocol
 
+from pyremu.basic_types import IntPair, IntValues
 from pyremu.peripheral.pci.consts import (
     MSIX_CAP_MESSAGE_CONTROL,
     MSIX_CAP_PBA,
@@ -62,11 +63,16 @@ from pyremu.peripheral.pci.consts import (
 from pyremu.peripheral.pci.msix import PciMsiX
 from pyremu.peripheral.pci.types import (
     PciBarSpec,
+    PciBarSpecs,
     PciBdf,
     PciDeviceSpec,
 )
 from pyremu.utils.mask import MASK32
 from pyremu.utils.math import align_up
+
+BarRegisterEntry = IntPair
+BarRegisterEntries = tuple[BarRegisterEntry, ...]
+BarSpecMap = dict[int, PciBarSpec]
 
 
 class PciFunctionRuntime(Protocol):
@@ -151,15 +157,15 @@ class PciFunctionConfig:
         self._pcie_cap_offset = 0
         self._first_cap_offset = 0
         self._sriov_cap_offset = SRIOV_CAP_OFFSET if spec.sriov else 0
-        self._sriov_bar_masks: tuple[int, ...] = ()
-        self._sriov_bar_registers: tuple[tuple[int, int], ...] = ()
+        self._sriov_bar_masks: IntValues = ()
+        self._sriov_bar_registers: BarRegisterEntries = ()
         self._build_capabilities()
         self._initialize_config()
 
     @staticmethod
     def _build_bar_masks(
-        bars: tuple[PciBarSpec, ...],
-    ) -> tuple[int, ...]:
+        bars: PciBarSpecs,
+    ) -> IntValues:
         masks = [0] * PCI_BAR_REGISTER_COUNT
         for bar in bars:
             for offset, mask in enumerate(bar.writable_masks()):
@@ -168,10 +174,10 @@ class PciFunctionConfig:
 
     @staticmethod
     def _build_bar_registers(
-        bars: dict[int, PciBarSpec],
-        masks: tuple[int, ...],
+        bars: BarSpecMap,
+        masks: IntValues,
         base_offset: int = PCI_BAR0,
-    ) -> tuple[tuple[int, int], ...]:
+    ) -> BarRegisterEntries:
         indices: set[int] = set()
         for bar in bars.values():
             indices.add(bar.index)
@@ -205,7 +211,7 @@ class PciFunctionConfig:
         return ctypes.addressof(self._native_view)
 
     @property
-    def bar_writable_masks(self) -> tuple[int, ...]:
+    def bar_writable_masks(self) -> IntValues:
         return self._bar_masks
 
     @property

@@ -11,14 +11,14 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_module_img(unsigned long arg) {
 	struct sbiret ret;
 	long rc = 0;
 
-	struct tee_enclave_args kargs;
+	struct tee_module_args kargs;
 	void *image_buf = NULL;
 
 	if (copy_from_user(&kargs, (void __user *)arg, sizeof(kargs))) {
@@ -45,11 +45,14 @@ long tee_ioctl_module_img(unsigned long arg) {
 		(unsigned long)image_buf, kargs.image.size
 	);
 	if ((long)ret.error < 0) {
+		long ret_errno = sbi_err_to_errno((long)ret.error);
+
 		pr_err(
-			"tee_enclave: MODULE_IMG(505) id=%llu size=%llu failed, error=%ld\n",
-			kargs.enclave_id, kargs.image.size, ret.error
+			"tee_enclave: MODULE_IMG(505) id=%llu size=%llu failed, "
+			"sbi_error=%ld, errno=%ld\n",
+			kargs.enclave_id, kargs.image.size, ret.error, ret_errno
 		);
-		rc = sbi_err_to_errno((long)ret.error);
+		rc = ret_errno;
 		goto out_free_image;
 	}
 	kargs.image.status = (unsigned long long)ret.error;

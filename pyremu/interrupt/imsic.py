@@ -57,6 +57,9 @@ from pyremu.interrupt.consts import (
 from pyremu.memory.bus import Device
 from pyremu.utils.mask import mask32
 
+ImsicFilePair = tuple["_ImsicFile", "_ImsicFile"]
+ImsicRoute = tuple[int, "_ImsicFile", int]
+
 
 class _ImsicFile:
     """单个 IMSIC interrupt file (M-mode 或 S-mode).
@@ -371,7 +374,7 @@ class IMSIC(Device):
         self._wake = routing.wake
 
         # 每 hart 的 M/S interrupt file: _files[hart_id] = (m_file, s_file)
-        self._files: list[tuple[_ImsicFile, _ImsicFile]] = [
+        self._files: list[ImsicFilePair] = [
             (_ImsicFile(), _ImsicFile()) for _ in range(harts_num)
         ]
         # 每 hart 的 guest interrupt files; 列表下标 0 对应编号 1.
@@ -406,9 +409,7 @@ class IMSIC(Device):
         # 未启用加速执行引擎时为 None. 见 bind_ffi_states / _publish_eip.
         self._ffi_states = None
 
-    def _resolve_mmio_ofs(
-        self, offset: int
-    ) -> tuple[int, _ImsicFile, int] | None:
+    def _resolve_mmio_ofs(self, offset: int) -> ImsicRoute | None:
         """
         根据 MMIO 偏移解析 (hart_id, file, offset_within_file).
         布局按 2^ceil(log2(harts_num)) 对应的补齐 hart 数排列:
@@ -424,9 +425,7 @@ class IMSIC(Device):
             return self._resolve_s_file_ofs(rel)
         return None
 
-    def _resolve_m_file_ofs(
-        self, offset: int
-    ) -> tuple[int, _ImsicFile, int] | None:
+    def _resolve_m_file_ofs(self, offset: int) -> ImsicRoute | None:
         """解析 M-file 区域的 MMIO 偏移."""
         hart_id = offset // IMSIC_PAGE_STRIDE
         if hart_id >= self.harts_num:
@@ -437,9 +436,7 @@ class IMSIC(Device):
             offset % IMSIC_PAGE_STRIDE,
         )
 
-    def _resolve_s_file_ofs(
-        self, rel: int
-    ) -> tuple[int, _ImsicFile, int] | None:
+    def _resolve_s_file_ofs(self, rel: int) -> ImsicRoute | None:
         """解析 S-file 与 guest file 区域的相对 MMIO 偏移."""
         block = self._guest_stride_pages * IMSIC_PAGE_STRIDE
         hart_id = rel // block
@@ -632,7 +629,7 @@ class IMSIC(Device):
         if file is None:
             return
         state = states[hart_id]
-        mirror = state.imsic_m if priv == "M" else state.imsic_s
+        mirror = state.imsic.m if priv == "M" else state.imsic.s
         # 只写发生变化的字, 并置位待重算位图. 摘要须由 Rust 侧用自己的 eie 重算:
         # 加速执行期间的 eie 以 Rust 侧为准, Python 侧的这一份可能落后一个批次.
         dirty = 0

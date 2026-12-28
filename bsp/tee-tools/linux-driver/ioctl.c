@@ -1,8 +1,8 @@
 /*
     ioctl.c — /dev/tee_enclave 的 ioctl 分发
 
-    本驱动的 ENTER/RESUME ioctl 直接以该枚举作为返回值:
-      rc >= 0 表示控制已交还 host, rc 即枚举值;
+    本驱动的 ENTER、RESUME 与 AS_ONE_ENTER ioctl 直接以运行状态枚举作为返回值:
+      rc >= 0 表示控制已交还 host, rc 即枚举值; 退出码写入入参结构的 exit_code;
       rc < 0 为调用期失败 (errno), 载荷未被转入运行.
       其余 ioctl (CREATE/SUSPEND/SHUTDOWN) 保持 rc < 0 为错误否则 0 的既有语义.
 
@@ -14,8 +14,8 @@
 #include <linux/fs.h>
 
 #include "drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl/ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl(
 	struct file *filp,
@@ -29,22 +29,22 @@ long tee_ioctl(
 		return tee_ioctl_create(arg);
 	case TEE_IOC_ENTER:
 		return tee_ioctl_enter(arg);
-	case TEE_IOC_GET_ID:
+	case TEE_IOC_GET_ENCLAVE_ID:
 		return tee_ioctl_get_enclave_id(arg);
-	case TEE_IOC_GET_MEM:
+	case TEE_IOC_GET_AVAILABLE_MEM:
 		return tee_ioctl_get_available_mem(arg);
 	case TEE_IOC_GET_CAPACITY:
 		return tee_ioctl_get_capacity(arg);
-	case TEE_IOC_TA_BATCH_BEGIN:
+	case TEE_IOC_AS_ONE_BEGIN:
 		return tee_ioctl_as_one_begin(arg);
-	case TEE_IOC_TA_ADD:
+	case TEE_IOC_AS_ONE_ADD:
 		return tee_ioctl_as_one_add(arg);
-	case TEE_IOC_TA_QUERY:
+	case TEE_IOC_AS_ONE_QUERY:
 		return tee_ioctl_as_one_query(arg);
-	case TEE_IOC_ENTER_BATCH:
+	case TEE_IOC_AS_ONE_ENTER:
 		return tee_ioctl_as_one_enter(arg);
-	case TEE_IOC_RUN:
-		return tee_ioctl_run(arg);
+	case TEE_IOC_ENCLAVE_RUN:
+		return tee_ioctl_enclave_run(arg);
 	case TEE_IOC_BATCH_BEGIN:
 		return tee_ioctl_batch_begin(arg);
 	case TEE_IOC_BATCH_ADD:

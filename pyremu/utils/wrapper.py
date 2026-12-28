@@ -9,6 +9,8 @@ from traceback import format_exc
 from typing import Any, Callable, NoReturn, Union
 import weakref
 
+ExcTypes = tuple[type[BaseException], ...]
+
 
 def seize_err_if_any(logger_enable: bool = True):
     """
@@ -125,7 +127,7 @@ def print_exc_on_err(fn):
 
 @contextmanager
 def raise_as(
-    exc_types: type[BaseException] | tuple[type[BaseException], ...],
+    exc_types: type[BaseException] | ExcTypes,
     replacement: BaseException,
 ) -> Iterator[None]:
     """上下文管理器: 捕获 exc_types 并改为抛出 replacement.

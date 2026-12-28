@@ -7,6 +7,7 @@ import base64
 from typing import BinaryIO
 import zlib
 
+from pyremu.basic_types import BytesValues, IntPair
 from pyremu.basic_types.exceptions import CodecError
 from pyremu.utils.compression.codec import (
     make_decompressor,
@@ -17,8 +18,12 @@ from pyremu.utils.wrapper import raise_as
 _READ_CHUNK = 65536
 _CLEAR_CHUNK = 1 << 20
 
+PageRange = IntPair
+PageRanges = list[PageRange]
+PageChunks = BytesValues
 
-def _present_pages(meta: dict, buffer_size: int) -> list[tuple[int, int]]:
+
+def _present_pages(meta: dict, buffer_size: int) -> PageRanges:
     page_size = int(meta.get("page_size", 0))
     if page_size != PAGE_SIZE:
         raise CodecError(f"缓冲区页大小不受支持: {page_size}")
@@ -30,7 +35,7 @@ def _present_pages(meta: dict, buffer_size: int) -> list[tuple[int, int]]:
     expected = (page_count + 7) // 8
     if len(bitmap) != expected:
         raise CodecError("页位图长度与缓冲区大小不一致")
-    pages: list[tuple[int, int]] = []
+    pages: PageRanges = []
     for page in range(page_count):
         if bitmap[page // 8] & (1 << (page % 8)):
             start = page * PAGE_SIZE
@@ -49,7 +54,7 @@ def _clear_buffer(buffer: bytearray) -> None:
 class _PageCollector:
     """把解压后的连续字节按页切分并收集, 同时累计 CRC32."""
 
-    def __init__(self, pages: list[tuple[int, int]]) -> None:
+    def __init__(self, pages: PageRanges) -> None:
         self._lengths = [length for _start, length in pages]
         self._pending = bytearray()
         self._chunks: list[bytes] = []
@@ -57,7 +62,7 @@ class _PageCollector:
         self.crc = 0
 
     @property
-    def chunks(self) -> tuple[bytes, ...]:
+    def chunks(self) -> PageChunks:
         return tuple(self._chunks)
 
     def write(self, data: bytes) -> None:
@@ -84,7 +89,7 @@ def decode_pages(
     payload_len: int,
     buffer_size: int,
     meta: dict,
-) -> tuple[bytes, ...]:
+) -> PageChunks:
     """解压稀疏页数据并按页块返回, 校验长度与 CRC32."""
     pages = _present_pages(meta, buffer_size)
     if int(meta.get("payload_len", -1)) != payload_len:
@@ -123,7 +128,7 @@ def decode_pages(
 def apply_pages(
     buffer: bytearray,
     meta: dict,
-    chunks: tuple[bytes, ...],
+    chunks: PageChunks,
 ) -> None:
     """把已解码的页块写回 buffer, 并清除其余位置."""
     pages = _present_pages(meta, len(buffer))

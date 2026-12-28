@@ -6,14 +6,24 @@ from collections import deque
 from dataclasses import dataclass, field
 import random
 
+from pyremu.basic_types import Counter, FloatValues, IntPair
 from pyremu.proto_diff.event_log import ReplaySource
-from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
-from pyremu.proto_diff.fuzz.mutation import MutationRequest
-from pyremu.proto_diff.fuzz.policy.decision import LinkDecision
-from pyremu.proto_diff.fuzz.policy.source import PolicyHooks
-from pyremu.proto_diff.fuzz.policy.weights import WEIGHT_FIELDS
+from pyremu.proto_diff.fuzz.mutation import (
+    MutationRequest,
+    MutationRequests,
+)
+from pyremu.proto_diff.fuzz.policy.source import (
+    LinkDecision,
+    PolicyHooks,
+)
+from pyremu.proto_diff.ops import Action
+from pyremu.proto_diff.semantics import SemanticFeedback
 from pyremu.utils.math import normalize_weights
 from pyremu.utils.rand import seeded_rng
+
+WeightItem = tuple[str, float]
+WeightItems = tuple[WeightItem, ...]
+LinkPolicies = tuple["LinkPolicy", ...]
 
 
 @dataclass(frozen=True)
@@ -26,16 +36,19 @@ class LinkPolicy(PolicyHooks):
     seed: int
     loss: float = 0.0
     delay: float = 0.0
-    delay_ms: tuple[int, int] = (0, 0)
+    delay_ms: IntPair = (0, 0)
     reorder: float = 0.0
     duplicate: float = 0.0
     replay: float = 0.0
     corrupt: float = 0.0
     pass_weight: float = 0.0
-    mutations: tuple[MutationRequest, ...] = ()
+    mutations: MutationRequests = ()
     replay_window: int = 8
     _history: dict[str, deque[int]] = field(
         default_factory=dict, init=False, repr=False, compare=False
+    )
+    _round_counter: Counter = field(
+        default_factory=Counter, init=False, repr=False, compare=False
     )
 
     def __post_init__(self) -> None:
@@ -49,10 +62,15 @@ class LinkPolicy(PolicyHooks):
             raise ValueError("replay_window 必须为正整数")
 
     @property
-    def _normalized_weights(self) -> tuple[float, ...]:
+    def _round(self) -> int:
+        """当前轮次编号; 首次调用 start_round 前与首次调用时均为 0."""
+        return max(self._round_counter.value - 1, 0)
+
+    @property
+    def _normalized_weights(self) -> FloatValues:
         return normalize_weights(self.weight_values())
 
-    def weight_items(self) -> tuple[tuple[str, float], ...]:
+    def weight_items(self) -> WeightItems:
         return (
             ("pass", self.pass_weight),
             ("loss", self.loss),
@@ -63,7 +81,7 @@ class LinkPolicy(PolicyHooks):
             ("replay", self.replay),
         )
 
-    def weight_values(self) -> tuple[float, ...]:
+    def weight_values(self) -> FloatValues:
         return tuple(weight for _name, weight in self.weight_items())
 
     def event_for(
@@ -90,12 +108,12 @@ class LinkPolicy(PolicyHooks):
         direction: str,
         index: int,
         frame: bytes,
-        weights: tuple[float, ...],
+        weights: FloatValues,
         is_normalized: bool = False,
     ) -> LinkDecision | None:
         """按给定权重给出这一帧的动作, 随机流与 ``event_for`` 相同."""
         normalized = weights if is_normalized else normalize_weights(weights)
-        rng = seeded_rng(self.seed, direction, index)
+        rng = seeded_rng(self.seed, self._round, direction, index)
         action = self._pick_action(normalized, rng)
         if action is None:
             return None
@@ -103,48 +121,49 @@ class LinkPolicy(PolicyHooks):
 
     def _pick_action(
         self,
-        normalized: tuple[float, ...],
+        normalized: FloatValues,
         rng: random.Random,
-    ) -> str | None:
+    ) -> Action | None:
         """按归一化权重选中一种动作."""
+        names = tuple(name for name, _weight in self.weight_items())
         unit = rng.random()
         cumulative = 0.0
         for position, weight in enumerate(normalized):
             cumulative += weight
             if unit < cumulative:
-                return WEIGHT_FIELDS[position][2]
+                return _weight_action(names[position])
         for position in range(len(normalized) - 1, -1, -1):
             if normalized[position] > 0.0:
-                return WEIGHT_FIELDS[position][2]
+                return _weight_action(names[position])
         return None
 
     def _build_decision(
         self,
-        action: str,
+        action: Action,
         direction: str,
         rng: random.Random,
         frame: bytes,
     ) -> LinkDecision | None:
         delay_ms = self._sample_delay(rng)
-        if action == "drop":
-            return LinkDecision("drop")
-        if action == "corrupt":
+        if action is Action.DROP:
+            return LinkDecision(action.value)
+        if action is Action.CORRUPT:
             return self._corrupt_decision(rng, frame, delay_ms)
-        if action == "replay":
+        if action is Action.REPLAY:
             return self._replay_decision(direction, rng)
         return self._timed_decision(action, delay_ms)
 
     @staticmethod
     def _timed_decision(
-        action: str,
+        action: Action,
         delay_ms: int,
     ) -> LinkDecision | None:
-        if action == "duplicate":
-            return LinkDecision("duplicate", delay_ms=delay_ms)
-        if action == "reorder":
-            return LinkDecision("reorder", delay_ms=delay_ms)
-        if action == "delay" and delay_ms > 0:
-            return LinkDecision("delay", delay_ms=delay_ms)
+        if action is Action.DUPLICATE:
+            return LinkDecision(action.value, delay_ms=delay_ms)
+        if action is Action.REORDER:
+            return LinkDecision(action.value, delay_ms=delay_ms)
+        if action is Action.DELAY and delay_ms > 0:
+            return LinkDecision(action.value, delay_ms=delay_ms)
         return None
 
     def _replay_decision(
@@ -166,11 +185,17 @@ class LinkPolicy(PolicyHooks):
     ) -> LinkDecision | None:
         if not self.mutations:
             return None
-        request = self.mutations[rng.randrange(len(self.mutations))]
-        patches = request.mutate_all(frame, rng)
-        if not patches:
-            return None
-        return LinkDecision("corrupt", patches=patches, delay_ms=delay_ms)
+        start = rng.randrange(len(self.mutations))
+        for offset in range(len(self.mutations)):
+            request = self.mutations[(start + offset) % len(self.mutations)]
+            patches = request.mutate_all(frame, rng)
+            if patches:
+                return LinkDecision(
+                    "corrupt",
+                    patches=patches,
+                    delay_ms=delay_ms,
+                )
+        return None
 
     def _sample_delay(self, rng: random.Random) -> int:
         low, high = self.delay_ms
@@ -179,8 +204,9 @@ class LinkPolicy(PolicyHooks):
         return rng.randint(max(1, low), high)
 
     def start_round(self) -> None:
-        """开始新一轮, 清空可重放的历史帧."""
+        """开始新一轮, 清空可重放的历史帧并推进轮次."""
         self._history.clear()
+        self._round_counter()
 
     def observe(
         self,
@@ -190,7 +216,6 @@ class LinkPolicy(PolicyHooks):
         records: tuple,
     ) -> None:
         """记录已投递的帧序号, 供重放动作选择来源."""
-        del frame
         if not records:
             return
         record = records[0]
@@ -205,7 +230,7 @@ class LinkPolicy(PolicyHooks):
 
     def on_feedback(self, feedback: SemanticFeedback) -> None:
         """静态策略不根据语义反馈调整权重."""
-        del feedback
+        pass
 
     def to_json(self) -> dict:
         fields: dict = {
@@ -230,8 +255,17 @@ class LinkPolicy(PolicyHooks):
                 MutationRequest.from_json(item)
                 for item in data.get("mutations", ())
             ),
-            **{
-                attr: float(data.get(key, 0.0))
-                for key, attr, _action in WEIGHT_FIELDS
-            },
+            pass_weight=float(data.get("pass", 0.0)),
+            loss=float(data.get("loss", 0.0)),
+            corrupt=float(data.get("corrupt", 0.0)),
+            delay=float(data.get("delay", 0.0)),
+            reorder=float(data.get("reorder", 0.0)),
+            duplicate=float(data.get("duplicate", 0.0)),
+            replay=float(data.get("replay", 0.0)),
         )
+
+
+def _weight_action(name: str) -> Action:
+    if name == "loss":
+        return Action.DROP
+    return Action(name)

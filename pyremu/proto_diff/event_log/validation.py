@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections import Counter
 
 from pyremu.basic_types.exceptions import LogFormatError
-from pyremu.proto_diff.actions import Action
 from pyremu.proto_diff.event_log.consts import ACTIONS, LOG_VERSION
 from pyremu.proto_diff.event_log.records import (
     EventLog,
-    FrameRecord,
+    FrameRecords,
 )
+from pyremu.proto_diff.ops import Action
+from pyremu.proto_diff.types import FrameKey
 
 
 def validate_log(log: EventLog) -> None:
@@ -24,7 +25,7 @@ def validate_log(log: EventLog) -> None:
     _validate_footer(log)
 
 
-def _validate_sequence(frames: tuple[FrameRecord, ...]) -> None:
+def _validate_sequence(frames: FrameRecords) -> None:
     for index, record in enumerate(frames, 1):
         if record.seq != index:
             raise LogFormatError(f"序号不连续: 期望 {index}, 实际 {record.seq}")
@@ -32,7 +33,7 @@ def _validate_sequence(frames: tuple[FrameRecord, ...]) -> None:
             raise LogFormatError(f"未知动作: {record.action}")
 
 
-def _validate_natural_frames(frames: tuple[FrameRecord, ...]) -> None:
+def _validate_natural_frames(frames: FrameRecords) -> None:
     counts: dict[str, int] = {}
     for record in frames:
         if record.action == Action.REPLAY.value:
@@ -49,8 +50,8 @@ def _validate_natural_frames(frames: tuple[FrameRecord, ...]) -> None:
         counts[record.direction] = expected
 
 
-def _validate_replay(frames: tuple[FrameRecord, ...]) -> None:
-    delivered: dict[tuple[str, int], bool] = {}
+def _validate_replay(frames: FrameRecords) -> None:
+    delivered: dict[FrameKey, bool] = {}
     for record in frames:
         if record.action == "replay":
             if record.replay is None:

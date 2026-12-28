@@ -193,8 +193,8 @@ fn test_build_frame_blocks_signal_and_restore_resets_mask() {
 	assert_eq!(gprs.regs[A0], SIGALRM as u64);
 	assert_eq!(gprs.regs[A1], gprs.regs[SP] + 304);
 	assert_eq!(gprs.regs[A2], gprs.regs[SP] + 432);
-	// 处理函数返回经固定的只读可执行桩, 而不是不可执行的用户栈.
-	assert_eq!(gprs.regs[RA], sig::TRAMPOLINE_VA);
+	// 处理函数返回时跳转到全局共享的 rt_sigreturn 用户态入口页, 而不是不可执行的用户栈.
+	assert_eq!(gprs.regs[RA], sig::RT_SIGRETURN_ENTRY_VA);
 
 	let restored = sig::restore_frame(&mut st, &mut gprs);
 	assert_eq!(restored, sepc);
@@ -287,6 +287,23 @@ fn test_expire_itimer_one_shot_and_periodic() {
 	p.exited = true;
 	p.itimer_next = 10;
 	assert!(!proc_state::expire_itimer(&mut p, 1000));
+}
+
+#[test]
+fn test_wait_status_word_encodes_signal_termination() {
+	// 被 SIGALRM 终止的子进程: WIFSIGNALED 为真且 WTERMSIG 为 SIGALRM,
+	// WEXITSTATUS 为 0, 不把 128+14 当作正常退出码.
+	let status = proc_state::wait_status_word(142, SIGALRM as u8);
+	assert_eq!(status & 0x7f, SIGALRM as u32);
+	assert_eq!((status >> 8) & 0xff, 0);
+
+	// 正常退出: 退出码位于高 8 位, WIFSIGNALED 为假.
+	let normal = proc_state::wait_status_word(2, 0);
+	assert_eq!(normal & 0x7f, 0);
+	assert_eq!((normal >> 8) & 0xff, 2);
+
+	// 退出码只取低 8 位, 超出部分被截去.
+	assert_eq!(proc_state::wait_status_word(0x1ff, 0), 0xff00);
 }
 
 #[test]

@@ -132,31 +132,37 @@ int main(
         TODO: 生产环境须由 attest 服务给出不可猜测的令牌, 本次创建与后续调用
         使用同一值; 令牌的持有以装载器自身的完整性为前提.
     */
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = 0,
 		.max_seconds = 0,
+		.exit_code	 = 0,
 	};
 
-	long rc		 = loader_ioctl(fd, TEE_IOC_ENTER, &args);
-	int serviced = 0;
+	long rc			   = loader_ioctl(fd, TEE_IOC_ENTER, &args);
+	uint64_t exit_code = rc >= 0 ? args.exit_code : 0;
+	int serviced	   = 0;
 	while (rc == TEE_RUN_SUSPENDED) {
 		int served = mod_loader_serve(fd, &modules, enclave_id, 0);
 		if (served > 0) {
 			serviced++;
 		}
-		struct tee_enclave_run_args resume_args = {
+		struct tee_run_args resume_args = {
 			.enclave_id	 = enclave_id,
 			.token		 = 0,
 			.max_seconds = 0,
+			.exit_code	 = 0,
 		};
 		rc = loader_ioctl(fd, TEE_IOC_RESUME, &resume_args);
+		if (rc >= 0) {
+			exit_code = resume_args.exit_code;
+		}
 	}
 
 	free(payload);
 	/* 回收它占用的内存及固件管理空间. */
 	if (rc == TEE_RUN_SUSPENDED || rc < 0) {
-		struct tee_enclave_token_args shutdown_args = {
+		struct tee_token_args shutdown_args = {
 			.enclave_id = enclave_id,
 			.token		= 0,
 		};
@@ -172,7 +178,7 @@ int main(
 	printf("[app-loader] serviced=%d\n", serviced);
 	printf(
 		"[app-loader] result: state=%d exit=%llu\n", TEE_RUN_STATE(rc),
-		(unsigned long long)TEE_EXIT_CODE(rc)
+		(unsigned long long)exit_code
 	);
-	return (TEE_RUN_STATE(rc) == TEE_RUN_EXITED && TEE_EXIT_CODE(rc) == 0) ? 0 : 1;
+	return (TEE_RUN_STATE(rc) == TEE_RUN_EXITED && exit_code == 0) ? 0 : 1;
 }

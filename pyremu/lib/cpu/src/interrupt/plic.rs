@@ -40,7 +40,7 @@ pub(crate) fn publish_source(
 	is_asserted: bool,
 ) {
 	set_source_level(plic, source, is_asserted);
-	if plic.is_null() || state.imsic_m.present != 0 || state.imsic_s.present != 0 {
+	if plic.is_null() || state.imsic.m.present != 0 || state.imsic.s.present != 0 {
 		return;
 	}
 	let plic_ref = unsafe { &*plic };
@@ -170,7 +170,7 @@ fn plic_recompute_mip(state: &mut HartState, plic: &FfiPlicCtx) {
 
 /// 以调用方给出的 ``mip`` 读取值为基准重算两位.
 fn plic_recompute_mip_from(state: &mut HartState, plic: &FfiPlicCtx, cur: u64) {
-	if state.imsic_m.present != 0 || state.imsic_s.present != 0 {
+	if state.imsic.m.present != 0 || state.imsic.s.present != 0 {
 		return;
 	}
 	let change = PLIC_STATE_CHANGE.load(Ordering::Acquire);
@@ -206,8 +206,8 @@ pub(crate) fn plic_sync_mip_if_legacy_from(
 	}
 	let plic = unsafe { &*plic };
 	if plic.base == 0
-		|| state.imsic_m.present != 0
-		|| state.imsic_s.present != 0
+		|| state.imsic.m.present != 0
+		|| state.imsic.s.present != 0
 		|| (mip & ((1 << 11) | (1 << 9))) == 0
 	{
 		return false;
@@ -616,8 +616,8 @@ mod tests {
 		set_prio(&mut plic, 3, 1);
 
 		let mut state = make_state();
-		state.imsic_m.present = 0;
-		state.imsic_s.present = 0;
+		state.imsic.m.present = 0;
+		state.imsic.s.present = 0;
 		state.mip.store(1 << 11, Ordering::Release);
 
 		// 认领

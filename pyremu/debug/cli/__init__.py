@@ -27,8 +27,10 @@ from pyremu.debug.cli.platform import PlatformLoader
 from pyremu.debug.local.backend import LocalBackend
 from pyremu.emulator import Emulator
 
+DebuggerEmulator = tuple["Debugger", "Emulator"]
 
-def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
+
+def build_debugger(args: list[str] | None = None) -> DebuggerEmulator:
     """按命令行参数装配模拟器与调试器, 不进入交互循环.
 
     Returns:
@@ -51,9 +53,14 @@ def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
     except ValueError as exc:
         logger.error(str(exc))
         sys.exit(1)
-    if ns.hart_logs and emu.peripherals.get("uart"):
-        emu.peripherals.get("uart").set_hart_log_dir(ns.hart_logs)
-        logger.info(f"各 hart 串口输出另存至: {ns.hart_logs}hart<N>.log")
+    if ns.hart_logs and emu.peripherals.uarts:
+        emu.peripherals.set_hart_log_dir(ns.hart_logs)
+        suffix = (
+            "hart<N>.log"
+            if len(emu.peripherals.uarts) == 1
+            else "hart<N>-uart<M>.log"
+        )
+        logger.info(f"各 hart 串口输出另存至: {ns.hart_logs}{suffix}")
     for h in emu.harts:
         h.pc = ctx.prog_cnt
 
@@ -72,8 +79,7 @@ def build_debugger(args: list[str] | None = None) -> tuple[Debugger, Emulator]:
     ImageLoader.load_kernel_image(
         emu,
         ns.kernel,
-        default_addr=ctx.platform.ram.base_addr
-        + configs_gen.FW_RESERVED_MEM_SIZE,
+        default_addr=configs_gen.KERNEL_LOAD_ADDR,
     )
 
     if ns.sym_dir:
@@ -86,11 +92,11 @@ def debugger(args: list[str] | None = None) -> None:
     """命令行入口: 加载固件并启动交互调试器."""
     dbg, emu = build_debugger(args)
     dbg.repl()
-    uart = emu.peripherals.get("uart")
-    if uart is None or uart.tx_dropped_bytes == 0:
+    dropped = sum(uart.tx_dropped_bytes for _n, uart in emu.peripherals.uarts)
+    if dropped == 0:
         return
     logger.warning(
-        f"UART: dropped {uart.tx_dropped_bytes} bytes of console output",
+        f"UART: dropped {dropped} bytes of console output",
         file=sys.stderr,
     )
 

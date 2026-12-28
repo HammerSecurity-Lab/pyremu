@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.compare import Comparator
-from pyremu.proto_diff.frame_link.semantics import (
-    SemanticTraceNormalizer,
-)
-from pyremu.proto_diff.packet import FrameParser
 from pyremu.proto_diff.protocols.ble.comparator import L2capComparator
+from pyremu.proto_diff.protocols.ble.consts import HCI_TUNNEL_ETHERTYPE
 from pyremu.proto_diff.protocols.ble.controller import (
     acl_packet,
     command,
@@ -17,7 +13,6 @@ from pyremu.proto_diff.protocols.ble.controller import (
     MinimalController,
 )
 from pyremu.proto_diff.protocols.ble.endpoint import (
-    tunnel_payload,
     TunnelEndpoint,
     TunnelEndpointConfig,
 )
@@ -33,10 +28,16 @@ from pyremu.proto_diff.protocols.ble.parser import BleParser
 from pyremu.proto_diff.protocols.ble.semantics import L2capSemanticModel
 from pyremu.proto_diff.protocols.ble.tunnel import (
     build_frame,
-    HCI_TUNNEL_ETHERTYPE,
     HciTunnelParser,
+    is_tunnel_frame,
+    tunnel_payload,
 )
-from pyremu.proto_diff.trace import TraceNormalizer
+from pyremu.proto_diff.semantics import SemanticTraceNormalizer
+from pyremu.proto_diff.types import (
+    Comparator,
+    FrameParser,
+    TraceNormalizers,
+)
 
 _register_fields()
 
@@ -51,7 +52,7 @@ def default_tunnel_parser() -> FrameParser:
     return HciTunnelParser()
 
 
-def default_normalizers() -> tuple[TraceNormalizer, ...]:
+def default_normalizers() -> TraceNormalizers:
     """返回 L2CAP 的归一化器."""
     return (L2capNormalizer(),)
 
@@ -68,9 +69,11 @@ def default_semantic_model(
     return L2capSemanticModel(timeout_ms)
 
 
-def default_semantic_normalizers() -> tuple[TraceNormalizer, ...]:
+def default_semantic_normalizers(
+    timeout_ms: int | None = None,
+) -> TraceNormalizers:
     """返回 L2CAP 语义反馈轨迹的归一化器."""
-    return (SemanticTraceNormalizer(L2capSemanticModel),)
+    return (SemanticTraceNormalizer(L2capSemanticModel, timeout_ms),)
 
 
 __all__ = [
@@ -80,6 +83,7 @@ __all__ = [
     "HCI_TUNNEL_ETHERTYPE",
     "BleParser",
     "HciTunnelParser",
+    "is_tunnel_frame",
     "L2capComparator",
     "L2capMessage",
     "L2capNormalizer",

@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 import struct
+import tempfile
 
 from bsp.trig_proto import launch
 from bsp.trig_proto.config import protocol_endpoints
@@ -17,14 +18,15 @@ from bsp.trig_proto.consts import (
     LOADER_PAYLOAD_OFFSET,
     LOADER_VERSION,
     ROLES,
+    WORK_DIR_PREFIX,
 )
-from bsp.trig_proto.types import RunConfig
+from bsp.trig_proto.types import EndpointImage, RunConfig
 from pyremu.peripheral.consts import VIRTIO_BLK_SECTOR_SIZE
 from pyremu.utils.math import align_up
 
 
 def result_disk_paths(config: RunConfig) -> dict[str, Path]:
-    base = config.output / "results"
+    base = config.paths.output / "results"
     return {role: base / f"{role}.bin" for role in ROLES}
 
 
@@ -46,6 +48,27 @@ def write_loader_payload(stream, payload: Path) -> None:
     stream.write(data)
 
 
+def _write_result_disk(
+    config: RunConfig,
+    image: EndpointImage,
+    path: Path,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as stream:
+        if image.payload_path is not None:
+            stream.truncate(DISK_IMAGE_SIZE)
+            write_loader_payload(stream, image.payload_path)
+            return
+        stream.truncate(
+            max(
+                VIRTIO_BLK_SECTOR_SIZE,
+                align_up(
+                    config.transport.payload_bytes, VIRTIO_BLK_SECTOR_SIZE
+                ),
+            )
+        )
+
+
 def prepare_endpoint_disks(
     config: RunConfig,
     paths: dict[str, Path] | None = None,
@@ -53,24 +76,12 @@ def prepare_endpoint_disks(
     if paths is None:
         paths = result_disk_paths(config)
     for role in ROLES:
-        path = paths[role]
-        path.parent.mkdir(parents=True, exist_ok=True)
         image = (
             config.deployment.sender
             if role == "tx"
             else config.deployment.receiver
         )
-        with path.open("wb") as stream:
-            if image.payload is not None:
-                stream.truncate(DISK_IMAGE_SIZE)
-                write_loader_payload(stream, image.payload)
-                continue
-            stream.truncate(
-                max(
-                    VIRTIO_BLK_SECTOR_SIZE,
-                    align_up(config.bytes, VIRTIO_BLK_SECTOR_SIZE),
-                )
-            )
+        _write_result_disk(config, image, paths[role])
     return paths
 
 
@@ -84,9 +95,9 @@ def build_endpoint_launch(
     endpoint = next(
         item
         for item in protocol_endpoints(
-            config.protocol,
-            config.bytes,
-            config.addressing,
+            config.transport.protocol,
+            config.transport.payload_bytes,
+            config.transport.addressing,
         )
         if item.role == role
     )
@@ -96,11 +107,11 @@ def build_endpoint_launch(
     endpoint_launch = launch.EndpointLaunch(
         image=image,
         endpoint=endpoint,
-        timeout_s=config.timeout_s,
-        protocol=config.protocol,
+        timeout_s=config.timeouts.timeout_s,
+        protocol=config.transport.protocol,
         query_port=query_port,
         result_image=result_image,
-        snapshot_dir=config.snapshot_dir,
+        snapshot_dir=config.paths.snapshot_dir,
         trace_path=trace_path,
     )
     target = launch.snapshot_target(endpoint_launch)
@@ -115,16 +126,21 @@ def build_endpoint_launch(
 
 def prepare_snapshots(config: RunConfig) -> bool:
     """依次准备收发端点在 /init 入口的启动快照."""
-    paths = prepare_endpoint_disks(config)
     timeout_s = (
-        config.ready_timeout_s
-        if config.ready_timeout_s > 0
-        else config.timeout_s
+        config.timeouts.ready_timeout_s
+        if config.timeouts.ready_timeout_s > 0
+        else config.timeouts.timeout_s
     )
-    for role in ROLES:
-        endpoint_launch = build_endpoint_launch(config, role, paths[role])
-        if not launch.prepare_snapshot(endpoint_launch, timeout_s):
-            return False
+    with tempfile.TemporaryDirectory(prefix=WORK_DIR_PREFIX) as work_dir:
+        base = Path(work_dir)
+        paths = prepare_endpoint_disks(
+            config,
+            {role: base / f"{role}.bin" for role in ROLES},
+        )
+        for role in ROLES:
+            endpoint_launch = build_endpoint_launch(config, role, paths[role])
+            if not launch.prepare_snapshot(endpoint_launch, timeout_s):
+                return False
     return True
 
 

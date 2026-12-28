@@ -36,6 +36,9 @@ class VirtQueueInfo:
     last_avail_idx: int = 0
 
 
+VirtQueueInfos = tuple["VirtQueueInfo", ...]
+
+
 @dataclass(slots=True)
 class VirtIOInfo(DevAddrBase):
     """一个 virtio 设备的身份、配置空间与队列寄存器状态."""
@@ -45,7 +48,7 @@ class VirtIOInfo(DevAddrBase):
     dev_feats: int = 0
     cfg_space: bytes = b""
     queue_num_max: int = 256
-    queues: tuple[VirtQueueInfo, ...] = ()
+    queues: VirtQueueInfos = ()
     device_features_sel: int = 0
     driver_features_sel: int = 0
     driver_features: int = 0

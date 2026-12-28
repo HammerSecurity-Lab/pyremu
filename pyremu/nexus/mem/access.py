@@ -14,6 +14,8 @@ from pyremu.lib import defs_gen, loaded_lib, native_available
 from pyremu.nexus.mem.pmp import build_pmp_ffi, PmpInfo
 from pyremu.nexus.parts import FfiParts
 
+RamRange = tuple[int, int, int, int, int]
+
 # 加速执行引擎一次读写的宽度: 读取结果暂存在一个 64 位单元格中,
 # 更宽的访问 (例如 64 字节的缓存行填充) 由调用方走 Python 路径.
 _ACCESS_SIZES = (1, 2, 4, 8)
@@ -100,7 +102,7 @@ class RamView:
         self._read_out = ctypes.c_uint64(0)
         self._read_out_ptr: int = ctypes.addressof(self._read_out)
         self._ram_ptr: int = 0
-        self._ram_range: tuple[int, int, int, int, int] = (
+        self._ram_range: RamRange = (
             0,
             ram_size,
             ram_base,

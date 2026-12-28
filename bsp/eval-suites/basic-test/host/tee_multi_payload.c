@@ -1,15 +1,18 @@
 /* tee_multi_payload.c - 一个飞地装载多个载荷并并发运行
  *
- * 用法: tee_multi_payload [--expect-fail] [--tamper <index>] <manifest> <payload>[@tag]...
+ * 用法: tee_multi_payload [--quiet] [--expect-fail] [--tamper <index>]
+ *                           <manifest> <payload>[@tag]...
  *
- * --tamper 翻转指定项载荷的一个字节, 使该项的摘要与清单不符; --expect-fail
- * 表示本次运行应以整次装载取消结束. 两者合用于回归清单校验的拒绝路径.
+ * --quiet 同时屏蔽载荷控制台与宿主侧的诊断输出; --tamper 翻转指定项载荷的一
+ * 个字节, 使该项的摘要与清单不符; --expect-fail 表示本次运行应以整次装载取消
+ * 结束. 两者合用于回归清单校验的拒绝路径.
  *
  * 宿主按清单逐项交付载荷: 清单是经 attestation 私钥签名的字节块, 每项给出对应
  * 载荷的字节数与 SHA-256. 每个 payload 后可用 @tag 给出交给该应用的唯一参数
  * (argv[1]), 省略时不传参数. 交付的项数须与清单中的项数相同.
  *
- * 流程: CREATE -> TA_BATCH_BEGIN -> TA_ADD ×N -> TA_QUERY ×N -> ENTER_BATCH.
+ * 流程: CREATE -> AS_ONE_BEGIN -> AS_ONE_ADD ×N -> AS_ONE_QUERY ×N
+ *       -> AS_ONE_ENTER.
  * 飞地内的 S 模式逐项核对摘要, 全部通过后把各载荷装载为独立进程并发运行;
  * 任一项不符则整次装载取消, 飞地以非零码终止.
  *
@@ -82,7 +85,7 @@ int main(
 	if (argc - argi < 2) {
 		fprintf(
 			stderr,
-			"Usage: %s [--expect-fail] [--tamper <index>] "
+			"Usage: %s [--quiet] [--expect-fail] [--tamper <index>] "
 			"<manifest> <payload>[@tag]...\n",
 			argv[0]
 		);
@@ -129,10 +132,12 @@ int main(
 		}
 		uint8_t *byte = &items[tamper].payload[items[tamper].payload_size / 2];
 		*byte ^= 0xFF;
-		printf(
-			"[info] item %d tampered at payload byte %zu\n", tamper,
-			items[tamper].payload_size / 2
-		);
+		if (!quiet) {
+			printf(
+				"[info] item %d tampered at payload byte %zu\n", tamper,
+				items[tamper].payload_size / 2
+			);
+		}
 	}
 
 	int fd = open(TEE_DEVICE_PATH, O_RDWR);
@@ -141,19 +146,19 @@ int main(
 	}
 
 	struct tee_capacity capacity;
-	int have_capacity = (ioctl(fd, TEE_IOC_GET_CAPACITY, &capacity) == 0);
-	if (have_capacity) {
+	int have_capacity = (host_ioctl(fd, TEE_IOC_GET_CAPACITY, &capacity) == 0);
+	struct tee_shared_code shared;
+	if (!quiet && host_ioctl(fd, TEE_IOC_GET_SHARED_CODE, &shared) == 0) {
+		printf(
+			"[info] shared code: pa=0x%llx len=0x%llx\n",
+			(unsigned long long)shared.pa, (unsigned long long)shared.len
+		);
+	}
+	if (!quiet && have_capacity) {
 		printf(
 			"[info] enclave slots: avail=%llu total=%llu\n",
 			(unsigned long long)capacity.free_slots,
 			(unsigned long long)capacity.total_slots
-		);
-	}
-	struct tee_shared_code shared;
-	if (ioctl(fd, TEE_IOC_GET_SHARED_CODE, &shared) == 0) {
-		printf(
-			"[info] shared code: pa=0x%llx len=0x%llx\n",
-			(unsigned long long)shared.pa, (unsigned long long)shared.len
 		);
 	}
 
@@ -163,26 +168,26 @@ int main(
 		.payload_size = 0,
 		.flags		  = quiet ? TEE_CREATE_FLAG_QUIET_CONSOLE : 0,
 	};
-	if (ioctl(fd, TEE_IOC_CREATE, &cargs) < 0) {
+	if (host_ioctl(fd, TEE_IOC_CREATE, &cargs) < 0) {
 		die("CREATE");
 	}
 	uint64_t enclave_id = cargs.enclave_id;
 
-	struct tee_ta_batch_args begin = {
+	struct tee_as_one_begin_args begin = {
 		.enclave_id	  = enclave_id,
 		.token		  = 0,
 		.count		  = (uint64_t)count,
 		.manifest_ptr = (uint64_t)manifest,
 		.manifest_len = manifest_len,
 	};
-	if (ioctl(fd, TEE_IOC_TA_BATCH_BEGIN, &begin) < 0) {
+	if (host_ioctl(fd, TEE_IOC_AS_ONE_BEGIN, &begin) < 0) {
 		shutdown_enclave(fd, enclave_id);
-		die("TA_BATCH_BEGIN");
+		die("AS_ONE_BEGIN");
 	}
 
 	for (int i = 0; i < count; i++) {
-		char *uargv[1]			   = {(char *)items[i].tag};
-		struct tee_ta_add_args add = {
+		char *uargv[1]				   = {(char *)items[i].tag};
+		struct tee_as_one_add_args add = {
 			.enclave_id	  = enclave_id,
 			.token		  = 0,
 			.payload_ptr  = (uint64_t)items[i].payload,
@@ -190,66 +195,79 @@ int main(
 			.argv_ptr	  = items[i].tag ? (uint64_t)uargv : 0,
 			.argc		  = items[i].tag ? 1 : 0,
 		};
-		if (ioctl(fd, TEE_IOC_TA_ADD, &add) < 0) {
+		if (host_ioctl(fd, TEE_IOC_AS_ONE_ADD, &add) < 0) {
 			shutdown_enclave(fd, enclave_id);
-			die("TA_ADD");
+			die("AS_ONE_ADD");
 		}
-		printf(
-			"[info] item %d (%zu bytes) staged at index %llu\n", i,
-			items[i].payload_size, (unsigned long long)add.index
-		);
+		if (!quiet) {
+			printf(
+				"[info] item %d (%zu bytes) staged at index %llu\n", i,
+				items[i].payload_size, (unsigned long long)add.index
+			);
+		}
 	}
 
 	for (int i = 0; i < count; i++) {
-		struct tee_ta_query_args query = {
+		struct tee_as_one_query_args query = {
 			.enclave_id = enclave_id,
 			.index		= (uint64_t)i,
 		};
-		if (ioctl(fd, TEE_IOC_TA_QUERY, &query) < 0) {
+		if (host_ioctl(fd, TEE_IOC_AS_ONE_QUERY, &query) < 0) {
 			shutdown_enclave(fd, enclave_id);
-			die("TA_QUERY");
+			die("AS_ONE_QUERY");
 		}
-		printf(
-			"[info] item %d: state=%llu pa=0x%llx\n", i,
-			(unsigned long long)query.state, (unsigned long long)query.pa
-		);
-		if (query.state != TEE_TA_ITEM_STAGED && query.state != TEE_TA_ITEM_PASSED) {
+		if (!quiet) {
+			printf(
+				"[info] item %d: state=%llu pa=0x%llx\n", i,
+				(unsigned long long)query.state, (unsigned long long)query.pa
+			);
+		}
+		if (query.state != TEE_AS_ONE_ITEM_STAGED &&
+			query.state != TEE_AS_ONE_ITEM_PASSED) {
 			fprintf(stderr, "tee_multi_payload: item %d was not staged\n", i);
 			shutdown_enclave(fd, enclave_id);
 			return 1;
 		}
 	}
 
-	struct tee_enclave_token_args enter = {
+	struct tee_as_one_enter_args enter = {
 		.enclave_id = enclave_id,
 		.token		= 0,
+		.exit_code	= 0,
 	};
-	long rc = ioctl(fd, TEE_IOC_ENTER_BATCH, &enter);
+	/* 驱动把运行状态作为 ioctl 返回值, 把退出码写入 exit_code 字段. */
+	long rc = host_ioctl(fd, TEE_IOC_AS_ONE_ENTER, &enter);
 	if (rc < 0) {
-		perror("tee_multi_payload: ENTER_BATCH");
+		perror("tee_multi_payload: AS_ONE_ENTER");
 		shutdown_enclave(fd, enclave_id);
 		return 1;
 	}
 
 	int state	  = TEE_RUN_STATE(rc);
-	uint64_t code = TEE_EXIT_CODE(rc);
-	printf("[info] run state=%d exit_code=%llu\n", state, (unsigned long long)code);
+	uint64_t code = enter.exit_code;
+	if (!quiet) {
+		printf(
+			"[info] run state=%d exit_code=%llu\n", state, (unsigned long long)code
+		);
+	}
 
 	/* 正常批次应以 0 退出; 拒绝批次应以非 0 退出, 且槽位在退出后恢复. */
 	int ok;
 	if (expect_fail) {
-		ok = (state != TEE_RUN_EXITED || code != 0);
+		ok = (state == TEE_RUN_EXITED_ERR && code != 0);
 	} else {
 		ok = (state == TEE_RUN_EXITED && code == 0);
 	}
 	if (have_capacity) {
 		struct tee_capacity after;
-		if (ioctl(fd, TEE_IOC_GET_CAPACITY, &after) == 0) {
-			printf(
-				"[info] avail slots after: %llu (before=%llu)\n",
-				(unsigned long long)after.free_slots,
-				(unsigned long long)capacity.free_slots
-			);
+		if (host_ioctl(fd, TEE_IOC_GET_CAPACITY, &after) == 0) {
+			if (!quiet) {
+				printf(
+					"[info] avail slots after: %llu (before=%llu)\n",
+					(unsigned long long)after.free_slots,
+					(unsigned long long)capacity.free_slots
+				);
+			}
 			if (expect_fail) {
 				ok = ok && (after.free_slots == capacity.free_slots);
 			}
@@ -257,11 +275,13 @@ int main(
 			ok = 0;
 		}
 	}
-	host_report(expect_fail ? "ta-batch-reject" : "ta-batch", ok);
-	printf(
-		"[info] %s completed: %s\n", expect_fail ? "ta-batch-reject" : "ta-batch",
-		ok ? "pass" : "fail"
-	);
+	host_report(expect_fail ? "as-one-reject" : "as-one", ok);
+	if (!quiet) {
+		printf(
+			"[info] %s completed: %s\n", expect_fail ? "as-one-reject" : "as-one",
+			ok ? "pass" : "fail"
+		);
+	}
 
 	shutdown_enclave(fd, enclave_id);
 	close(fd);

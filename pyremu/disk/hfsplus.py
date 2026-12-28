@@ -16,10 +16,13 @@ import struct
 
 import pyfshfs
 
+from pyremu.basic_types import FlagTable, IntPair
 from pyremu.basic_types.exceptions import DiskFormatError
 from pyremu.disk.base import DiskRegion, DiskSummary
 from pyremu.utils.math import is_power_of_two_in
 from pyremu.utils.type_aux.string import flag_names, join_names
+
+Extents = tuple[IntPair, ...]
 
 FORMAT_NAME = "hfsplus"
 
@@ -30,15 +33,15 @@ MIN_BLOCK_SIZE = 512
 MAX_BLOCK_SIZE = 65536
 EXTENT_COUNT = 8
 
-VOLUME_ATTRIBUTES: tuple[tuple[int, str], ...] = (
-    (0x80, "硬件写锁"),
+VOLUME_ATTRIBUTES: FlagTable = (
+    (0x80, "硬件锁定"),
     (0x100, "已正常卸载"),
     (0x200, "使用备用块"),
     (0x400, "不需要缓存"),
     (0x800, "引导卷内容不一致"),
     (0x1000, "目录节点标识已复用"),
     (0x2000, "日志卷"),
-    (0x8000, "软件写锁"),
+    (0x8000, "软件锁定"),
 )
 
 
@@ -62,7 +65,7 @@ class HfsplusVolumeHeader:
     allocation_total_blocks: int
     volume_identifier: str
     volume_label: str
-    allocation_extents: tuple[tuple[int, int], ...]
+    allocation_extents: Extents
 
     @property
     def is_case_sensitive(self) -> bool:
@@ -187,9 +190,9 @@ def _parse_volume_header(raw: bytes) -> HfsplusVolumeHeader:
 def _parse_allocation_extents(
     raw: bytes,
     block_count: int,
-) -> tuple[tuple[int, int], ...]:
+) -> Extents:
     """解析分配位图文件的前 8 个区段; 区段超出总块数时抛出 DiskFormatError."""
-    extents: list[tuple[int, int]] = []
+    extents: list[IntPair] = []
     for index in range(EXTENT_COUNT):
         start_block, count = struct.unpack_from(">II", raw, 0x80 + index * 8)
         if count == 0:

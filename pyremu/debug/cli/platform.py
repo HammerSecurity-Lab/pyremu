@@ -11,7 +11,7 @@ import sys
 from loguru import logger
 
 from pyremu import configs_gen
-from pyremu.basic_types import AddrRange
+from pyremu.basic_types import AddrRange, OptionalInts
 from pyremu.debug.cli.context import BootContext
 from pyremu.debug.cli.images import ImageLoader
 from pyremu.defaults.boot import DEFAULT_ROOTFS_BOOTARGS
@@ -23,6 +23,8 @@ from pyremu.platform import (
 )
 from pyremu.utils import dev_tree
 from pyremu.utils.type_aux.string import parse_size
+
+PlatformDevices = tuple[PeripheralConfig, str | None, str | None]
 
 
 class PlatformLoader:
@@ -51,7 +53,7 @@ class PlatformLoader:
 
     @staticmethod
     def _pick(
-        values: tuple[int | None, ...],
+        values: OptionalInts,
         default: int,
     ) -> int:
         """取第一个非 None 的取值; 全部为 None 时取 default."""
@@ -188,7 +190,7 @@ class PlatformLoader:
         ns: argparse.Namespace,
         chip: dev_tree.ChipDt | None,
         platform: PlatformParams,
-    ) -> tuple[PeripheralConfig, str | None, str | None]:
+    ) -> PlatformDevices:
         """按芯片设备树或 CLI 参数创建外设配置、内核命令行参数与块设备镜像.
 
         给出芯片设备树时外设区间全部取自该树, 树中没有块设备节点时按块设备

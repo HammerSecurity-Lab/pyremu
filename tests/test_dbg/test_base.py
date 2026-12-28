@@ -13,6 +13,7 @@ import pytest
 from pyremu.debug import base, Debugger
 from pyremu.debug.local.backend import LocalBackend
 from pyremu.debug.utils import trap_cause_name
+from pyremu.termio import TerminalIOError
 from pyremu.utils.parse_bin import FirmwareSegment
 from tests.conftest import (
     make_test_dbg,
@@ -29,9 +30,21 @@ POWER_BASE = 0x0010_0000
 class _FakeTermio:
     """TerminalIO 替身: 记录 start/stop 与 RX 排空调用."""
 
-    def __init__(self, native_active: bool = True) -> None:
+    def __init__(
+        self,
+        native_active: bool = True,
+        start_result: bool = True,
+        start_error: str | None = None,
+        start_exception: Exception | None = None,
+        fallback_result: bool = True,
+    ) -> None:
         self.native_active = native_active
+        self.start_result = start_result
+        self.start_error = start_error
+        self.start_exception = start_exception
+        self.fallback_result = fallback_result
         self.start_calls = 0
+        self.fallback_calls = 0
         self.stop_calls = 0
         self.drain_calls = 0
         self.drain_rx_value = False
@@ -40,8 +53,15 @@ class _FakeTermio:
         self.rx_rd = types.SimpleNamespace(value=0)
         self.rx_notify = types.SimpleNamespace(value=1)
 
-    def start(self) -> None:
+    def start(self) -> bool:
         self.start_calls += 1
+        if self.start_exception is not None:
+            raise self.start_exception
+        return self.start_result
+
+    def start_fallback(self) -> bool:
+        self.fallback_calls += 1
+        return self.fallback_result
 
     def stop(self) -> None:
         self.stop_calls += 1
@@ -117,15 +137,67 @@ class TestRunModeTerminal:
         emu._termio = termio
         monkeypatch.setattr(signal, "signal", _Recorder())
 
-        dbg._enter_run_mode()
+        assert dbg._enter_run_mode() is True
 
         assert termio.start_calls == 1
+        assert termio.fallback_calls == 0
 
     def test_enter_run_mode_without_termio_is_noop(self, monkeypatch):
         dbg, _, _ = make_test_dbg_buffered()
         monkeypatch.setattr(signal, "signal", _Recorder())
 
-        dbg._enter_run_mode()
+        assert dbg._enter_run_mode() is True
+
+    def test_enter_run_mode_warns_and_starts_fallback(self, monkeypatch):
+        """原生库不可用时不得静默回退, 须报告原因后显式启动轮询后端."""
+        dbg, emu, buf = make_test_dbg_buffered()
+        termio = _FakeTermio(
+            native_active=False,
+            start_result=False,
+            start_error="libtermio.so 不可用",
+        )
+        emu._termio = termio
+        monkeypatch.setattr(signal, "signal", _Recorder())
+
+        assert dbg._enter_run_mode() is True
+
+        assert termio.start_calls == 1
+        assert termio.fallback_calls == 1
+        assert "libtermio.so 不可用" in buf.getvalue()
+        assert "Python 轮询后端" in buf.getvalue()
+
+    def test_enter_run_mode_aborts_on_native_start_failure(self, monkeypatch):
+        """原生后端启动失败时报告错误并回到 REPL, 不静默改用回退后端."""
+        dbg, emu, buf = make_test_dbg_buffered()
+        termio = _FakeTermio(
+            start_exception=TerminalIOError("terminal_io_attach 返回 -1"),
+        )
+        emu._termio = termio
+        monkeypatch.setattr(signal, "signal", _Recorder())
+
+        assert dbg._enter_run_mode() is False
+
+        assert termio.start_calls == 1
+        assert termio.fallback_calls == 0
+        assert termio.stop_calls == 1
+        assert "终端 I/O 启动失败" in buf.getvalue()
+        assert "terminal_io_attach 返回 -1" in buf.getvalue()
+
+    def test_enter_run_mode_aborts_when_fallback_fails(self, monkeypatch):
+        dbg, emu, buf = make_test_dbg_buffered()
+        termio = _FakeTermio(
+            start_result=False,
+            start_error="libtermio.so 不可用",
+            fallback_result=False,
+        )
+        emu._termio = termio
+        monkeypatch.setattr(signal, "signal", _Recorder())
+
+        assert dbg._enter_run_mode() is False
+
+        assert termio.fallback_calls == 1
+        assert termio.stop_calls == 1
+        assert "Python 轮询后端启动失败" in buf.getvalue()
 
     def test_enter_repl_mode_stops_termio(self, monkeypatch):
         dbg, emu, _ = make_test_dbg_buffered()

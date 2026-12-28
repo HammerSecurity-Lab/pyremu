@@ -510,9 +510,8 @@ def test_platform_config_uses_declared_reserved_memory() -> None:
 def test_platform_config_uses_default_reserved_memory() -> None:
     cfg = PlatformLoader.platform_config(_boot_context(_ns()))
 
-    assert cfg.reserved_memory_ranges == [
-        (configs_gen.FW_RESERVED_MEM_BASE, configs_gen.FW_RESERVED_MEM_SIZE)
-    ]
+    firmware_base, firmware_size, _name, _purpose = configs_gen.RESERVED_MEM[0]
+    assert cfg.reserved_memory_ranges == [(firmware_base, firmware_size)]
 
 
 def test_platform_config_keeps_default_reserved_memory_inside_ram(

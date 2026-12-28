@@ -1,8 +1,8 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 """共享内存上的有界消息队列.
 
-队列内部按字节存储, 元素通过 SharedQueueCodec 转换; 默认使用 pickle,
-因此元素可以是任意可序列化的 Python 对象, 不限于 ctypes 结构体. 队列头保存
+队列内部按字节存储, 元素通过 SharedQueueCodec 转换; 内置 pickle 与
+原始字节两种编码, 也可传入自定义编码. 队列头保存
 单调递增的写索引、读索引与关闭标志, 生产者与消费者通过进程间条件变量同步.
 
 关闭由任意一方发起: 关闭后等待者被唤醒, 已入队的元素仍可读出, 读出完毕后
@@ -41,9 +41,17 @@ class SharedQueueCodec(Generic[T]):
     deserialize: Callable[[bytes], T]
 
 
-DEFAULT_CODEC: SharedQueueCodec[object] = SharedQueueCodec(
+def _identity_bytes(data: bytes) -> bytes:
+    return data
+
+
+PICKLE_CODEC: SharedQueueCodec[object] = SharedQueueCodec(
     pickle.dumps,
     pickle.loads,
+)
+BYTES_CODEC: SharedQueueCodec[bytes] = SharedQueueCodec(
+    _identity_bytes,
+    _identity_bytes,
 )
 
 
@@ -71,7 +79,7 @@ class SharedQueue(Generic[T]):
     def create(
         cls,
         capacity: int,
-        codec: SharedQueueCodec[T] = DEFAULT_CODEC,
+        codec: SharedQueueCodec[T] = PICKLE_CODEC,
         cond: Condition | None = None,
     ) -> SharedQueue[T]:
         shm = SharedMemory(create=True, size=capacity)
@@ -83,7 +91,7 @@ class SharedQueue(Generic[T]):
         cls,
         name: str,
         cond: Condition,
-        codec: SharedQueueCodec[T] = DEFAULT_CODEC,
+        codec: SharedQueueCodec[T] = PICKLE_CODEC,
     ) -> SharedQueue[T]:
         return cls(SharedMemory(name=name), cond, codec)
 
@@ -116,6 +124,14 @@ class SharedQueue(Generic[T]):
     @property
     def is_detached(self) -> bool:
         return self._is_detached
+
+    @property
+    def pending_bytes(self) -> int:
+        """返回队列中尚未读出的字节数."""
+        with self._cond:
+            if self._is_detached:
+                return 0
+            return self._used()
 
     def put(
         self,

@@ -17,7 +17,7 @@
 4. 判据: 接收方解析出的结果与发送方一致, 或复制状态机达到预期状态; 检查点与
    判定时机必须可复现。
 
-本计划只讨论框架的设计选择、最小依赖的确认方法与既有实践, 不给出实现。
+本计划记录框架的设计选择、最小依赖的确认方法、既有实践与实现进展。
 
 ## 非目标
 
@@ -37,13 +37,34 @@
 | [implementations.md](implementations.md) | 可用于差分的协议实现、选择理由与接入边界 |
 | [prior-art.md](prior-art.md) | 既有实现与测试框架的做法 |
 | [checks.md](checks.md) | 检查点、判据、可复现性、风险与里程碑 |
+| [coverage-guidance.md](coverage-guidance.md) | 现有测试未发现明显问题的原因、应用层协议扩展、执行轨迹引导与 LLM 辅助变异 |
+| [implementation-plan.md](implementation-plan.md) | 后续实施的阶段、模糊测试效率改进、验收条件与推进顺序 |
 
 ## 当前实现
 
 - [pyremu/proto_diff/](../../../pyremu/proto_diff/): 帧级动作表、事件日志、轨迹
-  归一化、差分比较、Broker、最小端点与 HCI/L2CAP 解析.
-- [bsp/trig_proto/](../../../bsp/trig_proto/): Linux 端点启动器、以太网与
-  HCI-over-Ethernet 客户机载荷.
+  归一化、差分比较、Broker、最小端点与 HCI/L2CAP 解析, 以及协议字段变异、
+  依赖修复、语义模型与基本块覆盖语料.
+- [bsp/trig_proto/](../../../bsp/trig_proto/): Linux 与 FreeBSD 端点启动器,
+  以太网、HCI-over-Ethernet 与 IEEE 802.15.4 端点载荷, 启动快照与限时常驻
+  端点 worker.
+- 当前测试覆盖 eth、ipv4、ipv6、tcp、udp、hci 与 ieee802154, 支持 Linux 与
+  FreeBSD 的组合部署; 限时模糊测试已经支持 static、walk、adaptive 与 layered
+  策略, 基本块覆盖以内核网络区覆盖比例输出.
+
+## 后续重点
+
+当前测试说明在已覆盖流程下未检出缺陷, 不能说明协议实现没有缺陷. 后续按以下
+顺序推进, 详细设计见 [coverage-guidance.md](coverage-guidance.md):
+
+1. 为每轮区分链路主动丢包、协议校验拒绝、解析失败与载荷结果变化, 并完成执行
+   轨迹对逐次变异的覆盖归因.
+2. 基于基本块与基本块转移边的覆盖反馈, 选择更可能进入深层解析与错误分支的
+   协议对象与字段变异.
+3. 接入 DNS 与 DHCP 端点及对照实现, 覆盖解析器边界与状态机; BGP 在多帧会话
+   适配完成后接入.
+4. 在轨迹引导与确定性回放稳定之后, 引入离线大语言模型生成变异计划, 模型输出
+   转换为可重放的结构化变异请求.
 
 ## 结论
 

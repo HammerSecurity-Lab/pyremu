@@ -7,7 +7,7 @@ zsbl_args = --preload=$(kei-sav):$(ROM_BASE)
 # make emu 传给 pyremu.debugger 的参数: 内存基址、零阶段引导程序与固件映像.
 # hart 数量取自 NUM_HARTS, 见 mk/processor-defs.mk.
 pyargs = --ram-base=$(RAM_BASE) \
-	--ram-size=$(EMU_RAM_MB)M \
+	--ram-size=$(emu_ram_mb)M \
 	$(zsbl_args) \
 	--harts=$(NUM_HARTS) \
-	$(fw_payload)
+	$(fw_payload_active)

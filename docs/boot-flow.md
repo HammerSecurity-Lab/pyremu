@@ -134,12 +134,12 @@
 ## 启动命令
 
 ```bash
-make kei-sav
+make TEE=1 kei-sav
 python -m pyremu.debugger \
-    --preload=build/firm-bin/kei.sav:0x40000000 \
+    --preload=build/tee/firm-bin/kei.sav:0x40000000 \
     --fdt-addr -1 \
     --ram-base=0x80000000 \
-    build/elf/custom_opensbi_fw_payload.elf
+    build/tee/elf/custom_opensbi_fw_payload.elf
 ```
 
 `make emu` 使用内存基址与零阶段引导程序的同一组参数, 并另加 `--harts` 与

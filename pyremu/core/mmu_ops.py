@@ -11,10 +11,11 @@ MMUOps 由 MemoryAccessOps 组合, 方法以 hart 自身为接收者. 组合类�
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pyremu.basic_types import BoolIntPair, IntPair, IntTriple
 from pyremu.basic_types.exceptions import (
     AccessFaultError,
     PageFaultError,
@@ -53,6 +54,9 @@ from pyremu.utils.mask import mask16, mask64
 
 if TYPE_CHECKING:
     from pyremu.memory.tlb import TLB
+
+TwoStageResult = tuple[bool, int, int, TrapType | None, int, int]
+PageChunk = IntPair
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,7 +234,7 @@ class MMUOps(TrapOps):
         va: int,
         reader: Callable[[int, int], bytes],
         access: _GuestAccess,
-    ) -> tuple[bool, int, int, TrapType | None, int, int]:
+    ) -> TwoStageResult:
         """执行 VS-stage 与 G-stage 两阶段遍历并检查两级权限.
 
         Returns:
@@ -399,7 +403,7 @@ class MMUOps(TrapOps):
         eff_mode: int,
         is_write: bool,
         is_execute: bool,
-    ) -> tuple[bool, int] | None:
+    ) -> BoolIntPair | None:
         """在 dtlb 中查找 *va* 所属页, 未命中返回 None.
 
         命中时按本次访问重新校验 PTE 权限, 给出物理地址或翻译失败.
@@ -440,7 +444,7 @@ class MMUOps(TrapOps):
         reader: Callable[[int, int], bytes],
         is_write: bool,
         is_execute: bool,
-    ) -> tuple[bool, int]:
+    ) -> BoolIntPair:
         """dtlb 未命中时遍历页表, 并按翻译结果决定是否插入 TLB.
 
         页表页被 PMP 拒绝时按原访问的类型投递访问故障, 并抛出 AccessFaultError
@@ -525,7 +529,7 @@ class MMUOps(TrapOps):
         is_write: bool = False,
         is_execute: bool = False,
         is_hart_access: bool = True,
-    ) -> tuple[bool, int]:
+    ) -> BoolIntPair:
         """完整地址翻译: TLB 查找 + 页表遍历 + SUM/MXR/U 权限检查.
 
         供 mem_read / mem_write / check_instruction_fetch 使用。
@@ -571,7 +575,7 @@ class MMUOps(TrapOps):
             is_execute=is_execute,
         )
 
-    def _hlsv_status(self) -> tuple[int, int]:
+    def _hlsv_status(self) -> IntPair:
         """HLSV 访问的 VS-stage 权限模式与状态: 由 hstatus.SPVP 决定.
 
         status 含 vsstatus 的 SUM 并合并 mstatus 的 MXR.
@@ -588,7 +592,7 @@ class MMUOps(TrapOps):
         va: int,
         is_write: bool = False,
         is_execute: bool = False,
-    ) -> tuple[bool, int]:
+    ) -> BoolIntPair:
         """HLV/HSV 的两阶段地址翻译; 失败时记录故障供调用方投递."""
         self._last_translation_fault = None
         self._last_guest_fault_gpa = 0
@@ -625,7 +629,7 @@ class MMUOps(TrapOps):
     def _translate_for_debug(
         self,
         va: int,
-    ) -> tuple[bool, int]:
+    ) -> BoolIntPair:
         """调试器查询的地址换算: 遍历页表, 只要求页表项有效且为叶节点.
 
         不查 TLB, 也不写入 TLB: 结果只取决于当前页表. 不判定 PTE 的 U/R/W/X 位与
@@ -662,7 +666,7 @@ class MMUOps(TrapOps):
         addr: int,
         size: int,
         is_write: bool,
-    ) -> list[tuple[int, int]]:
+    ) -> Sequence[PageChunk]:
         """跨页访问: 将 [addr, addr+size) 拆为两页并逐页翻译 + PMP + PMA 检查.
 
         供 mem_read / mem_write 共用 (二者仅 is_write 与陷态类型不同)。
@@ -680,7 +684,7 @@ class MMUOps(TrapOps):
         first_size = page_end - addr
         second_size = size - first_size
 
-        chunks: list[tuple[int, int]] = []
+        chunks = []
         for va, chunk_size in (
             (addr, first_size),
             (addr + first_size, second_size),
@@ -716,7 +720,7 @@ class MMUOps(TrapOps):
         self,
         va: int,
         tlb: TLB,
-    ) -> tuple[bool, int, int]:
+    ) -> IntTriple:
         """通过 itlb 或页表遍历将取指虚拟地址翻译为物理地址.
 
         若翻译失败, 内部投递相应缺页陷态并返回 (False, 0, 0).
@@ -806,7 +810,7 @@ class MMUOps(TrapOps):
     def check_instruction_fetch(
         self,
         va: int,
-    ) -> tuple[bool, int]:
+    ) -> BoolIntPair:
         """校验从虚拟地址 *va* 取指的合法性, 返回 (ok, pa).
 
         路径: VA -> PA (itlb 或页表遍历) -> PTE X/U 权限检查 -> PMP

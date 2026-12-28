@@ -53,8 +53,6 @@ const fn tlb_sz() -> usize {
 	TLB_ENTRIES
 }
 
-//  组相联结构
-
 /// 组相联的路数. 条目数组按组划分: 第 s 组的第 w 路位于 s + w * TLB_SETS.
 pub(crate) const TLB_WAYS: usize = 4;
 
@@ -229,6 +227,16 @@ pub fn tlb_flush_all(tlb: &mut [TlbEntry]) {
 pub fn tlb_flush_vpn(tlb: &mut [TlbEntry], vpn: u64) {
 	for e in tlb.iter_mut() {
 		if e.valid != 0 && e.vpn == vpn {
+			e.valid = 0;
+		}
+	}
+}
+
+/// 从 TLB 中刷新指定域在本 hart 上的条目.
+#[inline]
+pub fn tlb_flush_mdid(tlb: &mut [TlbEntry], mdid: u64) {
+	for e in tlb.iter_mut() {
+		if e.valid != 0 && e.mdid == mdid {
 			e.valid = 0;
 		}
 	}

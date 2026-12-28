@@ -147,7 +147,8 @@ fn release_exit_code(image: &'static [u8]) -> Option<u64> {
 	mem::ALLOC_CALLS.store(0, Ordering::SeqCst);
 	let elf_pa = (image.as_ptr() as u64).wrapping_sub(consts::LINEAR_MAP_OFFSET);
 	let result = catch_unwind(AssertUnwindSafe(|| {
-		elf_src::load_elf(elf_pa, image.len() as u64);
+		let mut recycled_code_pa = None;
+		elf_src::load_elf(elf_pa, image.len() as u64, &mut recycled_code_pa);
 	}));
 	match result {
 		Ok(()) => None,

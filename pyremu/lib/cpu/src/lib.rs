@@ -4,17 +4,15 @@
 //!     Sv39 页表遍历与 ALU 运算.
 //! 全部公开符号以 `#[no_mangle] pub extern "C"` 导出供 ctypes 调用.
 
-mod concurrent;
 mod consts;
-pub mod csr;
+mod debug;
 mod ffi;
-mod hart_sched;
 mod hook;
 pub mod instr;
 mod interrupt;
 pub mod mem;
 mod peripheral;
-mod shared;
+mod smp;
 mod state;
 pub mod trace;
 mod trap;

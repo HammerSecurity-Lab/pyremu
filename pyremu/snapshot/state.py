@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 
+from pyremu.basic_types import DictValues
 from pyremu.basic_types.exceptions import SnapshotError
 from pyremu.utils.wrapper import raise_as
 
@@ -17,8 +18,8 @@ if TYPE_CHECKING:
 class EmulatorState:
     """hart、设备与运行期状态的捕获与恢复."""
 
-    harts: tuple[dict, ...]
-    devices: tuple[dict, ...]
+    harts: DictValues
+    devices: DictValues
     runtime: dict
 
     @classmethod

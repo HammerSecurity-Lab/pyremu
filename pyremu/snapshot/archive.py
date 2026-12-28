@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING
 
+from pyremu.basic_types import BytesValues
 from pyremu.basic_types.exceptions import (
     SnapshotError,
     SnapshotPlatformMismatchError,
@@ -202,7 +203,7 @@ class SnapshotArchive:
 class SnapshotTemplate:
     """已解码的快照模板; 快照页数据只读, 可重复恢复到不同模拟器."""
 
-    def __init__(self, metadata: dict, pages: tuple[bytes, ...]) -> None:
+    def __init__(self, metadata: dict, pages: BytesValues) -> None:
         self._metadata = metadata
         self._pages = pages
 

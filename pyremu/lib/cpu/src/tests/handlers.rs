@@ -6,33 +6,18 @@ use crate::ffi::InstrToBeExec;
 use crate::instr::handlers::compressed::*;
 use crate::instr::handlers::semihosting::{SH_SYS_WRITE, SH_SYS_WRITEC};
 use crate::instr::handlers::*;
+use crate::interrupt::IrqCtx;
 use crate::mem::translate::WalkCtx;
 use crate::peripheral::bus::BusCtx;
-use crate::shared::{IrqCtx, ModuleState, SharedDevCtx};
+use crate::smp::{ModuleState, SharedDevCtx};
 use crate::state::HartState;
 use crate::trap::exc_code;
 use crate::utils::arith::{sext, sext32};
 use std::cell::Cell;
 use std::mem;
-use std::sync::atomic::{AtomicU64, AtomicU8};
-
-#[test]
-fn sext32_sign_extends() {
-	assert_eq!(sext32(0x7fffffff), 0x7fffffff);
-	assert_eq!(sext32(0x80000000), 0xffff_ffff_8000_0000u64);
-	assert_eq!(sext32(0xffffffff), 0xffff_ffff_ffff_ffffu64);
-}
-
-#[test]
-fn sext_various_widths() {
-	assert_eq!(sext(0xff, 8), 0xffff_ffff_ffff_ffffu64);
-	assert_eq!(sext(0x7f, 8), 0x7f);
-	assert_eq!(sext(0x8000, 16), 0xffff_ffff_ffff_8000u64);
-	assert_eq!(sext(0x7fff, 16), 0x7fff);
-}
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 //  半主机测试
-
 /// 在 RAM 的 ``offset`` 处构造半主机陷态序列。
 /// 返回 ebreak 指令的地址, 即 ram_base 加 offset。
 fn write_semihosting_seq(ram: &mut [u8], ram_base: u64, offset: usize) -> u64 {
@@ -49,6 +34,21 @@ fn write_semihosting_seq(ram: &mut [u8], ram_base: u64, offset: usize) -> u64 {
 /// 把 64 位值写入 RAM 的 ``offset`` 处。
 fn write_ram_u64(ram: &mut [u8], offset: usize, val: u64) {
 	ram[offset..offset + 8].copy_from_slice(&val.to_le_bytes());
+}
+
+#[test]
+fn sext32_sign_extends() {
+	assert_eq!(sext32(0x7fffffff), 0x7fffffff);
+	assert_eq!(sext32(0x80000000), 0xffff_ffff_8000_0000u64);
+	assert_eq!(sext32(0xffffffff), 0xffff_ffff_ffff_ffffu64);
+}
+
+#[test]
+fn sext_various_widths() {
+	assert_eq!(sext(0xff, 8), 0xffff_ffff_ffff_ffffu64);
+	assert_eq!(sext(0x7f, 8), 0x7f);
+	assert_eq!(sext(0x8000, 16), 0xffff_ffff_ffff_8000u64);
+	assert_eq!(sext(0x7fff, 16), 0x7fff);
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn semihosting_writec_outputs_char() {
 	state.gprs[10] = SH_SYS_WRITEC; // a0 取操作码 WRITEC
 	state.gprs[11] = ram_base + 0x100; // a1 指向字符 'X'
 	state.pc = ebreak_pc;
-	state.mode = crate::consts::riscv_mode::M;
+	state.exec.mode = crate::consts::riscv_mode::M;
 
 	let ctx = WalkCtx {
 		ram: ram.as_mut_ptr(),
@@ -116,7 +116,7 @@ fn semihosting_write_outputs_buffer() {
 	state.gprs[10] = SH_SYS_WRITE; // a0 取操作码 WRITE
 	state.gprs[11] = ram_base + 0x80; // a1 指向参数块
 	state.pc = ebreak_pc;
-	state.mode = crate::consts::riscv_mode::M;
+	state.exec.mode = crate::consts::riscv_mode::M;
 
 	let ctx = WalkCtx {
 		ram: ram.as_mut_ptr(),
@@ -146,7 +146,7 @@ fn semihosting_regular_ebreak_not_handled() {
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
 	state.pc = ebr_addr;
-	state.mode = crate::consts::riscv_mode::M;
+	state.exec.mode = crate::consts::riscv_mode::M;
 
 	let ctx = WalkCtx {
 		ram: ram.as_mut_ptr(),
@@ -201,14 +201,14 @@ fn make_test_irq() -> IrqCtx {
 	let msip: &'static [AtomicU8] =
 		Box::leak(vec![AtomicU8::new(0)].into_boxed_slice());
 	IrqCtx {
-		timer: crate::shared::TimerCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x200_0000,
 			mtime,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp.as_ptr(),
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: msip.as_ptr(),
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -263,7 +263,7 @@ fn compressed_load_all_ones_from_ram_is_not_exit() {
 	ram[0x100..0x108].copy_from_slice(&u64::MAX.to_le_bytes());
 
 	let mut state: HartState = unsafe { mem::zeroed() };
-	state.mode = crate::consts::riscv_mode::M;
+	state.exec.mode = crate::consts::riscv_mode::M;
 	state.gprs[2] = ram_base + 0x100; // sp
 	state.gprs[9] = ram_base + 0x100; // s1
 
@@ -310,7 +310,7 @@ fn compressed_device_access_exits_with_mmio_reason() {
 	let dev_end: u64 = 0x1000_1000;
 
 	let mut state: HartState = unsafe { mem::zeroed() };
-	state.mode = crate::consts::riscv_mode::M;
+	state.exec.mode = crate::consts::riscv_mode::M;
 	state.gprs[2] = dev_base; // sp 指向设备
 	state.gprs[5] = 0xdead_beef;
 
@@ -377,8 +377,8 @@ fn compressed_load_fault_leaves_destination_unchanged() {
 	let irq = make_test_irq();
 
 	let mut state: HartState = unsafe { mem::zeroed() };
-	state.mode = crate::consts::riscv_mode::S;
-	state.mmu_mode = 8; // Sv39
+	state.exec.mode = crate::consts::riscv_mode::S;
+	state.exec.mmu_mode = 8; // Sv39
 	state.satp = (8u64 << 60) | 8; // 根页表 PPN 为 8
 	state.medeleg = 1 << 13; // LdPageFault 委派到 S 模式
 	state.stvec = 0x8000_1000;
@@ -427,8 +427,8 @@ fn compressed_store_outside_ram_raises_access_fault() {
 	let irq = make_test_irq();
 
 	let mut state: HartState = unsafe { mem::zeroed() };
-	state.mode = crate::consts::riscv_mode::M; // M 模式按 Bare 模式翻译
-	state.mmu_mode = 0;
+	state.exec.mode = crate::consts::riscv_mode::M; // M 模式按 Bare 模式翻译
+	state.exec.mmu_mode = 0;
 	state.mtvec = 0x8000_2000;
 	state.pc = 0x2000;
 	state.gprs[10] = 0x1122_3344_5566_7788; // 待存入的值 a0
@@ -448,4 +448,92 @@ fn compressed_store_outside_ram_raises_access_fault() {
 	assert_eq!(state.mtval, 0x1000, "mtval 应保存目标虚拟地址");
 	assert_eq!(state.pc, 0x8000_2000, "pc 应指向 mtvec 入口");
 	assert_eq!(advance, 0, "陷态已分发, 不得返回推进量");
+}
+
+#[test]
+fn plain_ebreak_delivers_breakpoint_trap() {
+	let ram_base: u64 = 0x8000_0000;
+	let mut ram: Vec<u8> = vec![0u8; 0x200];
+	let ebreak_pc = write_semihosting_seq_dummy(&mut ram, ram_base);
+	let mut cfg = [0u8; 64];
+	let mut addr = [0u64; 64];
+	let pmp = make_dev_test_pmp(&mut cfg, &mut addr);
+	let dev = make_dev_ctx(&[], &[]);
+	let irq = make_test_irq();
+	let ctx = WalkCtx {
+		ram: ram.as_mut_ptr(),
+		ram_size: ram.len() as u64,
+		ram_base,
+		shadow_base: 0,
+		shadow_size: 0,
+		tlb_flush_cnt: std::ptr::null(),
+		lr_reserved: std::ptr::null_mut(),
+		harts_num: 1,
+	};
+	let word: u32 = 0x0010_0073;
+	let fields = crate::instr::decode::decode_fields(word);
+	let mut state: HartState = unsafe { mem::zeroed() };
+	state.exec.mode = crate::consts::riscv_mode::M;
+	state.mtvec = 0x8000_2000;
+	state.pc = ebreak_pc;
+
+	let advance = with_exec(&ctx, &pmp, dev, &irq, |exec| {
+		crate::instr::exec::handle_system_concurrent(&mut state, &fields, word, exec)
+	});
+	assert_eq!(advance, 0);
+	assert_eq!(
+		state.mcause,
+		exc_code::BREAKPOINT,
+		"普通 ebreak 必须投递断点异常"
+	);
+	assert_eq!(state.mepc, ebreak_pc, "mepc 应指向 ebreak 本身");
+	assert_eq!(state.pc, 0x8000_2000, "pc 应指向 mtvec 入口");
+}
+
+fn write_semihosting_seq_dummy(ram: &mut [u8], ram_base: u64) -> u64 {
+	let ebr: [u8; 4] = (0x00100073u32).to_le_bytes();
+	ram[0x80..0x84].copy_from_slice(&ebr);
+	ram_base + 0x80
+}
+
+#[test]
+fn mfence_did_flushes_local_entries_and_broadcasts_flush() {
+	let mut cfg = [0u8; 64];
+	let mut addr = [0u64; 64];
+	let pmp = make_dev_test_pmp(&mut cfg, &mut addr);
+	let dev = make_dev_ctx(&[], &[]);
+	let irq = make_test_irq();
+	let ctx = WalkCtx {
+		ram: std::ptr::null_mut(),
+		ram_size: 0,
+		ram_base: 0,
+		shadow_base: 0,
+		shadow_size: 0,
+		tlb_flush_cnt: std::ptr::null(),
+		lr_reserved: std::ptr::null_mut(),
+		harts_num: 1,
+	};
+	let word: u32 = 0x5a00_0073;
+	let fields = crate::instr::decode::decode_fields(word);
+	let mut state: HartState = unsafe { mem::zeroed() };
+	state.exec.mode = crate::consts::riscv_mode::M;
+	state.exec.mdid = 7;
+	state.tlb.dtlb[0].valid = 1;
+	state.tlb.dtlb[0].mdid = 7;
+	state.tlb.dtlb[1].valid = 1;
+	state.tlb.dtlb[1].mdid = 3;
+
+	let advance = with_exec(&ctx, &pmp, dev, &irq, |exec| {
+		let adv = crate::instr::exec::handle_system_concurrent(
+			&mut state, &fields, word, exec,
+		);
+		let cnt = exec.module.tlb_flush_cnt.load(Ordering::Acquire);
+		let seen = exec.module.tlb_flush_cnt_per_hart[0].load(Ordering::Relaxed);
+		assert_eq!(cnt, 1);
+		assert_eq!(seen, 1);
+		adv
+	});
+	assert_eq!(advance, 4);
+	assert_eq!(state.tlb.dtlb[0].valid, 0, "匹配 mdid 的条目应失效");
+	assert_eq!(state.tlb.dtlb[1].valid, 1, "其它 mdid 的条目应保留");
 }

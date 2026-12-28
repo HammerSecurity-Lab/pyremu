@@ -17,7 +17,7 @@ from __future__ import annotations
 import gc
 import queue
 import socket
-import time
+import threading
 
 import pytest
 
@@ -63,15 +63,6 @@ class FakeDevice:
         self.frames.append(frame)
 
 
-def _wait_until(predicate, timeout: float = 2.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return predicate()
-
-
 def test_link_backend_sends_frame() -> None:
     link = FakeLink()
     backend = LinkClientBackend(link)
@@ -88,7 +79,7 @@ def test_link_backend_drains_received_frames() -> None:
     backend.bind(device)
     link.incoming.put(b"first")
     link.incoming.put(b"second")
-    assert _wait_until(lambda: backend.pending == 2)
+    assert backend.wait_pending(2, 2.0)
     assert backend.drain_rx() == 2
     assert device.frames == [b"first", b"second"]
     assert backend.pending == 0
@@ -113,7 +104,7 @@ def test_link_backend_drain_limit() -> None:
     backend.bind(device)
     link.incoming.put(b"one")
     link.incoming.put(b"two")
-    assert _wait_until(lambda: backend.pending == 2)
+    assert backend.wait_pending(2, 2.0)
     assert backend.drain_rx(1) == 1
     assert backend.pending == 1
     backend.stop()
@@ -124,9 +115,11 @@ def test_link_backend_direct_sink_bypasses_queue() -> None:
     link = FakeLink()
     received: list[bytes] = []
     wakes: list[bool] = []
+    delivered = threading.Event()
 
     def _sink(frame: bytes) -> bool:
         received.append(frame)
+        delivered.set()
         return True
 
     backend = LinkClientBackend(
@@ -136,7 +129,7 @@ def test_link_backend_direct_sink_bypasses_queue() -> None:
     )
     try:
         link.incoming.put(b"frame")
-        assert _wait_until(lambda: len(received) == 1)
+        assert delivered.wait(2.0)
         assert received == [b"frame"]
         assert backend.pending == 0
         assert wakes == [True]
@@ -176,7 +169,7 @@ def test_virtio_net_set_backend_and_drain() -> None:
     )
     net.set_backend(backend)
     link.incoming.put(b"rx-frame")
-    assert _wait_until(lambda: backend.pending == 1)
+    assert backend.wait_pending(1, 2.0)
     assert net.drain_link_rx() == 1
     assert net.rx_pending == 1
     net.stop()

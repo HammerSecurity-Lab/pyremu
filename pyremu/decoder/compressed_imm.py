@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+from pyremu.basic_types import IntPair
 from pyremu.utils.mask import mask64
 
 
-def immediates(h: int, funct3: int, quadrant: int) -> tuple[int, int]:
+def immediates(h: int, funct3: int, quadrant: int) -> IntPair:
     """按象限解码立即数; 第二个分量只用于象限 2 的存储类指令."""
     if quadrant == 0:
         return imm_q0(h, funct3), 0
@@ -101,7 +102,7 @@ def imm_q1(h: int, funct3: int) -> int:
     return 0
 
 
-def imm_q2(h: int, funct3: int) -> tuple[int, int]:
+def imm_q2(h: int, funct3: int) -> IntPair:
     """象限 2 的立即数: 载入类的偏移写入第一个分量, 存储类的偏移写入第二个."""
     bit12 = (h >> 12) & 0x1
     bits_6_2 = (h >> 2) & 0x1F

@@ -7,6 +7,7 @@ funct3 为 0 时按 funct12 分发 ECALL / EBREAK / MRET / SRET / SFENCE.VMA 等
 指令, 其余 funct3 按 CSR 指令的种类读写 CSR 寄存器.
 """
 
+from pyremu.basic_types import IntPair
 from pyremu.core.hart import HartGroup
 from pyremu.core.priv_defs import (
     HSTATUS_HU,
@@ -17,7 +18,8 @@ from pyremu.core.priv_defs import (
 from pyremu.core.trap_def import TrapInfo, TrapType
 from pyremu.utils.mask import mask64, sext
 
-_HLV_LOADS: dict[tuple[int, int], tuple[int, bool, bool]] = {
+HlvLoadSpec = tuple[int, bool, bool]
+_HLV_LOADS: dict[IntPair, HlvLoadSpec] = {
     (0x30, 0): (1, True, False),  # HLV.B
     (0x30, 1): (1, False, False),  # HLV.BU
     (0x32, 0): (2, True, False),  # HLV.H

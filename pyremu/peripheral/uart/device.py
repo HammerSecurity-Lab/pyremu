@@ -35,6 +35,7 @@ import select
 import threading
 from typing import Callable, IO
 
+from pyremu.basic_types import Counter
 from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
     UART_IP_RXWM,
@@ -54,10 +55,14 @@ from pyremu.peripheral.consts import (
 )
 from pyremu.peripheral.model.primitives import (
     Event,
+    Events,
     Register,
     RegisterField,
+    RegisterFields,
     RegisterFieldState,
+    Registers,
     Switch,
+    Switches,
 )
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.file_ops import ACCESS_READ_ONLY, ACCESS_WRITE_ONLY
@@ -117,6 +122,9 @@ class UART(Device):
         # 故设备状态变化时须同步到此上下文.
         self._ffi_ctx: object | None = None
 
+        # 是否为控制台串口: 非控制台串口的发送字节只进入调试缓冲与 hart 日志,
+        # 不输出到宿主标准输出.
+        self._is_console: bool = True
         # 控制台回显开关: 控制台输出只有一个写入者:
         # 调试器以 _tx_callback 负责回显时该开关为真; 终端桥接运行期间为假,
         # 由 Python 的待发送队列非阻塞提交到 stdout.
@@ -124,11 +132,15 @@ class UART(Device):
         # 控制台提交开关: 终端线程接管 stdout 时为假, 本对象只记日志,
         # 不把字节写入待发送队列, 避免与终端线程重复输出.
         self._console_submit: bool = True
+        # 控制台输出变换: 仅作用于提交到 stdout 的字节,
+        # 日志与调试缓冲保存原始字节.
+        self._tx_transform: Callable[[bytes], bytes] | None = None
+        self._console_input = bytearray()
 
         # 待发送字节与标准输出提交状态. 标准输出不可写时字节留在队列中,
         # 由执行循环或终端归档线程在下一次可写时继续提交.
         self._tx_pending = bytearray()
-        self._tx_retry = 0
+        self._tx_retry = Counter()
         self._tx_dropped_bytes = 0
         self._tx_lock = threading.Lock()
         self._stdout_fd = 1
@@ -137,13 +149,20 @@ class UART(Device):
         self._on_rx_room: Callable[[], None] | None = None
 
         # 每 hart 日志文件,
-        # 可选: 调用 set_hart_log_dir 后各 hart 的输出另存为 hart<N>.log
+        # 可选: 调用 set_hart_log_dir 后各 hart 的输出另存为 hart<N>.log;
+        # 多串口平台使用 hart<N>-uart<M>.log.
         self._hart_log_dir: str | None = None
+        self._hart_log_is_multiple: bool = False
+        self._uart_index: int = 0
         self._hart_log_files: dict[int, IO] = {}
 
     def set_tx_callback(self, callback: Callable[[str], None] | None) -> None:
         """设置控制台回显回调; 终端会话接管 stdout 期间不会调用."""
         self._tx_callback = weak_callback(callback)
+
+    def set_is_console(self, enabled: bool) -> None:
+        """设置本串口是否绑定宿主控制台; 非控制台串口不写标准输出."""
+        self._is_console = enabled
 
     def set_console_submit(self, enabled: bool) -> None:
         """环形缓冲区字节的控制台提交开关.
@@ -161,18 +180,54 @@ class UART(Device):
         """
         self._console_echo = enabled
 
+    def set_tx_transform(
+        self,
+        transform: Callable[[bytes], bytes] | None,
+    ) -> None:
+        """设置控制台输出变换; None 恢复逐字节透传."""
+        self._tx_transform = transform
+
+    @property
+    def irq(self) -> int:
+        """本串口使用的中断源编号."""
+        return self._irq
+
+    @property
+    def uart_index(self) -> int:
+        """串口在平台配置中的序号, 首个串口为 0."""
+        return self._uart_index
+
+    def set_uart_index(self, index: int) -> None:
+        """登记串口在平台配置中的序号, 供多串口 hart 日志命名."""
+        self._uart_index = index
+
+    def note_writer(self, hart_id: int) -> None:
+        """记录当前 MMIO 写者 hart 编号, 供发送字节写入对应 hart 日志."""
+        self._current_writer = hart_id
+
     @property
     def tx_dropped_bytes(self) -> int:
         """标准输出连续不可写而丢弃的字节数."""
         return self._tx_dropped_bytes
 
-    def consume_tx_byte(self, hart_id: int, val: int) -> None:
+    def consume_tx_byte(
+        self,
+        hart_id: int,
+        val: int,
+        flush: bool = True,
+    ) -> None:
         """消费加速执行引擎写入发送环形缓冲区的 (hart, 字节) 条目.
 
         环形缓冲区的字节由 Rust 终端线程负责写 stdout; 终端线程接管期间本路径
         只记日志. 直接写 TXDATA 的路径不经环形缓冲区, 仍由本对象提交.
+        flush 为假时只追加待发送字节, 由调用方在批量排空结束后统一提交.
         """
-        self._accept_tx_byte(hart_id, val, submit=self._console_submit)
+        self._accept_tx_byte(
+            hart_id,
+            val,
+            submit=self._console_submit,
+            flush=flush,
+        )
 
     def flush_tx_pending(self) -> None:
         """把待发送字节非阻塞提交到标准输出.
@@ -181,33 +236,53 @@ class UART(Device):
         UART_TX_RETRY_LIMIT 次没有进展时丢弃剩余字节并计数, 不阻塞执行线程.
         """
         with self._tx_lock:
-            while self._tx_pending:
-                try:
-                    poller = select.poll()
-                    poller.register(self._stdout_fd, select.POLLOUT)
-                    if not poller.poll(0):
-                        break
-                    written = os.write(self._stdout_fd, bytes(self._tx_pending))
-                except OSError:
-                    break
-                if written <= 0:
-                    break
-                del self._tx_pending[:written]
-            if not self._tx_pending:
-                self._tx_retry = 0
-                return
-            self._tx_retry += 1
-            if self._tx_retry < UART_TX_RETRY_LIMIT:
-                return
-            self._tx_dropped_bytes += len(self._tx_pending)
-            self._tx_pending.clear()
-            self._tx_retry = 0
+            self._flush_tx_locked()
+
+    def write_console_bytes(self, data: bytes) -> None:
+        """直接向控制台待发送队列追加宿主侧控制序列."""
+        if not data:
+            return
+        with self._tx_lock:
+            self._tx_pending.extend(data)
+        self.flush_tx_pending()
+
+    def _flush_tx_locked(self) -> None:
+        if self._tx_transform is not None and self._console_input:
+            raw = bytes(self._console_input)
+            self._console_input.clear()
+            self._tx_pending.extend(self._tx_transform(raw))
+        while self._tx_pending and self._is_stdout_writable():
+            try:
+                written = os.write(self._stdout_fd, bytes(self._tx_pending))
+            except OSError:
+                break
+            if written <= 0:
+                break
+            del self._tx_pending[:written]
+        if not self._tx_pending:
+            self._tx_retry.reset()
+            return
+        self._tx_retry()
+        if self._tx_retry.value < UART_TX_RETRY_LIMIT:
+            return
+        self._tx_dropped_bytes += len(self._tx_pending)
+        self._tx_pending.clear()
+        self._tx_retry.reset()
+
+    def _is_stdout_writable(self) -> bool:
+        try:
+            poller = select.poll()
+            poller.register(self._stdout_fd, select.POLLOUT)
+            return bool(poller.poll(0))
+        except OSError:
+            return False
 
     def _accept_tx_byte(
         self,
         hart_id: int | None,
         val: int,
         submit: bool = True,
+        flush: bool = True,
     ) -> None:
         """记录一个发送字节: 调试缓冲, hart 日志与控制台提交."""
         self._tx_buf.append(val)
@@ -215,23 +290,38 @@ class UART(Device):
             log_f = self._hart_log_file(hart_id)
             if log_f is not None:
                 log_f.write(chr(val))
-        if self._tx_callback is not None and self._console_echo:
+        if (
+            self._is_console
+            and self._tx_callback is not None
+            and self._console_echo
+        ):
             self._tx_callback(chr(val))
             return
-        if not submit:
+        if not self._is_console or not submit:
             return
         with self._tx_lock:
-            self._tx_pending.append(val)
-        self.flush_tx_pending()
+            if self._tx_transform is not None:
+                self._console_input.append(val)
+            else:
+                self._tx_pending.append(val)
+        if flush:
+            self.flush_tx_pending()
 
-    def set_hart_log_dir(self, log_dir: str | None) -> None:
-        """启用每 hart 日志文件:
-        各 hart 的输出另存 <log_dir>/hart<N>.log (原始文本)。
+    def set_hart_log_dir(
+        self,
+        log_dir: str | None,
+        *,
+        is_multiple: bool = False,
+    ) -> None:
+        """启用每 hart 日志文件.
 
-        None 关闭该功能。目录不存在则创建。文件在首次写入时惰性打开 (行缓冲)。
+        单串口平台各 hart 输出另存 <log_dir>/hart<N>.log; 多串口平台
+        另存 <log_dir>/hart<N>-uart<M>.log, M 为本串口序号.
+        None 关闭该功能. 目录不存在则创建; 文件在首次写入时惰性打开.
         """
         self.close_logs()
         self._hart_log_dir = log_dir
+        self._hart_log_is_multiple = is_multiple
         if log_dir is not None:
             os.makedirs(log_dir, exist_ok=True)
 
@@ -273,10 +363,15 @@ class UART(Device):
         if self._hart_log_dir is None:
             return None
         f = self._hart_log_files.get(hart_id)
-        if f is None:
-            path = os.path.join(self._hart_log_dir, f"hart{hart_id}.log")
-            f = open(path, "w", buffering=1, encoding="utf-8")  # 每次运行覆写
-            self._hart_log_files[hart_id] = f
+        if f is not None:
+            return f
+        if self._hart_log_is_multiple:
+            name = f"hart{hart_id}-uart{self._uart_index}.log"
+        else:
+            name = f"hart{hart_id}.log"
+        path = os.path.join(self._hart_log_dir, name)
+        f = open(path, "w", buffering=1, encoding="utf-8")  # 每次运行覆写
+        self._hart_log_files[hart_id] = f
         return f
 
     def wrap_phy_write(
@@ -293,7 +388,7 @@ class UART(Device):
 
         def _write(pa: int, data: bytes) -> None:
             if base <= pa < end:
-                self._current_writer = hart_id
+                self.note_writer(hart_id)
             return orig_write(pa, data)
 
         return _write
@@ -491,7 +586,7 @@ class UARTModel(PeripheralModel):
     ) -> None:
         self.irq_line = irq_line
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         return (
             Register(
                 "txdata",
@@ -522,7 +617,7 @@ class UARTModel(PeripheralModel):
             ),
         )
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         return (
             RegisterField(
                 "txdata_data",
@@ -604,7 +699,7 @@ class UARTModel(PeripheralModel):
             RegisterField("div_value", "div", 0, 16, description="波特率除数"),
         )
 
-    def switches(self) -> tuple[Switch, ...]:
+    def switches(self) -> Switches:
         return (
             Switch(
                 name="tx_switch",
@@ -622,7 +717,7 @@ class UARTModel(PeripheralModel):
             ),
         )
 
-    def events(self) -> tuple[Event, ...]:
+    def events(self) -> Events:
         return (
             Event(
                 name="tx_irq",

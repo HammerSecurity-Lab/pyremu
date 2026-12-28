@@ -9,7 +9,8 @@
 //! S 模式页池共用, 改判它们会连带改掉同分区内页表与内核栈的写权限, 或不产生任何立即的
 //! 异常而静默改错类别, 故一律拒绝。
 //!
-//! 另覆盖 U 模式栈的落点: 栈自 argv 分区的末尾起映射, 与 argv 数据分处分区两端。
+//! 另覆盖 U 模式栈的落点: argv 页之后紧邻 U 模式栈; 以及 S 模式页池相对数据
+//! 分区末尾执行环境尾部的上界。
 //!
 //! 另覆盖 mmap 映射区的块内切分状态。映射区有页计数与正在切分的块的后备物理内存基址
 //! 两份状态, 块内交付按后者加块内偏移算出物理地址, 故 mremap 的原地收缩与扩容都须使
@@ -75,10 +76,25 @@ mod paging {
 		None
 	}
 
+	/// 本入口内的用例不发射 fence.i。
+	pub fn fence_i() {}
+
 	/// 叶子项的标志位。本入口内的用例不建立页表, 一律给出数据页的标志位, 使原地扩容
 	/// 越过标志位读取这一步, 由用例核对实际安装的物理地址。
 	pub fn leaf_pte_flags(_va: u64) -> Option<u64> {
 		Some(PTE_R | PTE_W)
+	}
+
+	/// 记录解除线性别名区间的次数与最近一次区间。
+	pub static UNMAP_CALLS: AtomicU64 = AtomicU64::new(0);
+	pub static UNMAP_START: AtomicU64 = AtomicU64::new(0);
+	pub static UNMAP_END: AtomicU64 = AtomicU64::new(0);
+
+	pub fn unmap_linear_range(pa_start: u64, pa_end: u64) -> bool {
+		UNMAP_CALLS.fetch_add(1, Ordering::SeqCst);
+		UNMAP_START.store(pa_start, Ordering::SeqCst);
+		UNMAP_END.store(pa_end, Ordering::SeqCst);
+		true
 	}
 }
 
@@ -147,6 +163,18 @@ mod ecall_aux {
 		SET_ATTR_ATTR.store(attr, Ordering::SeqCst);
 		0
 	}
+
+	/// 记录一次载荷暂存分区归还请求并报告成功。
+	pub static FREE_CALLS: AtomicU64 = AtomicU64::new(0);
+	pub static FREE_PA: AtomicU64 = AtomicU64::new(0);
+	pub static FREE_PARTITIONS: AtomicU64 = AtomicU64::new(0);
+
+	pub fn enclave_call_mem_free(paddr: u64, partition_num: u64) -> u64 {
+		FREE_CALLS.fetch_add(1, Ordering::SeqCst);
+		FREE_PA.store(paddr, Ordering::SeqCst);
+		FREE_PARTITIONS.store(partition_num, Ordering::SeqCst);
+		0
+	}
 }
 
 #[path = "../src/context.rs"]
@@ -166,7 +194,7 @@ const MAN_PA_START: u64 = 0x8020_0000;
 const MAN_IMAGE_PARTITIONS: u64 = 2;
 /// S 模式页池占用的分区数。
 const SMODE_POOL_PARTITIONS: u64 = 1;
-/// argv 分区的物理起始地址: argv 数据在该分区的首页, 该分区由单个申请独占。
+/// argv 页的物理起始地址: 该页之后紧邻 U 模式栈, 由执行环境尾部独占。
 const ARGV_PA: u64 = 0x9000_0000;
 /// 授予区间的末尾, 即管理器镜像与 S 模式页池之外的第一块分区。
 const GRANTED_END: u64 =
@@ -198,7 +226,13 @@ fn world() {
 	ecall_aux::ALLOC_CALLS.store(0, Ordering::SeqCst);
 	ecall_aux::ALLOC_GRANTED.store(0, Ordering::SeqCst);
 	ecall_aux::ALLOC_PA.store(0, Ordering::SeqCst);
+	ecall_aux::FREE_CALLS.store(0, Ordering::SeqCst);
+	ecall_aux::FREE_PA.store(0, Ordering::SeqCst);
+	ecall_aux::FREE_PARTITIONS.store(0, Ordering::SeqCst);
 	paging::MAP_CALLS.store(0, Ordering::SeqCst);
+	paging::UNMAP_CALLS.store(0, Ordering::SeqCst);
+	paging::UNMAP_START.store(0, Ordering::SeqCst);
+	paging::UNMAP_END.store(0, Ordering::SeqCst);
 }
 
 /// 让下一次分区申请授予 *chunk_nums* 块分区, 物理起始地址取 `ALLOC_PA`。
@@ -262,6 +296,51 @@ fn test_is_dedicated_partition_ignores_the_offset_inside_a_partition() {
 	));
 	assert!(mem::is_dedicated_partition(
 		DEDICATED_PA + CHUNK_2M_SIZE - 1
+	));
+}
+
+/// 启动代码分区在释放之前受保护, 释放之后允许由代码段装载流程整块改判;
+/// 管理器数据分区无论启动代码是否释放都保持受保护。
+#[test]
+fn test_is_managed_partition_protects_data_and_unreleased_boot_code() {
+	let boot_pa = 0x9000_0000;
+	let data_pa = boot_pa + CHUNK_2M_SIZE;
+	let granted_end = data_pa + 2 * CHUNK_2M_SIZE;
+
+	assert!(mem::is_managed_partition(
+		boot_pa,
+		data_pa,
+		granted_end,
+		false,
+		boot_pa
+	));
+	assert!(!mem::is_managed_partition(
+		boot_pa,
+		data_pa,
+		granted_end,
+		true,
+		boot_pa
+	));
+	assert!(mem::is_managed_partition(
+		boot_pa,
+		data_pa,
+		granted_end,
+		true,
+		data_pa
+	));
+	assert!(mem::is_managed_partition(
+		boot_pa,
+		data_pa,
+		granted_end,
+		true,
+		granted_end - CHUNK_2M_SIZE
+	));
+	assert!(!mem::is_managed_partition(
+		boot_pa,
+		data_pa,
+		granted_end,
+		true,
+		granted_end
 	));
 }
 
@@ -358,13 +437,14 @@ fn test_set_partition_attr_rejects_a_zero_byte_count() {
 
 //  U 模式栈
 
-/// U 模式栈自 argv 分区的末尾起映射: 栈底页是该分区的倒数第 256 页, 栈顶页是该分区的
+/// U 模式栈紧接 argv 页之后映射: 栈底页是 argv 页之后的第一页, 栈顶页是栈的
 /// 最后一页; 虚拟地址一侧, 栈顶页是 `UMODE_STACK_TOP_VA` 之下的一页。
 ///
-/// 这是栈落点的回归用例: 栈若改自 argv 分区的首页起映射, 栈顶页与 argv 数据即落在同一
-/// 张物理页上, 载荷写入栈会覆盖 argv。
+/// 这是栈落点的回归用例: 栈若仍按旧布局落在 2 MiB 分区末尾, 在合并后的尾部中
+/// 会落在 argv 页的同一分区远处, 甚至越过实际授予的载荷分段; 栈顶页与 argv
+/// 也必须保持为不同物理页。
 #[test]
-fn test_alloc_map_umode_stack_maps_the_argv_partition_tail() {
+fn test_alloc_map_umode_stack_maps_after_argv_page() {
 	world();
 
 	assert_eq!(mem::alloc_map_umode_stack(ARGV_PA), UMODE_STACK_TOP_VA);
@@ -377,8 +457,94 @@ fn test_alloc_map_umode_stack_maps_the_argv_partition_tail() {
 	assert_eq!(calls, UMODE_STACK_SIZE_TOTAL / PAGE_SIZE);
 	assert_eq!(first_va, UMODE_STACK_TOP_VA - UMODE_STACK_SIZE_TOTAL);
 	assert_eq!(last_va, UMODE_STACK_TOP_VA - PAGE_SIZE);
-	assert_eq!(first_pa, ARGV_PA + CHUNK_2M_SIZE - UMODE_STACK_SIZE_TOTAL);
-	assert_eq!(last_pa, ARGV_PA + CHUNK_2M_SIZE - PAGE_SIZE);
+	assert_eq!(first_pa, ARGV_PA + PAGE_SIZE);
+	assert_eq!(
+		last_pa,
+		ARGV_PA + PAGE_SIZE + UMODE_STACK_SIZE_TOTAL - PAGE_SIZE
+	);
+}
+
+/// 单载荷暂存在数据分区内时没有可归还的额外分区; 超出数据分区的暂存段按
+/// 载荷字节数向上取整到 2 MiB 归还, 并同步解除线性别名。
+#[test]
+fn test_release_payload_staging_distinguishes_inline_and_extra() {
+	world();
+
+	assert_eq!(
+		mem::payload_staging_span(
+			MAN_PA_START + CHUNK_2M_SIZE + 0x1000,
+			0x1000,
+			MAN_PA_START + CHUNK_2M_SIZE,
+			GRANTED_END,
+		),
+		None
+	);
+	assert_eq!(
+		mem::payload_staging_span(DEDICATED_PA, CHUNK_2M_SIZE + 1, 0, GRANTED_END),
+		Some((DEDICATED_PA, 2))
+	);
+
+	mem::release_payload_staging(DEDICATED_PA, CHUNK_2M_SIZE + 1, false);
+	assert_eq!(ecall_aux::FREE_CALLS.load(Ordering::SeqCst), 1);
+	assert_eq!(ecall_aux::FREE_PA.load(Ordering::SeqCst), DEDICATED_PA);
+	assert_eq!(ecall_aux::FREE_PARTITIONS.load(Ordering::SeqCst), 2);
+	assert_eq!(paging::UNMAP_CALLS.load(Ordering::SeqCst), 1);
+	assert_eq!(paging::UNMAP_START.load(Ordering::SeqCst), DEDICATED_PA);
+	assert_eq!(
+		paging::UNMAP_END.load(Ordering::SeqCst),
+		DEDICATED_PA + 2 * CHUNK_2M_SIZE
+	);
+}
+
+/// 多载荷项只归还单项分段中不承载 argv 与 U 模式栈的前若干分区。
+#[test]
+fn test_release_payload_staging_for_as_one_keeps_the_tail_partition() {
+	world();
+
+	assert_eq!(mem::as_one_payload_staging_span(DEDICATED_PA, 0x1000), None);
+	assert_eq!(
+		mem::as_one_payload_staging_span(
+			DEDICATED_PA,
+			CHUNK_2M_SIZE - ENCLAVE_PAYLOAD_TAIL_SIZE + 1
+		),
+		Some((DEDICATED_PA, 1))
+	);
+	assert_eq!(
+		mem::as_one_payload_staging_span(DEDICATED_PA, 2 * CHUNK_2M_SIZE),
+		Some((DEDICATED_PA, 2))
+	);
+
+	mem::release_payload_staging(DEDICATED_PA, 2 * CHUNK_2M_SIZE, true);
+	assert_eq!(ecall_aux::FREE_CALLS.load(Ordering::SeqCst), 1);
+	assert_eq!(ecall_aux::FREE_PARTITIONS.load(Ordering::SeqCst), 2);
+	assert_eq!(
+		paging::UNMAP_END.load(Ordering::SeqCst),
+		DEDICATED_PA + 2 * CHUNK_2M_SIZE
+	);
+}
+
+/// 没有启动期执行环境尾部时, S 模式页池使用数据分区的全部剩余空间。
+#[test]
+fn test_smode_pool_end_without_argv_uses_data_partition_end() {
+	assert_eq!(
+		mem::smode_pool_end(0x9000_0000, 0x9200_0000, 0, 0),
+		0x9200_0000
+	);
+}
+
+/// argv 页与栈构成尾部时, S 模式页池止于 argv 页; 载荷暂存位于数据分区内时,
+/// 页池进一步止于载荷暂存区起点。
+#[test]
+fn test_smode_pool_end_stops_before_tail_and_inline_payload() {
+	let data_pa = 0x9000_0000;
+	let data_end = 0x9200_0000;
+	let argv_pa = data_end - UMODE_STACK_SIZE_TOTAL - PAGE_SIZE;
+	let payload_pa = argv_pa - 0x20000;
+	assert_eq!(mem::smode_pool_end(data_pa, data_end, 0, argv_pa), argv_pa);
+	assert_eq!(
+		mem::smode_pool_end(data_pa, data_end, payload_pa, argv_pa),
+		payload_pa
+	);
 }
 
 //  镜像布局核对
@@ -412,33 +578,46 @@ fn test_check_img_layout_accepts_read_only_sections_ending_at_partition_0() {
 	);
 }
 
-/// 授予的分区数只够覆盖镜像时不接受: 页池占用镜像末尾之后的第一个分区, 授予的区间
-/// 没有给它留下分区。
+/// 该飞地的 S 模式页池与 sittim 映像数据段、BSS 共用数据分区: 映像末尾之后到授予
+/// 上界之间的空间足以容纳页池时接受。
 #[test]
-fn test_check_img_layout_rejects_a_grant_without_a_pool_partition() {
+fn test_check_img_layout_accepts_merged_data_and_pool_partition() {
 	assert_eq!(
 		mem::check_img_layout(
 			MAN_PA_START,
 			MAN_PA_START + CHUNK_2M_SIZE,
-			MAN_PA_START + 2 * CHUNK_2M_SIZE,
+			MAN_PA_START + CHUNK_2M_SIZE + PAGE_SIZE,
 			2,
 		),
-		Err("sittim: no partition left for the S-mode page pool\n")
+		Ok(())
 	);
 }
 
-/// 镜像末尾不落在分区边界上时拒绝: 页池的起始物理地址随之不按分区对齐, 池内的页会横跨
-/// 两个类别的分区。
+/// 授予区间在 sittim 映像末尾之后剩余的空间不足以容纳初始 S 模式内核栈时拒绝。
+#[test]
+fn test_check_img_layout_rejects_grant_without_room_for_smode_stack() {
+	assert_eq!(
+		mem::check_img_layout(
+			MAN_PA_START,
+			MAN_PA_START + CHUNK_2M_SIZE,
+			MAN_PA_START + 2 * CHUNK_2M_SIZE - PAGE_SIZE,
+			2,
+		),
+		Err("sittim: no space left for the S-mode page pool\n")
+	);
+}
+
+/// 映像末尾不按页对齐时拒绝: 页池自映像末尾起, 起始物理地址无法按页对齐。
 #[test]
 fn test_check_img_layout_rejects_an_unaligned_image_end() {
 	assert_eq!(
 		mem::check_img_layout(
 			MAN_PA_START,
 			MAN_PA_START + CHUNK_2M_SIZE,
-			MAN_PA_START + 3 * CHUNK_2M_SIZE + PAGE_SIZE,
-			4,
+			MAN_PA_START + 2 * CHUNK_2M_SIZE + PAGE_SIZE / 2,
+			3,
 		),
-		Err("sittim: image ed-addr is not aligned\n")
+		Err("sittim: image end is not page aligned\n")
 	);
 }
 

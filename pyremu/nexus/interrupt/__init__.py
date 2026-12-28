@@ -10,6 +10,7 @@ from pyremu.nexus.interrupt.clint import (
     InterruptRunConfig,
     IntrParts,
 )
+from pyremu.nexus.interrupt.imsic import ImsicFfiOps
 from pyremu.nexus.interrupt.plic import (
     build_plic_ffi,
     FFI_DEV_KIND_PLIC,
@@ -22,6 +23,7 @@ __all__ = [
     "ClintInfo",
     "ClintMarshal",
     "FFI_DEV_KIND_PLIC",
+    "ImsicFfiOps",
     "InterruptRunConfig",
     "IntrParts",
     "PlicInfo",

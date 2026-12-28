@@ -79,6 +79,9 @@ def _g_stage_read_allowed(perm: int, mxr: bool) -> bool:
     return bool(mxr and (perm & PTE_X))
 
 
+VsWalkResult = tuple[bool, int, int, int]
+
+
 class TwoStageTranslator:
     """按给定根页表与访存回调执行一次两阶段翻译."""
 
@@ -104,7 +107,7 @@ class TwoStageTranslator:
         self,
         gpa: int,
         access: PageWalkAccess,
-    ) -> tuple[bool, int, int, int]:
+    ) -> VsWalkResult:
         """把 guest physical address 经 G-stage 翻译为物理地址.
 
         Returns:
@@ -161,7 +164,7 @@ class TwoStageTranslator:
             raise _ImplicitGuestFaultError(mask64(gpa_pte), True)
         return pa
 
-    def _walk_vs_stage(self, va: int) -> tuple[bool, int, int, int]:
+    def _walk_vs_stage(self, va: int) -> VsWalkResult:
         """执行 VS-stage 遍历, 给出 GPA、VS 权限与页大小."""
         if self.roots.vs_mode == SATP_MODE_BARE:
             return True, mask64(va), _BARE_PERM, _BARE_PAGE_SIZE

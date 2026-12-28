@@ -7,6 +7,9 @@ fields:
   - {name: dst, key: dst_mac, size: 6, format: mac}
   - {name: src, key: src_mac, size: 6, format: mac}
   - {name: ethertype, size: 2}
+computed:
+  - {name: payload_offset, value: "cursor"}
+  - {name: payload_length, value: "max(frame_length - cursor, 0)"}
 next:
   field: ethertype
   unmatched_status: unknown

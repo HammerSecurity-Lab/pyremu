@@ -210,8 +210,8 @@ class RunOps:
         self._advance_mcycle()
         self._advance_mtime_instr(all_exec_cnt)
         self.sync_counters(all_exec_cnt)
-        if self.peripherals.get("uart") is not None:
-            self.peripherals.get("uart").flush_tx_pending()
+        for _name, uart in self.peripherals.uarts:
+            uart.flush_tx_pending()
 
         return all_exec_cnt
 
@@ -333,8 +333,8 @@ class RunOps:
         if stop_reason is not None:
             self._exec.stop_reason = stop_reason
         self._native_flush_uart()
-        if self.peripherals.get("uart") is not None:
-            self.peripherals.get("uart").flush_tx_pending()
+        for _name, uart in self.peripherals.uarts:
+            uart.flush_tx_pending()
         if self._python_tracer is not None:
             self._python_tracer.finish()
         return self._exec.cycles

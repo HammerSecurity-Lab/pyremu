@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.event_log import FrameRecord
+from pyremu.proto_diff.event_log import FrameRecord, FrameRecords
 from pyremu.proto_diff.protocols.ble.consts import L2CAP_SIGNALING_CID
 from pyremu.proto_diff.protocols.common import payload_digest
-from pyremu.proto_diff.trace import TraceEvent, TraceNormalizer
+from pyremu.proto_diff.types import (
+    TraceEvent,
+    TraceNormalizer,
+)
 
 PROTOCOL = "l2cap"
 
@@ -17,7 +20,7 @@ class L2capNormalizer(TraceNormalizer):
 
     def normalize(
         self,
-        records: tuple[FrameRecord, ...],
+        records: FrameRecords,
     ) -> list[TraceEvent]:
         base_ident = _base_idents(records)
         return [
@@ -28,7 +31,7 @@ class L2capNormalizer(TraceNormalizer):
 
 
 def _base_idents(
-    records: tuple[FrameRecord, ...],
+    records: FrameRecords,
 ) -> dict[str, int]:
     base: dict[str, int] = {}
     for record in records:

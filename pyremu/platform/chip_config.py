@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from pyremu import configs_gen
+from pyremu.basic_types import IntPair, StrPair
 from pyremu.interrupt.consts import CLINT_SIZE
 from pyremu.interrupt.plic import plic_mem_range
 from pyremu.peripheral.consts import VIRTIO_MMIO_SIZE
@@ -18,12 +19,17 @@ from pyremu.platform.types import (
     DeviceKind,
     MmioSlot,
     PeripheralConfig,
+    UartConfig,
     UnsupportedDevice,
 )
 
 if TYPE_CHECKING:
     from pyremu.platform.types import PlatformParams
     from pyremu.utils.dev_tree.passes.walk_dts import ChipDt, DtRegion
+
+ReservedRanges = list[IntPair]
+DeviceSource = StrPair
+UnsupportedGroups = dict[DeviceSource, ReservedRanges]
 
 
 class ChipPeripheralConfig:
@@ -36,7 +42,7 @@ class ChipPeripheralConfig:
     ) -> None:
         self._chip = chip
         self._periph = PeripheralConfig()
-        self._reserved: list[tuple[int, int]] = []
+        self._reserved: ReservedRanges = []
         if is_aia is None:
             is_aia = bool(configs_gen.PYREMU_AIA)
         self._is_aia = is_aia
@@ -53,6 +59,7 @@ class ChipPeripheralConfig:
     def build(self) -> PeripheralConfig:
         """按设备树填充外设配置并补齐缺失的中断控制器."""
         self._apply_devices()
+        self._apply_extra_uarts()
         # 芯片设备树没有关机与复位请求设备的节点.
         self._periph.power_base = 0
         self._apply_chip_net_slots()
@@ -87,9 +94,25 @@ class ChipPeripheralConfig:
                 if irq is not None:
                     self._periph.set_device_irq(spec.name, irq)
 
+    def _apply_extra_uarts(self) -> None:
+        """把芯片设备树中首个之外的串口写入附加串口列表."""
+        regions = self._chip.periph.extra_uarts
+        irqs = self._chip.irq_vec.extra_uarts
+        extra: list[UartConfig] = []
+        for position, region in enumerate(regions):
+            irq = irqs[position] if position < len(irqs) else None
+            extra.append(
+                UartConfig(
+                    base=region.base,
+                    irq=0 if irq is None else irq,
+                    name=f"uart{position + 1}",
+                )
+            )
+        self._periph.extra_uarts = tuple(extra)
+
     def _device_region(
         self,
-        source: tuple[str, str],
+        source: DeviceSource,
     ) -> DtRegion | None:
         """取芯片设备树中该设备对应的区间."""
         host, field = source
@@ -195,7 +218,7 @@ class ChipPeripheralConfig:
         devices = self._periph.unsupported_devices
         if not devices:
             return
-        grouped: dict[tuple[str, str], list[tuple[int, int]]] = {}
+        grouped: UnsupportedGroups = {}
         for item in devices:
             grouped.setdefault((item.path, item.compatible), []).append(
                 (item.base, item.size)
@@ -212,7 +235,7 @@ class ChipPeripheralConfig:
 
     @staticmethod
     def _reg_text(
-        regions: list[tuple[int, int]],
+        regions: ReservedRanges,
     ) -> str:
         """把若干 (基址, 字节数) 写成 DTS 的 reg 属性形式."""
         return ", ".join(f"<0x{base:x} 0x{size:x}>" for base, size in regions)

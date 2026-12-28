@@ -10,6 +10,7 @@ MemoryOps: 虚拟/物理内存读写、地址解析、反汇编.
 from rich.markup import escape
 from rich.table import Table
 
+from pyremu.basic_types import StrPair
 from pyremu.core.hart import RiscvMode
 from pyremu.core.trap_def import trap_cause_name
 from pyremu.debug.attrs import SharedAttrs
@@ -31,6 +32,16 @@ from pyremu.utils.wrapper import seize_val_err
 # 计算反汇编首条指令与参照 PC 之间的距离时, 最多遍历的指令条数.
 # 超过该条数视为距离无法确定, 反汇编不再给出相对步数.
 _DISASM_SCAN_LIMIT = 100_000
+
+AddressBytes = tuple[int, bytes]
+DecodedInstruction = tuple[int, str, str, str]
+DecodedInstructions = list[DecodedInstruction]
+DecodedVaInstruction = tuple[int, str, str, str, int]
+DecodedVaInstructions = list[DecodedVaInstruction]
+DecodedRange = tuple[DecodedInstructions, int]
+DecodedVaRange = tuple[DecodedVaInstructions, int]
+ReadResult = tuple[int, int, bytes, int]
+DisasmPair = StrPair
 
 # 反汇编着色常量
 _GPR_ALIASES = frozenset(
@@ -211,7 +222,7 @@ class MemoryOps(SharedAttrs):
         self,
         va: int,
         size: int,
-    ) -> tuple[int, bytes] | None:
+    ) -> AddressBytes | None:
         """尝试 VA 读取并返回翻译后的 PA."""
         if not check_range(size, 1, PAGE_SIZE):
             return None
@@ -225,7 +236,7 @@ class MemoryOps(SharedAttrs):
         data = read_pa_bytes(self._emu.bus, pa, size)
         return (pa, data) if data is not None else None
 
-    def _fetch_and_disasm(self, pc: int) -> tuple[str, str] | None:
+    def _fetch_and_disasm(self, pc: int) -> DisasmPair | None:
         """从 pc 取指并反汇编一条指令, 返回 (hex_str, asm_str).
 
         MMU 启用时 PC 为虚拟地址, 需先做 VA 到 PA 的翻译再读取.
@@ -416,9 +427,9 @@ class MemoryOps(SharedAttrs):
         addr: int,
         raw: bytes,
         inst_count: int,
-    ) -> tuple[list[tuple[int, str, str, str]], int]:
+    ) -> DecodedRange:
         """按物理地址逐条解码, 返回指令列表与已解码的字节数."""
-        instrs: list[tuple[int, str, str, str]] = []
+        instrs: DecodedInstructions = []
         offset = 0
         max_offset = len(raw)
         while offset < max_offset and len(instrs) < inst_count:
@@ -453,7 +464,7 @@ class MemoryOps(SharedAttrs):
     def _update_disasm_anchor(
         self,
         addr: int,
-        instrs: list[tuple[int, str, str, str]],
+        instrs: DecodedInstructions,
         is_continue: bool,
     ) -> None:
         """计算本次反汇编首条指令相对参照 PC 的步数.
@@ -506,7 +517,7 @@ class MemoryOps(SharedAttrs):
 
     def _disasm_lines(
         self,
-        instrs: list[tuple[int, str, str, str]],
+        instrs: DecodedInstructions,
     ) -> list[str]:
         """渲染反汇编行, 并更新下一次续接时使用的步数基准."""
         base = self._disasm_base_step
@@ -594,7 +605,7 @@ class MemoryOps(SharedAttrs):
         self,
         addr_str: str,
         inst_count_str: str,
-    ) -> tuple[int, int, bytes, int] | None:
+    ) -> ReadResult | None:
         """完成地址解析、页表遍历与首次读取; 任一步失败时报告原因并返回 None."""
         inst_count = int(inst_count_str, 0)
         if inst_count <= 0 or inst_count > 512:
@@ -633,9 +644,9 @@ class MemoryOps(SharedAttrs):
         first_pa: int,
         raw: bytes,
         inst_count: int,
-    ) -> tuple[list[tuple[int, str, str, str, int]], int]:
+    ) -> DecodedVaRange:
         """按虚拟地址逐条解码, 返回指令列表与已解码的字节数."""
-        instrs: list[tuple[int, str, str, str, int]] = []
+        instrs: DecodedVaInstructions = []
         offset = 0
         max_offset = len(raw)
         while offset < max_offset and len(instrs) < inst_count:
@@ -672,7 +683,7 @@ class MemoryOps(SharedAttrs):
 
     def _vdisasm_lines(
         self,
-        instrs: list[tuple[int, str, str, str, int]],
+        instrs: DecodedVaInstructions,
     ) -> list[str]:
         """渲染虚拟地址反汇编行, 表头之后逐条给出 VA、PA、原字节与助记符."""
         ref_pc = self.hart.pc
@@ -770,7 +781,7 @@ class MemoryOps(SharedAttrs):
         )
         self._console.print(dye_hexdump(data, va))
 
-    def _walk_and_read_va(self, va: int, size: int) -> tuple[int, bytes] | None:
+    def _walk_and_read_va(self, va: int, size: int) -> AddressBytes | None:
         """遍历页表并按虚拟地址读出 size 字节; 失败时报告原因并返回 None."""
         if self.hart.mem_read_phy is None:
             self._err("内存后端未挂载")

@@ -9,7 +9,7 @@
 #include <linux/module.h>
 
 #include "drv_internal.h"
-#include "tee_enclave_drv.h"
+#include "enclave_abi.h"
 
 #define DEVICE_NAME "tee_enclave"
 

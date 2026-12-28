@@ -6,8 +6,8 @@ from __future__ import annotations
 import base64
 from typing import Any
 
+from pyremu.basic_types import IntTriple, StrValues
 from pyremu.basic_types.exceptions import SchemaError
-from pyremu.proto_diff.packet import FrameParser, TransportParser
 from pyremu.proto_diff.protocols.schema.formula import eval_formula
 from pyremu.proto_diff.protocols.schema.loader import load_protocol_schema
 from pyremu.proto_diff.protocols.schema.specs import (
@@ -15,6 +15,12 @@ from pyremu.proto_diff.protocols.schema.specs import (
     FieldSpec,
     LayerResult,
     ProtocolSchema,
+    SpanMap,
+)
+from pyremu.proto_diff.types import (
+    FrameParser,
+    TransportParser,
+    TransportParseResult,
 )
 from pyremu.utils.type_aux.string import (
     fmt_hex,
@@ -29,6 +35,10 @@ _NAME_FORMATS = {
     "ipv4": fmt_ipv4,
     "ipv6": fmt_ipv6,
 }
+
+LayerParseResult = tuple[LayerResult, dict[str, Any]]
+RuleResult = tuple[str, bool, bool]
+NextResolution = tuple[str | None, str | None]
 
 
 class LayerParser:
@@ -46,7 +56,7 @@ class LayerParser:
         self._limit = limit
         self._schema = load_protocol_schema(protocol)
         self._cursor = start
-        self._spans: dict[str, tuple[int, int]] = {}
+        self._spans: SpanMap = {}
         self._output: dict[str, Any] = {}
         self._env: dict[str, Any] = {
             "start": start,
@@ -55,7 +65,7 @@ class LayerParser:
             "actual_length": len(frame),
         }
 
-    def parse(self) -> tuple[LayerResult, dict[str, Any]]:
+    def parse(self) -> LayerParseResult:
         """返回本层解析结果与表达式求值环境."""
         if self._start + self._schema.min_size > self._limit:
             return self._truncated_result(), self._env
@@ -84,9 +94,17 @@ class LayerParser:
         return result, self._env
 
     def _apply_defaults(self) -> None:
+        internal = {spec.name for spec in self._schema.fields if spec.internal}
+        for spec in self._schema.fields:
+            internal.update(
+                bitfield.name
+                for bitfield in spec.bitfields
+                if bitfield.internal
+            )
         for key, value in self._schema.defaults.items():
             self._env[key] = value
-            self._output[key] = value
+            if key not in internal:
+                self._output[key] = value
 
     def _truncated_result(self) -> LayerResult:
         return LayerResult(
@@ -146,7 +164,7 @@ class LayerParser:
         self,
         spec: FieldSpec,
         size: int,
-    ) -> tuple[int, int, int] | None:
+    ) -> IntTriple | None:
         if spec.tail:
             start = self._limit - size
             if start < self._cursor:
@@ -228,7 +246,7 @@ class LayerParser:
             self._env[computed.name] = value
             self._output[computed.name] = value
 
-    def _apply_rules(self) -> tuple[str, bool, bool]:
+    def _apply_rules(self) -> RuleResult:
         status = "ok"
         is_stopped = False
         for rule in self._schema.rules:
@@ -251,7 +269,7 @@ class LayerParser:
     def _resolve_next(
         self,
         is_stopped: bool,
-    ) -> tuple[str | None, str | None]:
+    ) -> NextResolution:
         next_spec = self._schema.next
         if next_spec is None or is_stopped:
             return None, None
@@ -268,7 +286,7 @@ class DerivedFieldRepairer:
     def __init__(
         self,
         schema: ProtocolSchema,
-        spans: dict[str, tuple[int, int]],
+        spans: SpanMap,
         data: bytearray,
         env: dict[str, Any],
     ) -> None:
@@ -344,7 +362,7 @@ class ChainParser:
     def _attach(
         self,
         meta: dict,
-        container: tuple[str, ...],
+        container: StrValues,
         values: dict,
     ) -> None:
         target = meta
@@ -377,9 +395,10 @@ class ChainRepairer:
             result, env = LayerParser(
                 protocol, bytes(self._data), start, limit
             ).parse()
-            DerivedFieldRepairer(
-                schema, result.field_spans, self._data, env
-            ).repair()
+            if result.values is not None:
+                DerivedFieldRepairer(
+                    schema, result.field_spans, self._data, env
+                ).repair()
             if result.next_protocol is None:
                 break
             protocol = result.next_protocol
@@ -446,7 +465,7 @@ class SchemaTransportParser(TransportParser):
         self,
         frame: bytes,
         start: int,
-    ) -> tuple[dict | None, str]:
+    ) -> TransportParseResult:
         result = parse_layer(self._schema_name, frame, start, len(frame))
         if result.values is None:
             return None, result.status
@@ -458,7 +477,7 @@ def parse_named_layer(
     frame: bytes,
     start: int,
     limit: int,
-) -> tuple[dict | None, str]:
+) -> TransportParseResult:
     """解析指定协议层并返回该层字段与状态."""
     result = parse_layer(schema_name, frame, start, limit)
     return result.values, result.status

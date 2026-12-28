@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pyremu.basic_types import AddrRange
+from pyremu.basic_types import AddrRange, IntPair
 from pyremu.basic_types.exceptions import (
     AccessFaultError,
     MemoryAccessError,
@@ -164,7 +164,7 @@ class MemoryAccessOps(MMUOps, CsrOps):
     def _split_access(
         addr: int,
         size: int,
-    ) -> list[tuple[int, int]]:
+    ) -> list[IntPair]:
         """按页边界拆分访存区间, 返回 [(va, 长度), ...]."""
         page_end = (addr & ~0xFFF) + 0x1000
         if size <= 1 or addr + size <= page_end:

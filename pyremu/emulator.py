@@ -50,7 +50,7 @@ from pyremu.nexus import (
 )
 from pyremu.peripheral.assembly import DeviceSet
 from pyremu.platform import PeripheralConfig, PlatformConfig
-from pyremu.preload.binaries import ImageKind, LoadedImage
+from pyremu.preload.binaries import ImageKey, LoadedImage
 from pyremu.utils.type_aux.string import fmt_hexdump
 from pyremu.utils.wrapper import silent_on_err
 
@@ -83,7 +83,8 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
         bootargs: str | None = None,
         **kwargs: int,
     ) -> None:
-        """根据 *config* 初始化模拟器.
+        """
+        根据 *config* 初始化模拟器.
 
         兼容 kwargs 传参方式: ``Emulator(harts_num=4, ram_base=0, ...)`` 等价于
         用对应字段构建 Minimal PlatformConfig.
@@ -103,7 +104,7 @@ class Emulator(LoadOps, NativeOps, RunOps, SetupOps, WfiOps):
             )
         )
         # 已装入映像的登记表: (类别, 物理起始地址) -> 映像.
-        self._images: dict[tuple[ImageKind, int], LoadedImage] = {}
+        self._images: dict[ImageKey, LoadedImage] = {}
 
         # 时间源、执行计数与停止通道, 由各操作类共享.
         self._exec = ExecutionState()

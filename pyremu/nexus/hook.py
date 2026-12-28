@@ -8,7 +8,7 @@ from typing import Any
 
 from pyremu.basic_types import AddrRange
 from pyremu.lib import defs_gen
-from pyremu.nexus.parts import FfiParts
+from pyremu.nexus.parts import AnyValues, FfiParts
 
 FFI_HOOK_KIND_TRACE = 1
 
@@ -17,7 +17,7 @@ class HookContextBuilder:
     """按需构造通用钩子上下文及其后备缓冲区的构建器."""
 
     def __init__(self) -> None:
-        self._trace: tuple[Any, ...] | None = None
+        self._trace: AnyValues | None = None
 
     def set_trace(
         self,

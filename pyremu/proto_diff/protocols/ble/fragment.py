@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pyremu.proto_diff.ops import FragmentReassembler
 from pyremu.proto_diff.protocols.ble.consts import (
-    HCI_ACL_HEADER_LEN,
     HCI_ACL_PACKET,
     L2CAP_HEADER_LEN,
 )
-from pyremu.proto_diff.reasm_pack import FragmentReassembler
-from pyremu.utils.type_aux.byte_seq import read_le16
+from pyremu.proto_diff.protocols.schema import parse_named_layer
 
 _MAX_L2CAP_LENGTH = 1 << 20
 
@@ -43,26 +42,42 @@ class L2capReassembler:
         if chunk is None:
             return None
         handle, packet_boundary, data = chunk
-        is_start = packet_boundary in (0, 2)
-        if is_start:
-            assembly = _Assembly(
-                FragmentReassembler(
-                    max_size=_MAX_L2CAP_LENGTH,
-                    overlap="overwrite",
-                )
-            )
-            self._assemblies[handle] = assembly
-        else:
-            assembly = self._assemblies.get(handle)
-            if assembly is None:
-                return None
+        assembly = self._assembly(handle, packet_boundary)
+        if assembly is None:
+            return None
         assembly.reassembler.add(assembly.offset, data)
         assembly.offset += len(data)
         prefix, _next = assembly.reassembler.assemble_prefix()
+        return self._complete(handle, prefix)
+
+    def _assembly(
+        self,
+        handle: int,
+        packet_boundary: int,
+    ) -> _Assembly | None:
+        if packet_boundary not in (0, 2):
+            return self._assemblies.get(handle)
+        assembly = _Assembly(
+            FragmentReassembler(
+                max_size=_MAX_L2CAP_LENGTH,
+                overlap="overwrite",
+            )
+        )
+        self._assemblies[handle] = assembly
+        return assembly
+
+    def _complete(
+        self,
+        handle: int,
+        prefix: bytes,
+    ) -> L2capMessage | None:
         if len(prefix) < L2CAP_HEADER_LEN:
             return None
-        payload_length = read_le16(prefix, 0)
-        total_length = L2CAP_HEADER_LEN + payload_length
+        values, _status = parse_named_layer("l2cap", prefix, 0, len(prefix))
+        if values is None:
+            return None
+        offset = values["payload_offset"]
+        total_length = offset + int(values["length"])
         if total_length > _MAX_L2CAP_LENGTH:
             self._assemblies.pop(handle, None)
             return None
@@ -72,24 +87,25 @@ class L2capReassembler:
         del self._assemblies[handle]
         return L2capMessage(
             handle=handle,
-            cid=read_le16(raw, 2),
-            payload=raw[L2CAP_HEADER_LEN:],
+            cid=values["cid"],
+            payload=raw[offset:],
             raw=raw,
         )
 
 
-def _parse_acl(frame: bytes) -> tuple[int, int, bytes] | None:
-    if len(frame) < 1 + HCI_ACL_HEADER_LEN:
+AclParts = tuple[int, int, bytes]
+
+
+def _parse_acl(frame: bytes) -> AclParts | None:
+    values, _status = parse_named_layer("hci", frame, 0, len(frame))
+    if values is None or values.get("packet_type") != HCI_ACL_PACKET:
         return None
-    if frame[0] != HCI_ACL_PACKET:
+    length = values["data_length"]
+    if values["payload_length"] != length:
         return None
-    handle_flags = read_le16(frame, 1)
-    data_length = read_le16(frame, 3)
-    start = 1 + HCI_ACL_HEADER_LEN
-    if len(frame) < start + data_length:
-        return None
+    offset = values["payload_offset"]
     return (
-        handle_flags & 0x0FFF,
-        (handle_flags >> 12) & 0x3,
-        frame[start : start + data_length],
+        values["handle"],
+        values["pb"],
+        frame[offset : offset + length],
     )

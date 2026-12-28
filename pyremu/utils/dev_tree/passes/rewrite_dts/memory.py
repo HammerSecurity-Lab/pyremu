@@ -13,6 +13,7 @@ from pyfdt.pyfdt import (
     FdtPropertyWords,
 )
 
+from pyremu.basic_types import IntPair
 from pyremu.crypto import secure_bytes
 from pyremu.utils.dev_tree.dtb.fdt_node import (
     cells_of_node,
@@ -62,7 +63,7 @@ class MemoryRewriter:
 
     def add_reserved_memory(
         self,
-        ranges: Sequence[tuple[int, int]],
+        ranges: Sequence[IntPair],
         addr_cells: int,
         size_cells: int,
     ) -> None:
@@ -100,7 +101,7 @@ class MemoryRewriter:
     def rewrite_chosen(
         self,
         bootargs: str | None,
-        initrd: tuple[int, int] | None,
+        initrd: IntPair | None,
     ) -> None:
         """把命令行、引导期熵种子与 initramfs 范围写入 /chosen."""
         node = child_node(self._root, "chosen")

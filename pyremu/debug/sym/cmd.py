@@ -12,11 +12,15 @@ from rich.table import Table
 from rich.text import Text
 
 from pyremu import configs_gen
-from pyremu.basic_types import Trie
+from pyremu.basic_types import IntStrPair, StrIntPair, Trie
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.sym import cmd_files, cmd_modules
 from pyremu.preload.binaries import ImageKind
 from pyremu.utils.type_aux.string import group_order
+
+NameAddress = StrIntPair
+NameAddresses = list[NameAddress]
+OrderKey = IntStrPair
 
 # 按前缀过滤的结果超过该条目数时改为列出下一级子组
 SYMBOL_SUBGROUP_THRESHOLD = 50
@@ -51,7 +55,7 @@ class SymCmdOps(SharedAttrs):
         rest = parts[1] if len(parts) > 1 else ""
 
         if not sub:
-            print_sym_help(self)
+            self._print_sym_help()
             return
         if sub == "chdir":
             cmd_files.sym_chdir(self, rest)
@@ -72,7 +76,7 @@ class SymCmdOps(SharedAttrs):
         elif sub == "list":
             self.cmd_symbols(rest)
         elif sub == "help":
-            print_sym_help(self)
+            self._print_sym_help()
         else:
             self._err(
                 f"未知 sym 子命令: {sub or '(空)'}; 输入 sym help 查看用法"
@@ -178,7 +182,7 @@ class SymCmdOps(SharedAttrs):
     def _filter_symbol_entries(
         syms: dict[str, int],
         filter_str: str,
-    ) -> list[tuple[str, int]]:
+    ) -> NameAddresses:
         """按前缀筛选固件符号, 按地址升序返回 (名称, 地址)."""
         lowered = filter_str.lower()
         entries = [
@@ -191,7 +195,7 @@ class SymCmdOps(SharedAttrs):
 
     def _print_symbol_subgroups(
         self,
-        entries: list[tuple[str, int]],
+        entries: NameAddresses,
         filter_str: str,
     ) -> None:
         """条目过多时按前缀的下一级字符分组."""
@@ -203,7 +207,7 @@ class SymCmdOps(SharedAttrs):
             )
             subgroups[next_key] = subgroups.get(next_key, 0) + 1
 
-        def _calc_order(x: str) -> tuple[int, str]:
+        def _calc_order(x: str) -> OrderKey:
             if not x:
                 return (5, x)
             last = x[-1].lower() if len(x) > prefix_len else x.lower()
@@ -233,7 +237,7 @@ class SymCmdOps(SharedAttrs):
 
     def _print_symbol_rows(
         self,
-        entries: list[tuple[str, int]],
+        entries: NameAddresses,
         filter_str: str,
     ) -> None:
         """逐个列出固件符号的地址与名称."""
@@ -245,33 +249,37 @@ class SymCmdOps(SharedAttrs):
             tbl.add_row(f"0x{addr:016x}", name)
         self._console.print(tbl)
 
-
-def print_sym_help(dbg) -> None:
-    """输出符号子命令总表与地址前缀的用法."""
-    dbg._console.print(Text("用法: sym <子命令> [参数]"))
-    dbg._console.print()
-    tbl = Table(box=None, show_header=False, pad_edge=False, expand=False)
-    tbl.add_column(style="cyan", no_wrap=True)
-    tbl.add_column()
-    for usage, desc in SYM_HELP_ROWS:
-        tbl.add_row(Text(f"  {usage}"), Text(desc))
-    dbg._console.print(tbl)
-    dbg._console.print()
-    dbg._console.print(
-        Text(
-            "地址前缀: pa:<addr> 为物理地址, va:<addr> 为虚拟地址;"
-            " 地址写作十六进制, 省略地址时按链接地址部署",
-            style="dim",
+    def _print_sym_help(self) -> None:
+        """输出符号子命令总表与地址前缀的用法."""
+        self._console.print(Text("用法: sym <子命令> [参数]"))
+        self._console.print()
+        tbl = Table(
+            box=None,
+            show_header=False,
+            pad_edge=False,
+            expand=False,
         )
-    )
-    dbg._console.print(Text(_kernel_addr_hint(dbg), style="dim"))
+        tbl.add_column(style="cyan", no_wrap=True)
+        tbl.add_column()
+        for usage, desc in SYM_HELP_ROWS:
+            tbl.add_row(Text(f"  {usage}"), Text(desc))
+        self._console.print(tbl)
+        self._console.print()
+        self._console.print(
+            Text(
+                "地址前缀: pa:<addr> 为物理地址, va:<addr> 为虚拟地址;"
+                " 地址写作十六进制, 省略地址时按链接地址部署",
+                style="dim",
+            )
+        )
+        self._console.print(Text(self._kernel_addr_hint(), style="dim"))
 
-
-def _kernel_addr_hint(dbg) -> str:
-    """按当前配置给出内核 Image 的预载地址."""
-    kernel_image = dbg._emu.get_image(ImageKind.KERNEL)
-    if kernel_image is None:
-        kernel_pa = dbg._emu.bus.ram_base + configs_gen.FW_RESERVED_MEM_SIZE
-    else:
-        kernel_pa = kernel_image.start
-    return f"推荐地址: 内核 vmlinux 用 pa:0x{kernel_pa:x} 加载"
+    def _kernel_addr_hint(self) -> str:
+        """按当前配置给出内核 Image 的预载地址."""
+        kernel_image = self._emu.get_image(ImageKind.KERNEL)
+        kernel_pa = (
+            configs_gen.KERNEL_LOAD_ADDR
+            if kernel_image is None
+            else kernel_image.start
+        )
+        return f"推荐地址: 内核 vmlinux 用 pa:0x{kernel_pa:x} 加载"

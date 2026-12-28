@@ -181,7 +181,7 @@ class TestLoadKernelSymbols:
         monkeypatch.setattr(sym.lookup, "parse_firmware", lambda *a, **k: image)
         dbg, _, _ = make_test_dbg_buffered(ram_size=RAM_SIZE)
         assert dbg.load_kernel_symbols(EXISTING_PATH) is True
-        expected_base = RAM_BASE + configs_gen.FW_RESERVED_MEM_SIZE
+        expected_base = configs_gen.KERNEL_LOAD_ADDR
         assert dbg._sym_load_offset == (
             (expected_base - 0x1000) & ((1 << 64) - 1)
         )

@@ -13,6 +13,22 @@ pub fn enclave_call_mem_alloc(chunk_nums: u64, attr: u64) -> (u64, u64) {
 	unsafe { ecall_3(ENCLAVE_EXT_ID, ENCLAVE_CALL_MEM_ALLOC, 0, chunk_nums, attr) }
 }
 
+/// 归还本飞地拥有的连续分区段, 仅用于释放装载完成后的载荷暂存分区.
+/// 返回 0 表示成功, 其余取值为 SBI 错误码.
+#[inline]
+pub fn enclave_call_mem_free(paddr: u64, partition_num: u64) -> u64 {
+	(unsafe {
+		ecall_3(
+			ENCLAVE_EXT_ID,
+			ENCLAVE_CALL_MEM_FREE,
+			paddr,
+			partition_num,
+			0,
+		)
+	})
+	.0
+}
+
 /// 设置 [paddr, paddr + partition_num * 2 MiB) 的类别。
 /// 区间须按 2 MiB 分区对齐并整体落在本飞地拥有的分区内。
 /// 返回 0 表示成功, 其余取值为 SBI 错误码。

@@ -8,23 +8,19 @@ fork 出的子进程继承, 也可作为 spawn 的参数交给子进程重新映
 
 from __future__ import annotations
 
-from pyremu.basic_types import SharedQueue, SharedQueueCodec
+from pyremu.basic_types import BYTES_CODEC, SharedQueue
 from pyremu.sock.errors import NetLinkError
 from pyremu.sock.net_link import MAX_LINK_FRAME, NetLink
 from pyremu.utils.wrapper import raise_as
 
 DEFAULT_CAPACITY = 1 << 20
 ROLES = ("tx", "rx")
-EndpointQueues = dict[str, tuple[SharedQueue[bytes], SharedQueue[bytes]]]
+QueuePair = tuple[SharedQueue[bytes], SharedQueue[bytes]]
+EndpointQueues = dict[str, QueuePair]
 
 
-def _id_fn(data: bytes) -> bytes:
-    return data
-
-
-def _queue(capacity: int) -> SharedQueue[bytes]:
-    codec = SharedQueueCodec[bytes](_id_fn, _id_fn)
-    return SharedQueue[bytes].create(capacity, codec=codec)
+def _frame_queue(capacity: int) -> SharedQueue[bytes]:
+    return SharedQueue[bytes].create(capacity, codec=BYTES_CODEC)
 
 
 class SharedNetLink(NetLink):
@@ -50,6 +46,13 @@ class SharedNetLink(NetLink):
             raise NetLinkError("link closed by peer")
         return frame
 
+    @property
+    def queued_bytes(self) -> int:
+        outgoing = (
+            0 if self._outgoing.is_closed else self._outgoing.pending_bytes
+        )
+        return outgoing + self._incoming.pending_bytes
+
     def close(self, timeout: float | None = None) -> None:
         """关闭两个方向, 使对端阻塞的接收返回."""
         self._outgoing.close(timeout)
@@ -70,9 +73,9 @@ class SharedFrameHub:
         cls,
         capacity: int = DEFAULT_CAPACITY,
     ) -> SharedFrameHub:
-        queues: dict[str, tuple[SharedQueue[bytes], SharedQueue[bytes]]] = {}
+        queues: EndpointQueues = {}
         for role in ROLES:
-            queues[role] = (_queue(capacity), _queue(capacity))
+            queues[role] = (_frame_queue(capacity), _frame_queue(capacity))
         return cls(queues)
 
     def endpoint_link(self, role: str) -> SharedNetLink:

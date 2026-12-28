@@ -9,12 +9,12 @@
 #include <linux/uaccess.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 /* 542: 提交批次. 成功时成员数写入 a0, 由 ioctl 返回值带回. */
 long tee_ioctl_batch_commit(unsigned long arg) {
-	struct tee_batch_token_args kargs;
+	struct tee_batch_id_args kargs;
 	struct sbiret ret;
 
 	if (copy_from_user(&kargs, (void __user *)arg, sizeof(kargs))) {
@@ -22,8 +22,7 @@ long tee_ioctl_batch_commit(unsigned long arg) {
 	}
 	ret = sbi_enclave_ecall_1(SBI_ENCLAVE_EXT_BATCH_COMMIT, kargs.batch_id);
 	if ((long)ret.error < 0) {
-		pr_err("tee_enclave: BATCH_COMMIT(542) failed, error=%ld\n", ret.error);
-		return sbi_err_to_errno((long)ret.error);
+		return tee_sbi_error("BATCH_COMMIT(542)", (long)ret.error);
 	}
 	return (long)ret.error;
 }

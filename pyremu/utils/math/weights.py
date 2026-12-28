@@ -6,8 +6,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 import random
 
+from pyremu.basic_types import FloatValues
 
-def normalize_weights(weights: Sequence[float]) -> tuple[float, ...]:
+
+def normalize_weights(weights: Sequence[float]) -> FloatValues:
     """把权重按总和归一化为概率; 负权重按 0 处理, 总和非正时返回全零."""
     values = tuple(max(0.0, float(weight)) for weight in weights)
     total = sum(values)
@@ -20,7 +22,7 @@ def walk_weights(
     weights: Sequence[float],
     step: float,
     rng: random.Random,
-) -> tuple[float, ...]:
+) -> FloatValues:
     """给每个权重加上 [-step, step] 的均匀增量并将下限截断为零."""
     return tuple(
         max(0.0, weight + rng.uniform(-step, step)) for weight in weights

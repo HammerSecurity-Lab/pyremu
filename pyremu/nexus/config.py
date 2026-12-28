@@ -13,6 +13,10 @@ from pyremu.nexus.mem import RomInfo
 from pyremu.nexus.parts import NativeDeviceOps
 from pyremu.nexus.peripheral.types import UartInfo, VirtIOInfo
 
+DevAddrRanges = tuple["DevAddrRange", ...]
+NativeDeviceOpsList = tuple[NativeDeviceOps, ...]
+VirtIOInfos = tuple[VirtIOInfo, ...]
+
 
 @dataclass(slots=True)
 class DevAddrRange:
@@ -26,11 +30,11 @@ class DevAddrRange:
 class DeviceRunConfig:
     """设备分组: 设备窗口、引导只读存储器、UART、virtio、PLIC 与看门狗超时."""
 
-    windows: tuple[DevAddrRange, ...] = ()
+    windows: DevAddrRanges = ()
     rom: RomInfo | None = None
     uart: UartInfo | None = None
     # 按登记顺序补充的设备: 每项自行给出类别、上下文与导出的 FFI 接口.
-    native_ops: tuple[NativeDeviceOps, ...] = ()
-    virtio: tuple[VirtIOInfo, ...] = ()
+    native_ops: NativeDeviceOpsList = ()
+    virtio: VirtIOInfos = ()
     plic: PlicInfo | None = None
     watchdog_timeout_ns: int = 0  # 时钟源超时时间 (纳秒); 0 = 禁用

@@ -27,6 +27,8 @@ from pyremu.sock.frame.layout import (
     VERSION,
 )
 
+DecodedFrame = tuple[Frame, int]
+
 
 class FrameError(SockError):
     """帧头非法、校验失败或载荷超出上限."""
@@ -59,7 +61,7 @@ def encode_frame(
 def decode_frame(
     data: bytes | bytearray | memoryview,
     max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
-) -> tuple[Frame, int] | None:
+) -> DecodedFrame | None:
     """解码缓冲区开头的第一个帧.
 
     返回帧与它占用的字节数; 数据不足一帧时返回 None, 不修改调用方的

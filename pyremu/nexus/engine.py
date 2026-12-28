@@ -80,7 +80,10 @@ def kick_harts() -> None:
         lib.native_kick_harts()
 
 
-def run_parallel(cfg: RunConfig) -> tuple[defs_gen.FfiVirtIoCtx, ...]:
+VirtIoCtxs = tuple[defs_gen.FfiVirtIoCtx, ...]
+
+
+def run_parallel(cfg: RunConfig) -> VirtIoCtxs:
     lib = loaded_lib()
     if lib is None:
         return ()

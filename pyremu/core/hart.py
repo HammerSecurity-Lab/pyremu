@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 import weakref
 
+from pyremu.basic_types import IntPair
 from pyremu.configs_gen import ISA, PMP_ENTRIES, TLB_ENTRIES
 from pyremu.core.mem_check_aux import MemoryAccessOps
 from pyremu.core.priv_defs import RiscvMode
@@ -350,9 +351,7 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self._pmpsplit_val = int(state["pmpsplit"])
         self._waiting = bool(state["waiting"])
         self._wfi_woken = bool(state["wfi_woken"])
-        self._total_instrs = int(state["total_instrs"])
-        self._instret_last_total = self._total_instrs
-        self._instret_suppress = False
+        self.restore_total_instrs(int(state["total_instrs"]))
         self._stip_deadline = int(state["stip_deadline"])
         self._mtip_deadline = int(state["mtip_deadline"])
         self._software_seip = int(state["software_seip"])
@@ -366,6 +365,12 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self._imsic_pre_s_eip = None
         self.itlb.flush_all()
         self.dtlb.flush_all()
+
+    def restore_total_instrs(self, total_instrs: int) -> None:
+        """恢复指令总数并重置 minstret 同步状态."""
+        self._total_instrs = total_instrs
+        self._instret_last_total = total_instrs
+        self._instret_suppress = False
 
     def read_gpr(self, reg_id: int) -> int:
         return self.gprs[reg_id & 0x1F]
@@ -453,11 +458,11 @@ class HartWithRegs(MemoryAccessOps, TrapOps):
         self._all_harts = HartGroup(harts)
 
     @property
-    def speedup_itlb_counts(self) -> tuple[int, int]:
+    def speedup_itlb_counts(self) -> IntPair:
         """指令 TLB 的 (命中次数, 未命中次数): 由加速执行引擎累计."""
         return self._speedup_itlb_hits, self._speedup_itlb_misses
 
     @property
-    def speedup_dtlb_counts(self) -> tuple[int, int]:
+    def speedup_dtlb_counts(self) -> IntPair:
         """数据 TLB 的 (命中次数, 未命中次数): 由加速执行引擎累计."""
         return self._speedup_dtlb_hits, self._speedup_dtlb_misses

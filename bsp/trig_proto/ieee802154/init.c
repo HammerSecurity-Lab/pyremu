@@ -285,7 +285,6 @@ int main(void) {
 		);
 	}
 	result_sync();
-	sync();
 	reboot(LINUX_REBOOT_CMD_POWER_OFF);
 	for (;;) {
 		pause();

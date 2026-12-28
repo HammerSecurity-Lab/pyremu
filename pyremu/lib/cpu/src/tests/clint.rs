@@ -1,7 +1,7 @@
 //! CLINT 的单元测试.
 
 use crate::interrupt::clint::*;
-use crate::shared::{IrqCtx, MSIP_PENDING_STRIDE};
+use crate::interrupt::{IrqCtx, MSIP_PENDING_STRIDE};
 use crate::state::HartState;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -21,15 +21,15 @@ fn msip_pending_slots_are_distinct_and_addressed_consistently() {
 		(0..NUM_HARTS).map(|_| AtomicU64::new(0)).collect();
 	let msip: Vec<AtomicU8> = (0..NUM_HARTS).map(|_| AtomicU8::new(0)).collect();
 
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp.as_ptr(),
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: msip.as_ptr(),
 			harts_num: NUM_HARTS as u32,
 			msip_pending: Cell::new(slots.as_ptr()),
@@ -41,7 +41,7 @@ fn msip_pending_slots_are_distinct_and_addressed_consistently() {
 	// 相距 64 字节且互不相同。
 	let mut seen = Vec::new();
 	for hid in 0..NUM_HARTS {
-		let addr = clint.msip_pending_slot(hid) as usize;
+		let addr = irq.msip_pending_slot(hid) as usize;
 		let base = slots.as_ptr() as usize;
 		assert_eq!(
 			addr - base,
@@ -56,11 +56,11 @@ fn msip_pending_slots_are_distinct_and_addressed_consistently() {
 	}
 
 	// 向 hart 2 发送 IPI 后, 只有 hart 2 的 mip.MSIP 应被置位。
-	clint_write_msip_concurrent(&clint, 2, 1);
+	clint_write_msip_concurrent(&irq, 2, 1);
 	for hid in 0..NUM_HARTS {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = hid as u64;
-		sync_msip(&mut state, &clint);
+		sync_msip(&mut state, &irq);
 		let msip_set = state.mip.load(Ordering::Acquire) & (1 << 3);
 		if hid == 2 {
 			assert_eq!(msip_set, 1 << 3, "hart 2 必须读到发往自己的 IPI 边沿");
@@ -83,15 +83,15 @@ fn sync_msip_sets_mip_on_level_high() {
 	let mtime = std::sync::atomic::AtomicU64::new(0);
 	let mtimecmp = std::sync::atomic::AtomicU64::new(0);
 
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip_byte as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -103,7 +103,7 @@ fn sync_msip_sets_mip_on_level_high() {
 	assert_eq!(msip_byte.load(Ordering::Relaxed) & 1, 1);
 	assert_eq!(state.mip.load(Ordering::Acquire) & (1 << 3), 0);
 
-	sync_msip(&mut state, &clint);
+	sync_msip(&mut state, &irq);
 
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & (1 << 3),
@@ -130,15 +130,15 @@ fn sync_msip_clears_mip_when_level_zero() {
 	let mtime = std::sync::atomic::AtomicU64::new(0);
 	let mtimecmp = std::sync::atomic::AtomicU64::new(0);
 
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip_byte as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -147,7 +147,7 @@ fn sync_msip_clears_mip_when_level_zero() {
 		},
 	};
 
-	sync_msip(&mut state, &clint);
+	sync_msip(&mut state, &irq);
 
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & (1 << 3),
@@ -171,15 +171,15 @@ fn sync_msip_edge_with_level_zero_does_not_leave_msip_set() {
 	let mtime = std::sync::atomic::AtomicU64::new(0);
 	let mtimecmp = std::sync::atomic::AtomicU64::new(0);
 
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip_byte as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: Cell::new(slots.as_ptr()),
@@ -188,12 +188,12 @@ fn sync_msip_edge_with_level_zero_does_not_leave_msip_set() {
 		},
 	};
 
-	clint_write_msip_concurrent(&clint, 0, 1);
+	clint_write_msip_concurrent(&irq, 0, 1);
 	msip_byte.store(0, Ordering::Release);
 	// 接收方清除电平的同时丢弃边沿.
 	slots[0].store(0, Ordering::Release);
 
-	sync_msip(&mut state, &clint);
+	sync_msip(&mut state, &irq);
 
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & (1 << 3),
@@ -201,7 +201,7 @@ fn sync_msip_edge_with_level_zero_does_not_leave_msip_set() {
 		"CLINT 电平为 0 时边沿通道不得单独置位 mip.MSIP"
 	);
 	assert_eq!(
-		(unsafe { &*clint.msip_pending_slot(0) }).load(Ordering::Acquire),
+		(unsafe { &*irq.msip_pending_slot(0) }).load(Ordering::Acquire),
 		0,
 		"边沿位在本次同步中已被取走"
 	);
@@ -214,21 +214,21 @@ fn sync_msip_edge_with_level_zero_does_not_leave_msip_set() {
 fn sync_mtip_sets_stip_at_deadline_boundary() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
 	state.mhartid = 0;
-	state.stimecmp = 100;
+	state.timer.stimecmp = 100;
 
 	let mtime = AtomicU64::new(100); // mtime 等于 stimecmp, 恰在截止时刻
 	let mtimecmp = AtomicU64::new(0); // MTIP 必须保持清除
 	let msip = AtomicU8::new(0);
 
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -237,7 +237,7 @@ fn sync_mtip_sets_stip_at_deadline_boundary() {
 		},
 	};
 
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & (1 << 5),
@@ -268,15 +268,15 @@ fn stimecmp_deadline_decouples_from_cross_hart_mtime_inflation() {
 	let mtimecmp = AtomicU64::new(0);
 	let msip = AtomicU8::new(0);
 
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp as *const AtomicU64,
 			timebase_hz: 10_000_000,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -285,10 +285,10 @@ fn stimecmp_deadline_decouples_from_cross_hart_mtime_inflation() {
 		},
 	};
 
-	state.stimecmp = 5100;
+	state.timer.stimecmp = 5100;
 	write_stimecmp(&mut state, 5000, 5100, 10_000_000);
 	assert_eq!(
-		state.stip_deadline,
+		state.timer.stip_deadline,
 		1000 + 500,
 		"deadline 固定到写入时刻 own 指令计数空间"
 	);
@@ -299,7 +299,7 @@ fn stimecmp_deadline_decouples_from_cross_hart_mtime_inflation() {
 	);
 
 	mtime.store(5150, Ordering::Release);
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & (1 << 5),
 		0,
@@ -308,7 +308,7 @@ fn stimecmp_deadline_decouples_from_cross_hart_mtime_inflation() {
 
 	// 本 hart 再执行 500 条指令到达截止时刻, 此时才设置.
 	state.total_instrs = 1500;
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & (1 << 5),
 		1 << 5,
@@ -334,15 +334,15 @@ fn mtimecmp_cross_hart_write_arms_target_deadline_not_shared_compare() {
 	let mtimecmp = [AtomicU64::new(0), AtomicU64::new(0)];
 	let msip = AtomicU8::new(0);
 
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: &mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp.as_ptr(),
 			timebase_hz: 10_000_000,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip as *const AtomicU8,
 			harts_num: 2,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -354,11 +354,11 @@ fn mtimecmp_cross_hart_write_arms_target_deadline_not_shared_compare() {
 	// hart A 写 hart B 的 mtimecmp=7200: 距当前共享 mtime=7000 还有 200 ticks, 换算为
 	// 1000 条指令. 与真实 CLINT MMIO 写路径一致: 先存 mtimecmp 值, 该值是共享比较的
 	// 读取源, 再设定截止时刻. 旧实现读到 mtimecmp=7200 后, 在 mtime=7300 时会提前置位.
-	(unsafe { &*clint.timer.mtimecmp.add(1) }).store(7200, Ordering::Release);
-	write_mtimecmp_for_target(&clint, 1, 7200);
+	(unsafe { &*irq.timer.mtimecmp.add(1) }).store(7200, Ordering::Release);
+	write_mtimecmp_for_target(&irq, 1, 7200);
 	let b = &mut states[1];
 	assert_eq!(
-		b.mtip_deadline,
+		b.timer.mtip_deadline,
 		2000 + 1000,
 		"跨 hart 写入按目标 own 指令计数设定 deadline"
 	);
@@ -371,7 +371,7 @@ fn mtimecmp_cross_hart_write_arms_target_deadline_not_shared_compare() {
 	// A 经 fetch_max 把共享 mtime 推进到 7300, 越过 mtimecmp=7200, 即旧实现的触发
 	// 条件; B 未推进指令.
 	mtime.store(7300, Ordering::Release);
-	sync_mtip(b, &clint);
+	sync_mtip(b, &irq);
 	assert_eq!(
 		b.mip.load(Ordering::Acquire) & (1 << 7),
 		0,
@@ -380,7 +380,7 @@ fn mtimecmp_cross_hart_write_arms_target_deadline_not_shared_compare() {
 
 	// B 再执行 1000 条指令到达截止时刻, 此时才置位.
 	b.total_instrs = 3000;
-	sync_mtip(b, &clint);
+	sync_mtip(b, &irq);
 	assert_eq!(
 		b.mip.load(Ordering::Acquire) & (1 << 7),
 		1 << 7,
@@ -391,15 +391,15 @@ fn mtimecmp_cross_hart_write_arms_target_deadline_not_shared_compare() {
 /// 构造单 hart 的 CLINT 上下文, 共享 mtime 与 mtimecmp 由调用方持有.
 fn clint_with(mtime: &AtomicU64, mtimecmp: &AtomicU64) -> (IrqCtx, AtomicU8) {
 	let msip = AtomicU8::new(0);
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp as *const AtomicU64,
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -407,7 +407,7 @@ fn clint_with(mtime: &AtomicU64, mtimecmp: &AtomicU64) -> (IrqCtx, AtomicU8) {
 			hart_states: Cell::new(std::ptr::null()),
 		},
 	};
-	(clint, msip)
+	(irq, msip)
 }
 
 /// MTIP 与 STIP 已置位后, 比较值变为不成立时必须在同一次 ``sync_mtip`` 中清除.
@@ -427,12 +427,12 @@ fn sync_mtip_clears_already_set_timer_bits_when_condition_clears() {
 
 	let mtime = AtomicU64::new(100);
 	let mtimecmp = AtomicU64::new(200);
-	let (clint, _msip) = clint_with(&mtime, &mtimecmp);
+	let (irq, _msip) = clint_with(&mtime, &mtimecmp);
 
 	// 比较值已设定为 200, 共享 mtime 为 100 未越过比较值: 两位必须清除.
-	state.stimecmp = 200;
-	state.waiting = 0;
-	sync_mtip(&mut state, &clint);
+	state.timer.stimecmp = 200;
+	state.exec.waiting = 0;
+	sync_mtip(&mut state, &irq);
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & ((1 << 7) | (1 << 5)),
 		0,
@@ -441,7 +441,7 @@ fn sync_mtip_clears_already_set_timer_bits_when_condition_clears() {
 
 	// 越过比较值: 两位必须置位.
 	mtime.store(200, Ordering::Release);
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & ((1 << 7) | (1 << 5)),
 		(1 << 7) | (1 << 5),
@@ -450,9 +450,9 @@ fn sync_mtip_clears_already_set_timer_bits_when_condition_clears() {
 
 	// 比较值未设定, 即取值为 0: MTIP 必须清除, 且该路径不读取共享 mtime;
 	// STIP 此时由 M 模式软件写入维护, 本函数不改动该位.
-	state.stimecmp = 0;
+	state.timer.stimecmp = 0;
 	mtimecmp.store(0, Ordering::Release);
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	let mip = state.mip.load(Ordering::Acquire);
 	assert_eq!(mip & (1 << 7), 0, "比较值未设定时必须清除已置位的 MTIP");
 	assert_ne!(mip & (1 << 5), 0, "stimecmp 为 0 时必须保留 mip.STIP");
@@ -469,21 +469,21 @@ fn sync_mtip_preserves_software_stip_when_sstc_unused() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
 	state.mhartid = 0;
 	state.mip.fetch_or(1 << 5, Ordering::AcqRel);
-	state.stimecmp = 0;
+	state.timer.stimecmp = 0;
 
 	let mtime = AtomicU64::new(100);
 	let mtimecmp = AtomicU64::new(200);
-	let (clint, _msip) = clint_with(&mtime, &mtimecmp);
+	let (irq, _msip) = clint_with(&mtime, &mtimecmp);
 
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	assert_ne!(
 		state.mip.load(Ordering::Acquire) & (1 << 5),
 		0,
 		"活跃 hart 的同步不得清除软件写入的 STIP"
 	);
 
-	state.waiting = 1;
-	sync_mtip(&mut state, &clint);
+	state.exec.waiting = 1;
+	sync_mtip(&mut state, &irq);
 	assert_ne!(
 		state.mip.load(Ordering::Acquire) & (1 << 5),
 		0,
@@ -498,14 +498,14 @@ fn clint_10mhz<'a>(
 	msip: &'a AtomicU8,
 ) -> IrqCtx {
 	IrqCtx {
-		timer: crate::shared::TimerCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x2000000,
 			mtime: mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp as *const AtomicU64,
 			timebase_hz: 10_000_000,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: msip as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -529,28 +529,28 @@ fn mtip_not_set_when_shared_mtime_lags_deadline() {
 	state.total_instrs = 1000;
 	state.mie = 1 << 7;
 	// 写 mtimecmp=5100 时 mtime=5000, 相差 100 tick 即 500 条指令。
-	state.mtip_deadline = 1000;
+	state.timer.mtip_deadline = 1000;
 
 	let mtime = AtomicU64::new(5000);
 	let mtimecmp = AtomicU64::new(5100);
 	let msip = AtomicU8::new(0);
-	let clint = clint_10mhz(&mtime, &mtimecmp, &msip);
+	let irq = clint_10mhz(&mtime, &mtimecmp, &msip);
 
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & (1 << 7),
 		0,
 		"共享 mtime 未越过 mtimecmp 时不得置位 MTIP"
 	);
 	assert_eq!(
-		state.mtip_deadline,
+		state.timer.mtip_deadline,
 		1000 + 500,
 		"未到期时按剩余差值以本 hart 指令计数重设 deadline"
 	);
 
 	state.total_instrs = 1500;
 	mtime.store(5100, Ordering::Release);
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	assert_ne!(
 		state.mip.load(Ordering::Acquire) & (1 << 7),
 		0,
@@ -571,26 +571,26 @@ fn mtip_cleared_when_bit_carried_in_before_deadline() {
 	state.total_instrs = 1000;
 	state.mie = 1 << 7;
 	state.mip.store(1 << 7, Ordering::Release);
-	state.mtip_deadline = 1500;
+	state.timer.mtip_deadline = 1500;
 
 	let mtime = AtomicU64::new(5000);
 	let mtimecmp = AtomicU64::new(5100);
 	let msip = AtomicU8::new(0);
-	let clint = clint_10mhz(&mtime, &mtimecmp, &msip);
+	let irq = clint_10mhz(&mtime, &mtimecmp, &msip);
 
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	assert_eq!(
 		state.mip.load(Ordering::Acquire) & (1 << 7),
 		0,
 		"共享 mtime 未越过 mtimecmp 时, 带入的 MTIP 必须清除"
 	);
-	assert_eq!(state.mtip_deadline, 1500, "未到期时不改动 deadline");
+	assert_eq!(state.timer.mtip_deadline, 1500, "未到期时不改动 deadline");
 
 	// 同一 hart 的指令计数仍在 deadline 之前, 但 mtime 已越过 mtimecmp:
 	// 带入的位反映真实到期状态, 保留。
 	state.mip.store(1 << 7, Ordering::Release);
 	mtime.store(5100, Ordering::Release);
-	sync_mtip(&mut state, &clint);
+	sync_mtip(&mut state, &irq);
 	assert_ne!(
 		state.mip.load(Ordering::Acquire) & (1 << 7),
 		0,
@@ -609,16 +609,16 @@ fn mtimecmp_partial_write_keeps_untouched_bytes() {
 	let mtime = AtomicU64::new(5000);
 	let mtimecmp = AtomicU64::new(0x0000_0000_cff1_5000);
 	let msip = AtomicU8::new(0);
-	let clint = clint_10mhz(&mtime, &mtimecmp, &msip);
+	let irq = clint_10mhz(&mtime, &mtimecmp, &msip);
 
 	// 高字写入 7, 低字保持原值。4 字节存储只取源寄存器低 32 位。
 	try_handle_clint_concurrent(
-		clint.timer.base + 0x4004,
+		irq.timer.base + 0x4004,
 		true,
 		0xffff_ffff_0000_0007,
 		4,
 		&mut state,
-		&clint,
+		&irq,
 	);
 	assert_eq!(
 		mtimecmp.load(Ordering::Acquire),
@@ -628,12 +628,12 @@ fn mtimecmp_partial_write_keeps_untouched_bytes() {
 
 	// 低字写入, 高 32 位的取值不参与写入。
 	try_handle_clint_concurrent(
-		clint.timer.base + 0x4000,
+		irq.timer.base + 0x4000,
 		true,
 		0xffff_ffff_dead_beef,
 		4,
 		&mut state,
-		&clint,
+		&irq,
 	);
 	assert_eq!(
 		mtimecmp.load(Ordering::Acquire),
@@ -649,40 +649,40 @@ fn mtimecmp_partial_read_returns_addressed_bytes() {
 	let mtime = AtomicU64::new(5000);
 	let mtimecmp = AtomicU64::new(0x1234_5678_9abc_def0);
 	let msip = AtomicU8::new(0);
-	let clint = clint_10mhz(&mtime, &mtimecmp, &msip);
+	let irq = clint_10mhz(&mtime, &mtimecmp, &msip);
 
 	assert_eq!(
 		try_handle_clint_concurrent(
-			clint.timer.base + 0x4000,
+			irq.timer.base + 0x4000,
 			false,
 			0,
 			4,
 			&mut state,
-			&clint
+			&irq
 		),
 		Some(0x9abc_def0),
 		"低字读出第 0 至 31 位"
 	);
 	assert_eq!(
 		try_handle_clint_concurrent(
-			clint.timer.base + 0x4004,
+			irq.timer.base + 0x4004,
 			false,
 			0,
 			4,
 			&mut state,
-			&clint
+			&irq
 		),
 		Some(0x1234_5678),
 		"高字读出第 32 至 63 位"
 	);
 	assert_eq!(
 		try_handle_clint_concurrent(
-			clint.timer.base + 0x4002,
+			irq.timer.base + 0x4002,
 			false,
 			0,
 			2,
 			&mut state,
-			&clint
+			&irq
 		),
 		Some(0x9abc),
 		"偏移 2 起读出 2 字节"
@@ -706,15 +706,15 @@ fn clint_mmio_msip_write_and_clear_update_pending_and_mip() {
 			state
 		})
 		.collect();
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0x200_0000,
 			mtime: &mtime as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: mtimecmp.as_ptr(),
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: msip.as_ptr(),
 			harts_num: 2,
 			msip_pending: Cell::new(slots.as_ptr()),
@@ -725,13 +725,13 @@ fn clint_mmio_msip_write_and_clear_update_pending_and_mip() {
 	let mut dummy: HartState = unsafe { std::mem::zeroed() };
 
 	assert_eq!(
-		try_handle_clint_concurrent(0x200_0004, true, 1, 4, &mut dummy, &clint),
+		try_handle_clint_concurrent(0x200_0004, true, 1, 4, &mut dummy, &irq),
 		Some(0)
 	);
 	let raw = msip[1].load(Ordering::Acquire);
 	assert_eq!(raw & 1, 1, "写 MSIP 应置位目标电平");
 	assert_eq!(raw >> 1, 1, "电平由 0 变 1 应记录一次边沿");
-	let slot = clint.msip_pending_slot(1);
+	let slot = irq.msip_pending_slot(1);
 	assert_eq!(
 		unsafe { &*slot }.load(Ordering::Acquire) & (1 << 3),
 		1 << 3,
@@ -739,7 +739,7 @@ fn clint_mmio_msip_write_and_clear_update_pending_and_mip() {
 	);
 	let mut target: HartState = unsafe { std::mem::zeroed() };
 	target.mhartid = 1;
-	sync_msip(&mut target, &clint);
+	sync_msip(&mut target, &irq);
 	assert_eq!(
 		target.mip.load(Ordering::Acquire) & (1 << 3),
 		1 << 3,
@@ -748,7 +748,7 @@ fn clint_mmio_msip_write_and_clear_update_pending_and_mip() {
 
 	states[1].mip.fetch_or(1 << 3, Ordering::AcqRel);
 	assert_eq!(
-		try_handle_clint_concurrent(0x200_0004, true, 0, 4, &mut dummy, &clint),
+		try_handle_clint_concurrent(0x200_0004, true, 0, 4, &mut dummy, &irq),
 		Some(0)
 	);
 	assert_eq!(

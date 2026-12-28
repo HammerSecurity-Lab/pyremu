@@ -12,13 +12,14 @@ import sys
 from loguru import logger
 
 from pyremu import configs_gen
-from pyremu.debug.cli.context import BootContext
+from pyremu.debug.cli.context import BootContext, PreloadInfo
 from pyremu.debug.cli.images import ImageLoader
 from pyremu.emulator import Emulator
 from pyremu.peripheral.consts import VIRTIO_MMIO_SIZE
 from pyremu.platform import PlatformConfig
 from pyremu.preload import Preloader
 from pyremu.utils import dev_tree
+from pyremu.utils.dev_tree.passes.walk_dts import DtDeviceNodes
 from pyremu.utils.parse_bin import FirmwareImage
 from pyremu.utils.type_aux.string import fmt_size
 
@@ -120,23 +121,36 @@ class BootLoader:
         cls,
         cfg: PlatformConfig,
         chip: dev_tree.ChipDt,
-    ) -> tuple[dev_tree.DtDeviceNode, ...]:
+    ) -> DtDeviceNodes:
         """本次启动要补充到设备树中的设备节点.
 
         芯片树中没有块设备节点而模拟器注册了块设备时, 补充一个
         virtio-mmio 节点, 使受调试程序能在树中找到它. 树中已声明该设备或
         本次启动没有启用块设备时为空.
         """
-        if (
-            chip.periph.virtio_blk is not None
-            or not cfg.periph.virtio_blk_base
-            or cfg.disk_image is None
-        ):
+        if chip.periph.virtio_blk is not None:
             return ()
-        region = dev_tree.DtRegion(cfg.periph.virtio_blk_base, VIRTIO_MMIO_SIZE)
-        return (
-            cls.VIRTIO_BLK_DEVICE.placed(region, cfg.periph.virtio_blk_irq),
-        )
+        devices: list[dev_tree.DtDeviceNode] = []
+        entries_fn = getattr(cfg.periph, "virtio_blk_entries", None)
+        if entries_fn is not None:
+            entries = entries_fn()
+        else:
+            entries = (
+                (
+                    0,
+                    "virtio_blk",
+                    cfg.periph.virtio_blk_base,
+                    cfg.periph.virtio_blk_irq,
+                    "",
+                ),
+            )
+        for index, _name, base, irq, image in entries:
+            image_path = cfg.disk_image if index == 0 else image
+            if not base or not image_path:
+                continue
+            region = dev_tree.DtRegion(base, VIRTIO_MMIO_SIZE)
+            devices.append(cls.VIRTIO_BLK_DEVICE.placed(region, irq))
+        return tuple(devices)
 
     @classmethod
     def load_chip_fdt(
@@ -175,7 +189,7 @@ class BootLoader:
         cls,
         emu: Emulator,
         ns: argparse.Namespace,
-    ) -> list[tuple[int, int]]:
+    ) -> PreloadInfo:
         """预加载全部载荷, 返回 (入口地址, 占用字节数) 的列表.
 
         未给出 --preload 时返回空列表. 每项各自携带路径、地址与占用尺寸;
@@ -185,7 +199,7 @@ class BootLoader:
         if not specs:
             return []
         preloader = Preloader(emu)
-        preload_info: list[tuple[int, int]] = []
+        preload_info: PreloadInfo = []
         for spec in specs:
             path = Path(spec.path)
             if not path.is_file():

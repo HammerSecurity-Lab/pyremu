@@ -14,6 +14,7 @@ import os
 import textwrap
 from typing import Any, NoReturn, Optional, TYPE_CHECKING
 
+from pyremu.basic_types import StrIntPair
 from pyremu.utils.dev_tree.dts.tokens import nodename_chars
 
 if TYPE_CHECKING:
@@ -412,7 +413,7 @@ class Property:
         self.offset_labels: dict[str, int] = {}
         self.node: Node = node
 
-        self._label_offset_lst: list[tuple[str, int]] = []
+        self._label_offset_lst: list[StrIntPair] = []
 
         # A list of [offset, label, type] lists (sorted by offset),
         # giving the locations of references within the value. 'type'

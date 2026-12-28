@@ -1,7 +1,11 @@
 # SPDX-LICENSE-IDENTIFIER: MIT
 """平台设备的中断源编号."""
 
+from collections.abc import Callable
 from enum import auto, IntEnum
+
+IrqSinkRoute = tuple[int, Callable[[int, bool], None]]
+IrqRoute = tuple[object | None, int]
 
 
 class IrqSource(IntEnum):

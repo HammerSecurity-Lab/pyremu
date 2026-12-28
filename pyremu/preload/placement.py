@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pyremu.basic_types import AddrRange
-from pyremu.preload.binaries import ImageKind
+from pyremu.preload.binaries import ImageKinds
 from pyremu.utils.math.algo.intervals import find_overlap
 
 if TYPE_CHECKING:
@@ -36,7 +36,7 @@ class Placement:
     start: int
     size: int
     label: str
-    ignored_kinds: tuple[ImageKind, ...] = ()
+    ignored_kinds: ImageKinds = ()
 
     @property
     def end(self) -> int:

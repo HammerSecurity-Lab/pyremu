@@ -82,10 +82,7 @@ struct shared_ctl {
 
 //避免 libcioctl 包装的 int 截断.
 
-
 /* 飞地交还 Host 时的状态, 取自 enum tee_run_state. 仅在 ENTER 成功时有意义. */
-
-
 
 /* 等计数器到达 target, 超时返回 -1. */
 static int wait_until(
@@ -118,7 +115,7 @@ static int do_create(
 		.payload_ptr  = (uint64_t)(uintptr_t)payload,
 		.payload_size = (uint64_t)payload_size,
 		/* 并发期间载荷输出会交织, 由本进程在结束时报告结果. */
-		.flags		  = TEE_CREATE_FLAG_QUIET_CONSOLE,
+		.flags = TEE_CREATE_FLAG_QUIET_CONSOLE,
 	};
 	long rc = host_tee_create(fd, &args);
 
@@ -137,7 +134,7 @@ static int do_enter(
 	uint64_t token,
 	long *out_run_state
 ) {
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = token,
 		.max_seconds = 0,
@@ -158,7 +155,7 @@ static int do_resume(
 	uint64_t enclave_id,
 	uint64_t token
 ) {
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = token,
 		.max_seconds = 0,
@@ -198,8 +195,6 @@ static void child_main(
 	uint64_t token
 ) {
 	struct child_record *rec = &ctl->rec[idx];
-	char buf[64]			 = {0};
-	char buf2[64]			 = {0};
 	int fd					 = -1;
 	uint8_t *payload		 = NULL;
 	size_t payload_size		 = 0;
@@ -227,8 +222,8 @@ static void child_main(
 
 	fd = open(TEE_DEVICE_PATH, O_RDWR);
 	if (fd < 0) {
-		printf(
-			"[child %d pid=%d] open %s failed: %s\n", idx, getpid(), TEE_DEVICE_PATH,
+		fprintf(
+			stderr, "[child %d] open %s failed: %s\n", idx, TEE_DEVICE_PATH,
 			strerror(errno)
 		);
 	}
@@ -238,23 +233,11 @@ static void child_main(
 	if (fd >= 0 && payload != NULL) {
 		rec->create_errno =
 			do_create(fd, token, payload, payload_size, &rec->enclave_id);
-		if (rec->create_errno == 0) {
-			printf(
-				"[child %d pid=%d hart=%d] CREATE: ok, enclave_id %llu\n", idx,
-				getpid(), rec->obs_hart, (unsigned long long)rec->enclave_id
-			);
-		} else {
-			printf(
-				"[child %d pid=%d hart=%d] CREATE: %s\n", idx, getpid(),
-				rec->obs_hart, host_errno_text(rec->create_errno, buf, sizeof(buf))
-			);
-		}
 	}
 
 	// 2. 拒绝携带错误令牌发起的 ENTER/RESUME且不改变飞地状态
 	if (rec->create_errno == 0) {
-		rec->wrong_enter_errno =
-			do_enter(fd, rec->enclave_id, wrong_token, NULL);
+		rec->wrong_enter_errno	= do_enter(fd, rec->enclave_id, wrong_token, NULL);
 		rec->wrong_resume_errno = do_resume(fd, rec->enclave_id, wrong_token);
 	}
 	__atomic_add_fetch(&ctl->published, 1, __ATOMIC_SEQ_CST);
@@ -267,7 +250,7 @@ static void child_main(
 	if (rec->create_errno == 0) {
 		target = ctl->rec[(idx + 1) % num_procs].enclave_id;
 		if (target != UINT64_MAX) {
-			rec->cross_errno = do_shutdown(fd, target, token);
+			rec->cross_errno		= do_shutdown(fd, target, token);
 			rec->target_alive_errno = do_enter(fd, target, wrong_token, NULL);
 		}
 	}
@@ -279,18 +262,10 @@ static void child_main(
 
 	// 4. 传入正确的令牌随后终止自己的飞地.
 	if (barrier_ok && rec->create_errno == 0) {
-		long run_state = -1;
-		rec->enter_errno = do_enter(fd, rec->enclave_id, token, &run_state);
+		long run_state		= -1;
+		rec->enter_errno	= do_enter(fd, rec->enclave_id, token, &run_state);
 		rec->enter_rc		= (rec->enter_errno == 0) ? run_state : -1;
 		rec->shutdown_errno = do_shutdown(fd, rec->enclave_id, token);
-		printf(
-			"[child %d pid=%d hart=%d] ENTER: %s, SHUTDOWN: %s\n", idx, getpid(),
-			rec->obs_hart,
-			(rec->enter_errno == 0) ? host_run_state_name(rec->enter_rc)
-									: host_errno_text(rec->enter_errno, buf, sizeof(buf)),
-			host_errno_text(rec->shutdown_errno, buf2, sizeof(buf2))
-		);
-		printf("[child %d] completed\n", idx);
 	}
 
 	if (fd >= 0) {
@@ -316,6 +291,61 @@ static int lifecycle_ok(const struct child_record *rec) {
 		return 1;
 	}
 	return is_terminal_state(rec->enter_rc) && rec->shutdown_errno == EIO;
+}
+
+/* SHUTDOWN 在载荷已自行退出后返回 EIO 属正常: 该飞地已不在, 显示为已退出. */
+static const char *shutdown_text(
+	const struct child_record *rec,
+	char *buf,
+	size_t size
+) {
+	if (rec->shutdown_errno == 0) {
+		return "ok";
+	}
+	if (rec->shutdown_errno == EIO && is_terminal_state(rec->enter_rc)) {
+		return "already exited";
+	}
+	return host_errno_text(rec->shutdown_errno, buf, size);
+}
+
+/* 仅在子进程某项检查失败时输出其完整记录. */
+static void print_child_failure(
+	int idx,
+	const struct child_record *rec
+) {
+	char buf[64] = {0};
+
+	printf(
+		"[parent] child %d: enclave_id %llu, pinned hart %d, observed hart %d\n",
+		idx, (unsigned long long)rec->enclave_id, rec->pin_hart, rec->obs_hart
+	);
+	printf("  CREATE: %s\n", host_errno_text(rec->create_errno, buf, sizeof(buf)));
+	printf(
+		"  wrong-token ENTER: %s\n",
+		host_errno_text(rec->wrong_enter_errno, buf, sizeof(buf))
+	);
+	printf(
+		"  wrong-token RESUME: %s\n",
+		host_errno_text(rec->wrong_resume_errno, buf, sizeof(buf))
+	);
+	printf("  barrier: %s\n", host_errno_text(rec->barrier_errno, buf, sizeof(buf)));
+	printf(
+		"  shutdown others: %s\n",
+		host_errno_text(rec->cross_errno, buf, sizeof(buf))
+	);
+	printf(
+		"  target enclave alive probe: %s\n",
+		host_errno_text(rec->target_alive_errno, buf, sizeof(buf))
+	);
+	if (rec->enter_errno == 0) {
+		printf("  right-token ENTER: %s\n", host_run_state_name(rec->enter_rc));
+	} else {
+		printf(
+			"  right-token ENTER: %s\n",
+			host_errno_text(rec->enter_errno, buf, sizeof(buf))
+		);
+	}
+	printf("  SHUTDOWN: %s\n", shutdown_text(rec, buf, sizeof(buf)));
 }
 
 static int tokens_rejected(const struct child_record *rec) {
@@ -369,8 +399,6 @@ int main(
 		return 2;
 	}
 
-	printf("=== enclave concurrency test (%d child processes) ===\n\n", num_procs);
-
 	/* 子进程按在线 hart 轮流绑定. 本 guest 的 CPU 编号与 hart 编号一一对应
 	 * (设备树 cpu@N 即 hart N). */
 	int harts[HOST_MAX_HARTS];
@@ -379,11 +407,6 @@ int main(
 		fprintf(stderr, "sched_getaffinity: %s\n", strerror(errno));
 		return 2;
 	}
-	printf("[info] %d online harts:", hart_count);
-	for (int i = 0; i < hart_count; i++) {
-		printf(" %d", harts[i]);
-	}
-	printf("\n\n");
 
 	int fd = open(TEE_DEVICE_PATH, O_RDWR);
 	if (fd < 0) {
@@ -402,7 +425,7 @@ int main(
 	 * 进程与终端输出没有 hart 可以运行. 在线 hart 不足三个时保留两个, 使本测试的
 	 * 两 hart 并发条件仍然成立. */
 	int host_reserved = (hart_count > 2) ? 1 : 0;
-	int max_procs	 = hart_count - host_reserved;
+	int max_procs	  = hart_count - host_reserved;
 	if (max_procs < 1) {
 		max_procs = 1;
 	}
@@ -416,11 +439,6 @@ int main(
 
 	struct tee_mem_info before = {0}, after = {0};
 	int baseline_ok = (do_get_mem(fd, &before) == 0);
-	printf(
-		"[info] mem pool avail partitions: %llu (max contiguous %llu, 2 MiB each)\n\n",
-		(unsigned long long)before.free_total,
-		(unsigned long long)before.max_contiguous
-	);
 
 	struct shared_ctl *ctl = mmap(
 		NULL, sizeof(*ctl), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0
@@ -476,49 +494,21 @@ int main(
 	free(pids);
 
 	int lifecycle = 1, tokens = 1, harts_ok = 1;
-	char buf[64] = {0};
 
 	for (int i = 0; i < num_procs; i++) {
 		const struct child_record *rec = &ctl->rec[i];
-
-		printf(
-			"[parent] child %d: enclave_id %llu, pinned hart %d, observed hart %d\n",
-			i, (unsigned long long)rec->enclave_id, rec->pin_hart, rec->obs_hart
-		);
-		printf("  CREATE: %s\n", host_errno_text(rec->create_errno, buf, sizeof(buf)));
-		printf(
-			"  wrong-token ENTER: %s\n",
-			host_errno_text(rec->wrong_enter_errno, buf, sizeof(buf))
-		);
-		printf(
-			"  wrong-token RESUME: %s\n",
-			host_errno_text(rec->wrong_resume_errno, buf, sizeof(buf))
-		);
-		printf("  barrier: %s\n", host_errno_text(rec->barrier_errno, buf, sizeof(buf)));
-		printf(
-			"  shutdown others: %s\n", host_errno_text(rec->cross_errno, buf, sizeof(buf))
-		);
-		printf(
-			"  target enclave alive probe: %s\n",
-			host_errno_text(rec->target_alive_errno, buf, sizeof(buf))
-		);
-		if (rec->enter_errno == 0) {
-			printf("  right-token ENTER: %s\n", host_run_state_name(rec->enter_rc));
-		} else {
-			printf(
-				"  right-token ENTER: %s\n",
-				host_errno_text(rec->enter_errno, buf, sizeof(buf))
-			);
-		}
-		printf(
-			"  SHUTDOWN: %s\n", host_errno_text(rec->shutdown_errno, buf, sizeof(buf))
-		);
-
-		lifecycle &= lifecycle_ok(rec);
-		tokens &= tokens_rejected(rec);
+		int child_lifecycle			   = lifecycle_ok(rec);
+		int child_tokens			   = tokens_rejected(rec);
 		// 绑定成功, 且实测 hart 与绑定的 hart 一致.
-		harts_ok &= (rec->pin_hart >= 0) &&
-					(rec->obs_hart < 0 || rec->obs_hart == rec->pin_hart);
+		int child_harts_ok = (rec->pin_hart >= 0) &&
+							 (rec->obs_hart < 0 || rec->obs_hart == rec->pin_hart);
+
+		if (!child_lifecycle || !child_tokens || !child_harts_ok) {
+			print_child_failure(i, rec);
+		}
+		lifecycle &= child_lifecycle;
+		tokens &= child_tokens;
+		harts_ok &= child_harts_ok;
 	}
 
 	// 至少两个 hart: 单 hart 上这些请求只能串行, 并发的前提不成立.
@@ -529,15 +519,17 @@ int main(
 				  (do_get_mem(fd, &after) == 0) &&
 				  before.free_total == after.free_total &&
 				  before.max_contiguous == after.max_contiguous;
-	printf(
-		"\n[info] mem pool avail partitions: "
-		"before %llu (max contiguous %llu), "
-		"after %llu (max contiguous %llu)\n",
-		(unsigned long long)before.free_total,
-		(unsigned long long)before.max_contiguous,
-		(unsigned long long)after.free_total,
-		(unsigned long long)after.max_contiguous
-	);
+	if (!pool_ok) {
+		printf(
+			"[info] mem pool avail partitions: "
+			"before %llu (max contiguous %llu), "
+			"after %llu (max contiguous %llu)\n",
+			(unsigned long long)before.free_total,
+			(unsigned long long)before.max_contiguous,
+			(unsigned long long)after.free_total,
+			(unsigned long long)after.max_contiguous
+		);
+	}
 
 	host_report("concurrent-two-harts", two_harts);
 	host_report("concurrent-lifecycle", lifecycle && abnormal == 0);

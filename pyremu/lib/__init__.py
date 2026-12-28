@@ -2,15 +2,11 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-import atexit
 from collections.abc import Iterable
 from contextlib import suppress
 import ctypes
-import os
 from pathlib import Path
-import shutil
 import sys
-import tempfile
 
 from loguru import logger
 
@@ -63,27 +59,17 @@ def _warn_if_stale(lib_path: Path) -> None:
 
 def _load_lib_safe(lib_path: Path) -> ctypes.CDLL | None:
     try:
-        fd, tmp_path = tempfile.mkstemp(suffix=".so", prefix="libdecode_")
-        os.close(fd)
-        shutil.copy2(str(lib_path), tmp_path)
-        atexit.register(_cleanup_tmp_so, tmp_path)
-        return ctypes.CDLL(tmp_path)
-    except (OSError, IOError) as exc:
-        logger.warning("Failed to create temp copy of {}: {}", lib_path, exc)
-        try:
-            return ctypes.CDLL(str(lib_path))
-        except OSError:
-            return None
+        return ctypes.CDLL(str(lib_path))
+    except OSError:
+        return None
 
 
-def _cleanup_tmp_so(path: str) -> None:
-    with suppress(OSError):
-        os.unlink(path)
+FfiEntry = tuple[str, object, list]
 
 
 def bind_functions(
     lib: ctypes.CDLL,
-    entries: Iterable[tuple[str, object, list]],
+    entries: Iterable[FfiEntry],
 ) -> None:
     """按 *entries* 逐条给 *lib* 中的函数赋值签名.
 
@@ -199,7 +185,7 @@ def termio_set_emu_stop_flag(ptr: int) -> None:
 
 
 def termio_set_emu_kick() -> None:
-    """把加速执行引擎的唤醒函数注入 termio 线程.
+    """将加速执行引擎的唤醒函数注入 termio 线程.
 
     注入的是 libdecode 的 ``native_kick_harts``. termio 线程在 Ctrl+Q 置位
     停止标志之后调用它, 唤醒停驻的看门狗、时钟线程与处于 WFI 的 hart.

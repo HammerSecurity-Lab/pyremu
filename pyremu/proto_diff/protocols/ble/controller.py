@@ -11,6 +11,10 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 
+from pyremu.proto_diff.protocols.schema import (
+    LayerEncoder,
+    parse_named_layer,
+)
 from pyremu.utils.type_aux.byte_seq import read_le16
 
 HCI_COMMAND = 0x01
@@ -64,11 +68,9 @@ DEFAULT_HANDLE = 0x0040
 
 def command(opcode: int, parameters: bytes = b"") -> bytes:
     """构造 HCI 命令报文."""
-    return (
-        bytes([HCI_COMMAND])
-        + opcode.to_bytes(2, "little")
-        + bytes([len(parameters)])
-        + parameters
+    return LayerEncoder("hci").encode(
+        {"packet_type": HCI_COMMAND, "opcode": opcode},
+        parameters,
     )
 
 
@@ -79,17 +81,22 @@ def acl_packet(
     bc: int = 0,
 ) -> bytes:
     """构造 HCI ACL 报文."""
-    flags = (handle & 0x0FFF) | ((pb & 0x3) << 12) | ((bc & 0x3) << 14)
-    return (
-        bytes([HCI_ACL])
-        + flags.to_bytes(2, "little")
-        + len(payload).to_bytes(2, "little")
-        + payload
+    return LayerEncoder("hci").encode(
+        {
+            "packet_type": HCI_ACL,
+            "handle": handle & 0x0FFF,
+            "pb": pb & 0x3,
+            "bc": bc & 0x3,
+        },
+        payload,
     )
 
 
 def _event(code: int, parameters: bytes) -> bytes:
-    return bytes([HCI_EVENT, code, len(parameters)]) + parameters
+    return LayerEncoder("hci").encode(
+        {"packet_type": HCI_EVENT, "event_code": code},
+        parameters,
+    )
 
 
 def command_complete(opcode: int, parameters: bytes) -> bytes:
@@ -186,18 +193,19 @@ class MinimalController:
 
     def from_host(self, packet: bytes) -> None:
         """处理来自宿主栈的 HCI 命令或 ACL 数据."""
-        if not packet:
+        values = _hci_values(packet)
+        if values is None:
             return
-        if packet[0] == HCI_COMMAND:
-            self._handle_command(packet)
-        elif _is_valid_acl(packet):
+        if values.get("packet_type") == HCI_COMMAND:
+            self._handle_command(packet, values)
+        elif _is_valid_acl(packet, values):
             self._to_link.append(bytes(packet))
-            handle = read_le16(packet, 1) & 0x0FFF
-            self._to_host.append(num_completed_packets(handle))
+            self._to_host.append(num_completed_packets(values["handle"]))
 
     def from_link(self, packet: bytes) -> None:
         """处理来自隧道对端的 HCI ACL 数据."""
-        if not _is_valid_acl(packet):
+        values = _hci_values(packet)
+        if not _is_valid_acl(packet, values):
             return
         if self.defer_unconnected_acl and not self._is_connected:
             self._pending_link_acl.append(bytes(packet))
@@ -208,11 +216,21 @@ class MinimalController:
         self._deliver_link_acl(packet)
 
     def _deliver_link_acl(self, packet: bytes) -> None:
-        flags = read_le16(packet, 1)
-        rewritten = (flags & 0xF000) | (self.handle & 0x0FFF)
-        self._to_host.append(
-            packet[:1] + rewritten.to_bytes(2, "little") + packet[3:]
+        values = _hci_values(packet)
+        if not _is_valid_acl(packet, values):
+            return
+        offset = values["payload_offset"]
+        length = values["payload_length"]
+        rewritten = LayerEncoder("hci").encode(
+            {
+                "packet_type": HCI_ACL,
+                "handle": self.handle & 0x0FFF,
+                "pb": values["pb"],
+                "bc": values["bc"],
+            },
+            packet[offset : offset + length],
         )
+        self._to_host.append(rewritten)
 
     def _flush_pending_link_acl(self) -> None:
         while self._pending_link_acl:
@@ -226,14 +244,15 @@ class MinimalController:
         """取出待发往隧道的 ACL 数据."""
         return _drain(self._to_link)
 
-    def _handle_command(self, packet: bytes) -> None:
-        if len(packet) < 4:
+    def _handle_command(self, packet: bytes, values: dict) -> None:
+        if values.get("packet_type") != HCI_COMMAND:
             return
-        opcode = read_le16(packet, 1)
-        length = packet[3]
-        if len(packet) < 4 + length:
+        length = values["parameter_length"]
+        offset = values["body_offset"]
+        if values["body_length"] < length:
             return
-        parameters = packet[4 : 4 + length]
+        parameters = packet[offset : offset + length]
+        opcode = values["opcode"]
         handler = _COMMANDS.get(opcode)
         if handler is None:
             response: bytes | list[bytes] = command_complete(
@@ -423,11 +442,17 @@ _COMMANDS = {
 }
 
 
-def _is_valid_acl(packet: bytes) -> bool:
-    if len(packet) < 5 or packet[0] != HCI_ACL:
+def _hci_values(packet: bytes) -> dict | None:
+    values, _status = parse_named_layer("hci", packet, 0, len(packet))
+    return values
+
+
+def _is_valid_acl(packet: bytes, values: dict | None) -> bool:
+    if values is None or values.get("packet_type") != HCI_ACL:
         return False
-    declared = int.from_bytes(packet[3:5], "little")
-    return len(packet) == 5 + declared
+    if values["payload_length"] != values["data_length"]:
+        return False
+    return len(packet) == values["payload_offset"] + values["data_length"]
 
 
 def _drain(queue: deque[bytes]) -> list[bytes]:

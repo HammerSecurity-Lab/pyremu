@@ -1,10 +1,9 @@
 # os.mk — 内核启动与根文件系统配置
 
 # fw_payload 模式: Linux Image 嵌入 OpenSBI, 经 M 模式向 S 模式移交后直接启动 (ZSBL 设 coldboot_done=1)。
-# fw_jump 模式: OpenSBI 经 mret 跳至 0x80400000, 内核 Image 预载该地址, vmlinux 供调试符号。
-# 该地址等于 FW_RESERVED_MEM_BASE + FW_RESERVED_MEM_SIZE, 即固件映像保留区的上界。
-LINUX_IMG        = $(linux_dir)/arch/riscv/boot/Image
-LINUX_VMLINUX    = $(linux_dir)/vmlinux
+# fw_jump 模式: OpenSBI 经 mret 跳至 KERNEL_LOAD_ADDR, 内核 Image 预载该地址, vmlinux 供调试符号。
+linux_img        = $(linux_dir)/arch/riscv/boot/Image
+linux_vmlinux    = $(linux_dir)/vmlinux
 
 # ROOTFS_DIR: debootstrap 输出目录 (打包为 cpio.gz)。
 # INITRD: 传给 emu-linux{-sh} 的 initramfs 路径 (为空则不挂载 rootfs)。
@@ -52,33 +51,32 @@ disk_args       = $(if $(wildcard $(DISK)),--disk=$(DISK))
 # fw_jump 直接跳转路径. FreeBSD 的 EFI 引导阶段由 U-Boot 提供, 故缺省取 uboot.
 BOOT_LOADER ?= uboot
 
-UBOOT_DIR          ?= $(bsp_dir)/firm/u-boot
-UBOOT_BIN          ?= $(UBOOT_DIR)/u-boot.bin
-UBOOT_CONFIG       ?= $(bsp_dir)/configs/.uboot-config
-UBOOT_DEFCONFIG    ?= qemu-riscv64_smode_defconfig
-UBOOT_CROSS_COMPILE ?= riscv64-linux-gnu-
-UBOOT_LOAD_ADDR    ?= 0x80200000
-UBOOT_CONFIG_STAMP  = $(bins_dir)/proto_diff/uboot-config.stamp
+uboot_dir          ?= $(bsp_dir)/firm/u-boot
+uboot_bin          ?= $(uboot_dir)/u-boot.bin
+uboot_config       ?= $(bsp_dir)/configs/.uboot-config
+uboot_defconfig    ?= qemu-riscv64_smode_defconfig
+uboot_cross_compile ?= riscv64-linux-gnu-
+uboot_load_addr    ?= 0x80200000
+uboot_config_stamp  = $(bins_dir)/proto_diff/uboot-config.stamp
 
 # OpenSBI fw_jump: 运行于 0x80000000, mret 后切换PC到 UBOOT_LOAD_ADDR.
-UBOOT_FW_SRC_DIR   ?= $(bsp_dir)/firm/opensbi
-UBOOT_FW_BUILD_DIR  = $(abspath $(bins_dir)/proto_diff/opensbi-uboot)
-UBOOT_FW_JUMP       = $(elf_dir)/opensbi_fw_jump_uboot.elf
-UBOOT_FW_JUMP_ELF   = $(UBOOT_FW_BUILD_DIR)/platform/generic/firmware/fw_jump.elf
-UBOOT_FW_FLAGS      = PLATFORM=generic PLATFORM_RISCV_XLEN=64 \
-	PLATFORM_RISCV_ABI=lp64 CROSS_COMPILE=$(UBOOT_CROSS_COMPILE) \
-	FW_JUMP=y FW_JUMP_ADDR=$(UBOOT_LOAD_ADDR) FW_JUMP_OFFSET=0x200000 \
+uboot_fw_src_dir   ?= $(bsp_dir)/firm/opensbi
+uboot_fw_build_dir  = $(abspath $(bins_dir)/proto_diff/opensbi-uboot)
+uboot_fw_jump       = $(elf_dir)/opensbi_fw_jump_uboot.elf
+uboot_fw_jump_elf   = $(uboot_fw_build_dir)/platform/generic/firmware/fw_jump.elf
+uboot_fw_flags      = PLATFORM=generic PLATFORM_RISCV_XLEN=64 \
+	PLATFORM_RISCV_ABI=lp64 CROSS_COMPILE=$(uboot_cross_compile) \
+	FW_JUMP=y FW_JUMP_ADDR=$(uboot_load_addr) FW_JUMP_OFFSET=0x200000 \
 	FW_TEXT_START=0x80000000
 
 ifeq ($(BOOT_LOADER),uboot)
-FREEBSD_BOOT_DEPS = $(UBOOT_BIN) $(UBOOT_FW_JUMP)
-FREEBSD_BOOT_FW   = $(UBOOT_FW_JUMP)
-FREEBSD_BOOT_ARGS = --kernel=$(UBOOT_BIN) \
-	--kernel-addr=$(UBOOT_LOAD_ADDR)
+freebsd_boot_deps = $(uboot_bin) $(uboot_fw_jump)
+freebsd_boot_fw   = $(uboot_fw_jump)
+freebsd_boot_args = --kernel=$(uboot_bin):$(uboot_load_addr)
 else
-FREEBSD_BOOT_DEPS =
-FREEBSD_BOOT_FW   =
-FREEBSD_BOOT_ARGS =
+freebsd_boot_deps =
+freebsd_boot_fw   =
+freebsd_boot_args =
 endif
 
 # FreeBSD 的磁盘镜像由调用方提供: 官方 RISC-V memstick 镜像, 或由
@@ -94,11 +92,15 @@ FREEBSD_HARTS  ?= 2
 FREEBSD_ROOT_RW    ?= 1
 FREEBSD_BOOT_SHELL ?= 1
 FREEBSD_IMAGE_ONLY ?= 0
+FREEBSD_KERNEL_CONFIG ?= GENERIC-PROTO
 # 构建产物中的符号文件.
-FREEBSD_MACHINE_OBJ = $(FREEBSD_OBJ)$(abspath $(freebsd_dir))/riscv.riscv64
-FREEBSD_SYM_KERNEL = $(FREEBSD_MACHINE_OBJ)/sys/GENERIC/kernel.full
-# FreeBSD 不使用飞地内存池, 只保留固件映像区.
-FREEBSD_RESERVED_MEM ?= $(FW_RESERVED_MEM_BASE):$(FW_RESERVED_MEM_SIZE):firmware:firmware
+freebsd_machine_obj = $(FREEBSD_OBJ)$(abspath $(freebsd_dir))/riscv.riscv64
+freebsd_sym_kernel = $(freebsd_machine_obj)/sys/$(FREEBSD_KERNEL_CONFIG)/kernel.full
+# FreeBSD 不使用飞地内存池, 保留区止于 U-Boot 装载地址; OpenSBI 占用其下
+# 区间, U-Boot 自行维护自身内存.
+freebsd_reserved_mem_size ?= $(shell printf '0x%x' $$(( $(uboot_load_addr) - $(call reserved_mem_base,1) )))
+freebsd_reserved_mem ?= $(call reserved_mem_base,1):$(freebsd_reserved_mem_size):firmware:firmware
 FREEBSD_BOOT_CHECK ?= tools/run/check-freebsd-boot.sh
 FREEBSD_BUILD_SCRIPT ?= bsp/build-freebsd.sh
 FREEBSD_BUILD_JOBS ?= 8
+FREEBSD_CROSS_BINDIR ?= /opt/custom-llvm/bin

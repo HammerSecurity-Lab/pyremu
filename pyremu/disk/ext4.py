@@ -15,6 +15,7 @@ from pathlib import Path
 import struct
 from typing import BinaryIO
 
+from pyremu.basic_types import FlagTable
 from pyremu.basic_types.exceptions import DiskFormatError
 from pyremu.disk.base import DiskRegion, DiskSummary
 from pyremu.utils.type_aux.string import (
@@ -46,7 +47,7 @@ _DESC_SIZE_BASE = 32
 _DESC_SIZE_64BIT = 64
 _DESC_SIZE_MAX = 128
 
-COMPAT_FEATURES: tuple[tuple[int, str], ...] = (
+COMPAT_FEATURES: FlagTable = (
     (0x1, "dir_prealloc"),
     (0x2, "imagic_inodes"),
     (0x4, "has_journal"),
@@ -62,7 +63,7 @@ COMPAT_FEATURES: tuple[tuple[int, str], ...] = (
     (0x2000, "orphan_file"),
 )
 
-INCOMPAT_FEATURES: tuple[tuple[int, str], ...] = (
+INCOMPAT_FEATURES: FlagTable = (
     (0x1, "compression"),
     (0x2, "filetype"),
     (0x4, "recover"),
@@ -81,7 +82,7 @@ INCOMPAT_FEATURES: tuple[tuple[int, str], ...] = (
     (0x20000, "casefold"),
 )
 
-RO_COMPAT_FEATURES: tuple[tuple[int, str], ...] = (
+RO_COMPAT_FEATURES: FlagTable = (
     (0x1, "sparse_super"),
     (0x2, "large_file"),
     (0x4, "btree_dir"),

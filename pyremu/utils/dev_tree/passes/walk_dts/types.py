@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pyremu.basic_types import OptionalInts
+
 
 @dataclass(frozen=True)
 class DtRegion:
@@ -21,6 +23,10 @@ class DtRegion:
     def __str__(self) -> str:
         """区间的基址与大小."""
         return f"0x{self.base:x}+0x{self.size:x}"
+
+
+DtRegions = tuple[DtRegion, ...]
+DtDeviceNodes = tuple["DtDeviceNode", ...]
 
 
 def region_text(
@@ -75,6 +81,7 @@ class ChipPeriph:
     """树中各外设的区间; 树中没有对应节点时取 None."""
 
     uart: DtRegion | None = None
+    extra_uarts: DtRegions = ()
     clint: DtRegion | None = None
     plic: DtRegion | None = None
     spi: DtRegion | None = None
@@ -84,7 +91,7 @@ class ChipPeriph:
     watchdog: DtRegion | None = None
     # virtio 区间按树中顺序认领: 第一段为块设备, 其余为各网卡实例.
     virtio_blk: DtRegion | None = None
-    virtio_nets: tuple[DtRegion, ...] = ()
+    virtio_nets: DtRegions = ()
 
 
 @dataclass
@@ -96,7 +103,8 @@ class ChipIrq:
     """
 
     uart: int | None = None
+    extra_uarts: OptionalInts = ()
     watchdog: int | None = None
     # virtio 节点的编号按树中顺序认领, 与 ChipPeriph 的区间逐一对应.
     virtio_blk: int | None = None
-    virtio_nets: tuple[int | None, ...] = ()
+    virtio_nets: OptionalInts = ()

@@ -41,6 +41,7 @@ clean_payloads() {
 		"$payload_dir"/initramfs-tx-* \
 		"$payload_dir"/initramfs-rx-* \
 		"$payload_dir"/init-loader \
+		"$payload_dir"/freebsd-init-loader \
 		"$payload_dir"/initramfs-loader* \
 		"$payload_dir"/stage-loader
 }
@@ -54,22 +55,24 @@ alert() {
 }
 
 has_timeout() {
-	local summary="$output_dir/summary.json"
-
-	[ -f "$summary" ] || return 1
-	grep -Eq '"timed_out"[[:space:]]*:[[:space:]]*true' "$summary"
+	local summary
+	while IFS= read -r summary; do
+		if grep -Eq '"timed_out"[[:space:]]*:[[:space:]]*true' "$summary"; then
+			return 0
+		fi
+	done < <(find "$output_dir" -name summary.json -type f 2>/dev/null)
+	return 1
 }
 
 has_kernel_crash() {
 	local log
-	for log in "$output_dir"/tx.log "$output_dir"/rx.log; do
-		[ -f "$log" ] || continue
+	while IFS= read -r log; do
 		if grep -Eq \
 			'Kernel panic|Oops|Unable to handle kernel|Internal error|sbi_trap_error|BUG: unable to handle|general protection fault|Fatal exception' \
 			"$log"; then
 			return 0
 		fi
-	done
+	done < <(find "$output_dir" \( -name tx.log -o -name rx.log \) -type f 2>/dev/null)
 	return 1
 }
 

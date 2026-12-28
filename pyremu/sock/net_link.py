@@ -36,6 +36,11 @@ class NetLink(ABC):
     def close(self, timeout: float | None = None) -> None:
         """关闭连接; ``timeout`` 为等待共享收尾状态的上限."""
 
+    @property
+    def queued_bytes(self) -> int:
+        """返回链路队列中尚未读出的字节数."""
+        return 0
+
 
 class SocketNetLink(NetLink):
     """基于 Unix 域流式套接字的链路连接."""

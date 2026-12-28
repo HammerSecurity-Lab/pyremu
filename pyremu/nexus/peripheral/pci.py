@@ -6,7 +6,10 @@ from __future__ import annotations
 import ctypes
 from typing import Any, Protocol
 
+from pyremu.basic_types import IntPair, IntValues
 from pyremu.lib import defs_gen
+
+PciBdfViews = tuple["PciBdfView", ...]
 
 # 引擎侧的设备类别, 与 Rust 的 FFI_DEV_KIND_* 一致.
 FFI_DEV_KIND_PCI_ECAM = 7
@@ -22,7 +25,7 @@ class PciFunctionView(Protocol):
     """ECAM 加速所需的单个功能配置空间视图."""
 
     native_config_address: int
-    bar_writable_masks: tuple[int, ...]
+    bar_writable_masks: IntValues
     msix_control_offset: int
 
 
@@ -35,7 +38,7 @@ class PciHostBridgeView(Protocol):
     bus_start: int
     bus_end: int
 
-    def attached_bdfs(self) -> tuple[PciBdfView, ...]: ...
+    def attached_bdfs(self) -> PciBdfViews: ...
 
     def function_at(self, bdf: PciBdfView) -> PciFunctionView | None: ...
 
@@ -52,7 +55,7 @@ class PciEcamInfo:
 
     def __init__(self, bridge: PciHostBridgeView) -> None:
         self._bridge = bridge
-        self._bdfs: tuple[PciBdfView, ...] = ()
+        self._bdfs: PciBdfViews = ()
         self._function_array: Any = None
         ctx = defs_gen.FfiPciEcamCtx()
         ctx.base = bridge.base_addr
@@ -93,7 +96,7 @@ class PciEcamInfo:
         self.ctx.functions = ctypes.addressof(array)
         self.ctx.num_functions = len(bdfs)
 
-    def build_ffi(self, plic_ctx: int) -> tuple[int, int] | None:
+    def build_ffi(self, plic_ctx: int) -> IntPair | None:
         """登记到设备表时返回上下文地址与 MMIO 基址."""
         del plic_ctx
         if self.ctx.base == 0:

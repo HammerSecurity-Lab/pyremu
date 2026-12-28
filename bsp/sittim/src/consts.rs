@@ -115,6 +115,8 @@ pub const ENCLAVE_CALL_MEM_ALLOC: u64 = 500;
 ///   a2 = 新类别.
 /// 返回 0 表示成功, 其余取值为 SBI 错误码.
 pub const ENCLAVE_CALL_SET_MEM_CLASS: u64 = 510;
+/// 页表建立完成后释放启动代码分区, 供本 TA 的代码段装载复用.
+pub const ENCLAVE_CALL_BOOT_DONE: u64 = 513;
 pub const ENCLAVE_CALL_GET_ID: u64 = 407;
 pub const ENCLAVE_CALL_GET_HARTID: u64 = 408;
 pub const ENCLAVE_CALL_GET_AVAILABLE_MEM: u64 = 409;
@@ -148,15 +150,20 @@ pub const ENCLAVE_CALL_MODULE_RESULT: u64 = 508;
 /// 返回 0 表示登记成功, 非 0 为 SBI 错误码.
 pub const ENCLAVE_CALL_MODULE_IMG_RECV_BUF: u64 = 509;
 
+/// 归还本飞地拥有的连续分区段, 仅用于释放装载完成后的载荷暂存分区.
+///   a0 = 分区起始物理地址, a1 = 分区数.
+/// 返回 0 表示成功.
+pub const ENCLAVE_CALL_MEM_FREE: u64 = 521;
+
 /// 多载荷装载: 取回清单. 返回 (物理地址, 字节数, 项数).
-pub const ENCLAVE_CALL_GET_TA_MANIFEST: u64 = 518;
+pub const ENCLAVE_CALL_AS_ONE_MANIFEST: u64 = 518;
 /// 多载荷装载: 交回校验结论.
 ///   a0 = 0 表示全部通过, 非 0 表示取消.
-pub const ENCLAVE_CALL_TA_VERDICT: u64 = 519;
+pub const ENCLAVE_CALL_AS_ONE_VERDICT: u64 = 519;
 /// 多载荷装载: 取回一项.
 ///   a0 = 项索引.
 /// 返回 (基址, 字节数, argv 基址, argc).
-pub const ENCLAVE_CALL_GET_TA_ITEM: u64 = 520;
+pub const ENCLAVE_CALL_AS_ONE_ITEM: u64 = 520;
 
 /// 2 MiB 分区的类别: 该分区只承载数据访问.
 /// 数值与 M 模式 enclave_types.h 的 enum mem_meta_attr 一一对应, 修改需两侧同步.
@@ -228,7 +235,15 @@ pub const CHUNK_2M_PAGES: u64 = CHUNK_2M_SIZE / PAGE_SIZE;
 /// 而 512 MiB 与 1 GiB 与 2 GiB 的内存压力档位分别要求 256 与 512 与 1024 个连续分区。
 pub const MEM_ALLOC_BLOCKS_PER_CALL: u64 = 1;
 
+/// U 模式栈的字节数. 栈紧跟 argv 页之后, 两者共同占用数据分区的尾部.
 pub const UMODE_STACK_SIZE_TOTAL: u64 = 0x10_0000;
+
+/// argv 页与 U 模式栈组成的执行环境尾部字节数.
+pub const ENCLAVE_PAYLOAD_TAIL_SIZE: u64 = UMODE_STACK_SIZE_TOTAL + PAGE_SIZE;
+
+/// 数据分区起始处保留给 sittim 数据段、BSS 段与启动参数的字节数.
+/// 须与固件 enclave_types.h 的 ENCLAVE_MAN_DATA_RESERVED_SIZE 一致.
+pub const ENCLAVE_MAN_DATA_RESERVED_SIZE: u64 = 0x2_0000;
 
 /// Sv39 用户空间的地址上界。VA 小于该值时 VPN[2] 落在根表低半区的索引 0..256, 即全部
 /// 用户空间; 不小于该值的 VA 由运行时自身的线性窗口与管理器 VA 占用。
@@ -237,14 +252,14 @@ pub const UMODE_STACK_SIZE_TOTAL: u64 = 0x10_0000;
 /// 组页表项, 故越过上界的映射会静默改写别的 VA 的页表项。内存类系统调用据此拒绝越界区间。
 pub const UMODE_VA_LIMIT: u64 = 1 << 38;
 
-/// 信号返回桩的固定虚拟地址: 一页只读可执行页, 保存 rt_sigreturn 序列。
+/// 信号处理函数返回时执行的 rt_sigreturn 系统调用的用户态入口页虚拟地址.
 ///
-/// 位于 U 模式栈顶之上、mmap 区之下, 由运行时在每个应用地址空间中映射;
-/// 进程式 clone 时带共享位, 父子共用同一物理页。
-pub const TRAMPOLINE_VA: u64 = 0x1_FFE0_0000;
+/// 该页位于 U 模式栈顶之上、mmap 区之下, 内容为 `addi a7, x0, 139` 与 `ecall`
+/// 两条指令. 进程式 clone 时带共享位, 父子进程共用共享代码段末页的同一物理页.
+pub const RT_SIGRETURN_ENTRY_VA: u64 = 0x1_FFE0_0000;
 
-/// 信号返回桩的指令序列: `addi a7, x0, 139` 与 `ecall` 两条指令的编码。
-pub const SIGNAL_RESTORE_CODE: u64 = 0x0000_0073_08b0_0893;
+/// rt_sigreturn 用户态入口页中的指令编码: `addi a7, x0, 139` 与 `ecall`.
+pub const RT_SIGRETURN_ENTRY_CODE: u64 = 0x0000_0073_08b0_0893;
 
 pub const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 pub const ELFCLASS64: u8 = 2;

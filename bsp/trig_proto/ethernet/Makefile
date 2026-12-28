@@ -9,7 +9,23 @@
 # 端点地址、端口、协议层与数据规模可通过变量覆盖; MAC 与网卡基址见 config.py.
 
 CROSS_COMPILE ?= riscv64-linux-gnu-
+OS ?= linux
+ifeq ($(OS),bsd)
+FREEBSD_CROSS_BINDIR ?= /opt/custom-llvm/bin
+ifndef FREEBSD_SYSROOT
+$(error OS=bsd 需要设置 FREEBSD_SYSROOT 指向 FreeBSD 交叉构建的 sysroot)
+endif
+CC := $(FREEBSD_CROSS_BINDIR)/clang --target=riscv64-unknown-freebsd \
+	--sysroot=$(FREEBSD_SYSROOT) -fuse-ld=lld
+OS_CFLAGS := -DRESULT_DEVICE='"/dev/vtbd1"'
+OS_SUFFIX := -bsd
+else ifeq ($(OS),linux)
 CC := $(CROSS_COMPILE)gcc
+OS_CFLAGS :=
+OS_SUFFIX :=
+else
+$(error 未知 OS=$(OS), 取 linux 或 bsd)
+endif
 LAYER ?= tcp
 BYTES ?= 1048576
 PORT ?= 12345
@@ -40,14 +56,15 @@ HEADERS := common.h ../endpoint_common.h
 
 COMMON_FLAGS := -static -O2 -Wall -Wextra -D_DEFAULT_SOURCE \
 	-DPORT=$(PORT) -DTOTAL_BYTES=$(BYTES)ULL -DCHUNK_SIZE=$(CHUNK_SIZE) \
-	-DLAYER_NAME='"$(LAYER)"' -DNETMASK='"$(NETMASK)"' $(LAYER_FLAGS)
+	-DLAYER_NAME='"$(LAYER)"' -DNETMASK='"$(NETMASK)"' $(LAYER_FLAGS) \
+	$(OS_CFLAGS)
 
-TX_INIT := $(OUT)/init-tx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER)
-RX_INIT := $(OUT)/init-rx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER)
-TX_ARCHIVE := $(OUT)/initramfs-tx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER).cpio.gz
-RX_ARCHIVE := $(OUT)/initramfs-rx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER).cpio.gz
-TX_STAMP := $(OUT)/init-tx-$(BYTES)-$(LAYER).stamp
-RX_STAMP := $(OUT)/init-rx-$(BYTES)-$(LAYER).stamp
+TX_INIT := $(OUT)/init-tx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER)$(OS_SUFFIX)
+RX_INIT := $(OUT)/init-rx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER)$(OS_SUFFIX)
+TX_ARCHIVE := $(OUT)/initramfs-tx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER)$(OS_SUFFIX).cpio.gz
+RX_ARCHIVE := $(OUT)/initramfs-rx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER)$(OS_SUFFIX).cpio.gz
+TX_STAMP := $(OUT)/init-tx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER)$(OS_SUFFIX).stamp
+RX_STAMP := $(OUT)/init-rx-$(BYTES)-$(CHUNK_SIZE)-$(LAYER)$(OS_SUFFIX).stamp
 
 .PHONY: all tx rx tx-payload rx-payload clean FORCE
 

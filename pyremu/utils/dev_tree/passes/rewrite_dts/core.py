@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 
 from pyfdt.pyfdt import FdtNode, FdtPropertyWords
 
+from pyremu.basic_types import IntPair
 from pyremu.utils.dev_tree.dtb.fdt_node import (
     cells_for,
     cells_of_node,
@@ -55,8 +56,8 @@ class ChipTreeRewriter:
     @staticmethod
     def _needed_cells(
         ram: DtRegion | None,
-        reserved_ranges: Sequence[tuple[int, int]],
-    ) -> tuple[int, int]:
+        reserved_ranges: Sequence[IntPair],
+    ) -> IntPair:
         need_addr = 1
         need_size = 1
         values = list(reserved_ranges)

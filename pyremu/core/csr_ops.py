@@ -11,6 +11,7 @@ CsrOps 由 MemoryAccessOps 组合, 方法以 hart 自身为接收者. 带副作�
 
 from __future__ import annotations
 
+from pyremu.basic_types import StrIntPair
 from pyremu.basic_types.exceptions import (
     CsrAccessError,
     VirtualInstructionError,
@@ -92,7 +93,7 @@ _HYPERVISOR_VIEW_CSRS = frozenset(
 )
 
 # 读取时取原始寄存器和掩码的对应表.
-_H_READ_SOURCES: dict[str, tuple[str, int]] = {
+_H_READ_SOURCES: dict[str, StrIntPair] = {
     "hstatus": ("hstatus", HSTATUS_WRITABLE_MASK),
     "hedeleg": ("hedeleg", HEDELEG_MASK),
     "hideleg": ("hideleg", HIDELEG_MASK),

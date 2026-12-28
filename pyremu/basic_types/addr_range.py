@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 
@@ -73,3 +73,53 @@ class AddrRange:
             if conflict is None:
                 return base
             base = conflict.end
+
+
+class AddrRangeSet:
+    """按起始地址排序并合并后的地址区间集合."""
+
+    def __init__(self, ranges: Iterable[AddrRange] = ()) -> None:
+        merged: list[AddrRange] = []
+        ordered = sorted(
+            (item for item in ranges if item.size > 0),
+            key=lambda item: item.base_addr,
+        )
+        for item in ordered:
+            if not merged or item.base_addr > merged[-1].end:
+                merged.append(item)
+                continue
+            last = merged[-1]
+            if item.end <= last.end:
+                continue
+            merged[-1] = AddrRange(
+                last.base_addr,
+                item.end - last.base_addr,
+            )
+        self.ranges = tuple(merged)
+
+    @property
+    def size(self) -> int:
+        return sum(item.size for item in self.ranges)
+
+    def contains(self, addr: int) -> bool:
+        low = 0
+        high = len(self.ranges)
+        while low < high:
+            middle = (low + high) // 2
+            if self.ranges[middle].base_addr <= addr:
+                low = middle + 1
+            else:
+                high = middle
+        return low > 0 and self.ranges[low - 1].contains(addr)
+
+    def __contains__(self, addr: int) -> bool:
+        return self.contains(addr)
+
+    def __iter__(self) -> Iterator[AddrRange]:
+        return iter(self.ranges)
+
+    def __len__(self) -> int:
+        return len(self.ranges)
+
+    def __bool__(self) -> bool:
+        return bool(self.ranges)

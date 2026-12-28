@@ -8,7 +8,19 @@ fields:
   - {name: type, size: 1}
   - {name: code, size: 1}
   - {name: checksum, size: 2, format: hex}
-  - {name: ident, size: 2}
-  - {name: seq, size: 2}
+  - name: rest
+    size: 4
+    internal: true
+    when: "type == 3 or type == 4 or type == 5 or type == 11 or type == 12"
+  - name: ident
+    size: 2
+    when: "type != 3 and type != 4 and type != 5 and type != 11 and type != 12"
+  - name: seq
+    size: 2
+    when: "type != 3 and type != 4 and type != 5 and type != 11 and type != 12"
+checksum:
+  field: checksum
+  algorithm: internet
 computed:
+  - {name: payload_offset, value: "cursor"}
   - {name: payload_length, value: "frame_length - start - 8"}

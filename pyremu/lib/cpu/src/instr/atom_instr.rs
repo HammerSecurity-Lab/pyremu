@@ -1,16 +1,11 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::consts::exit_reason;
-use crate::instr::handlers::{
-	lr_check, lr_clear_all, lr_set, pmp_ok, PmpAccess, EXIT_SENTINEL,
-};
+use crate::instr::handlers::{pmp_ok, PmpAccess, EXIT_SENTINEL};
 use crate::instr::ExecCtx;
 use crate::mem::access::ram_offset;
-use crate::mem::translate::{
-	ram_store_conditional, rwx_write, translate_va, TranslateFault, WalkCtx,
-};
-use crate::shared::StopInfo;
-use crate::state::read_gpr;
+use crate::mem::translate::{rwx_write, translate_va, TranslateFault, WalkCtx};
+use crate::smp::StopInfo;
 use crate::state::HartState;
 use crate::trap::{deliver_illegal_instruction, deliver_trap, exc_code, mcause_val};
 
@@ -71,10 +66,10 @@ pub(crate) fn atomic_minmax_u64(atomic: &AtomicU64, funct5: u8, rs2: u64) -> u64
 }
 
 /// LR.W 与 LR.D: 从 off 读取一个字或双字, 并把读出的值、地址 pa 与有效标志分别写入
-/// state.reservation_value、state.reservation_addr 与 state.reservation_valid.
+/// state.reservation.value、state.reservation.addr 与 state.reservation.valid.
 ///
 /// RISC-V 规范 §8.2: 在 RV64 上 LR.W 把写入 rd 的 32 位值符号扩展到 64 位;
-/// state.reservation_value 记录读出的 32 位值本身, 与解释器一致.
+/// state.reservation.value 记录读出的 32 位值本身, 与解释器一致.
 #[inline]
 fn exec_lr(
 	state: &mut HartState,
@@ -93,16 +88,16 @@ fn exec_lr(
 		let v = atomic.load(Ordering::Acquire);
 		(v, v)
 	};
-	state.reservation_valid = 1;
-	state.reservation_addr = pa;
-	state.reservation_value = raw;
+	state.reservation.valid = 1;
+	state.reservation.addr = pa;
+	state.reservation.value = raw;
 	// 经 lr_set 把 pa 写入各 hart 共享的预留地址数组, 其他 hart 的存储操作经
 	// lr_clear_all 将该条目清零.
-	lr_set(ctx, state.mhartid as u8, pa);
+	ctx.lr_set(state.mhartid as u8, pa);
 	state.gprs[rd as usize] = if rd != 0 { loaded } else { 0 };
 }
 
-/// SC.W 与 SC.D: 若 state.reservation_valid 为 1 且 state.reservation_addr 等于 pa,
+/// SC.W 与 SC.D: 若 state.reservation.valid 为 1 且 state.reservation.addr 等于 pa,
 /// 且 lr_check 确认共享预留地址数组中本 hart 的条目仍为 pa, 则以 LR 读出的值为
 /// 期望值执行原子比较交换, 成功时把 rs2_val 写入 pa.
 ///
@@ -117,9 +112,9 @@ fn exec_sc(
 	ctx: &WalkCtx,
 ) {
 	let shared_ok =
-		ctx.lr_reserved.is_null() || lr_check(ctx, state.mhartid as u8, pa);
-	if !shared_ok || state.reservation_valid == 0 || state.reservation_addr != pa {
-		state.reservation_valid = 0;
+		ctx.lr_reserved.is_null() || ctx.lr_check(state.mhartid as u8, pa);
+	if !shared_ok || state.reservation.valid == 0 || state.reservation.addr != pa {
+		state.reservation.valid = 0;
 		if rd != 0 {
 			state.gprs[rd as usize] = 1;
 		}
@@ -128,8 +123,8 @@ fn exec_sc(
 	// 以 LR 读出的值作为期望值执行比较交换. 另一个 hart 在 LR 与 SC 之间
 	// 写入不同的值时比较失败, SC 返回 1.
 	let is_ok =
-		ram_store_conditional(ctx, pa, state.reservation_value, rs2_val, width);
-	state.reservation_valid = 0;
+		ctx.ram_store_conditional(pa, state.reservation.value, rs2_val, width);
+	state.reservation.valid = 0;
 	if rd != 0 {
 		state.gprs[rd as usize] = if is_ok { 0 } else { 1 };
 	}
@@ -149,7 +144,7 @@ fn exec_amo_rmw(
 	ctx: &WalkCtx,
 ) {
 	// 在原子写入之前清除全部 hart 的预留地址数组条目, 避免 ABA 问题.
-	lr_clear_all(ctx);
+	ctx.lr_clear_all();
 	std::sync::atomic::fence(Ordering::SeqCst);
 	let old: u64 = if width == 4 {
 		let atomic = unsafe { &*(ctx.ram.add(off) as *const AtomicU32) };
@@ -276,7 +271,7 @@ pub(crate) fn handle_amo_concurrent_dispatch(
 		}
 	};
 
-	let base = read_gpr(state, f.rs1);
+	let base = state.read_gpr(f.rs1);
 	let va = base;
 
 	if (va & ((width as u64) - 1)) != 0 {
@@ -301,7 +296,7 @@ pub(crate) fn handle_amo_concurrent_dispatch(
 		return 0;
 	}
 
-	let rs2_val = read_gpr(state, f.rs2);
+	let rs2_val = state.read_gpr(f.rs2);
 
 	if exec.bus.is_device(tr.pa) {
 		let info = StopInfo {
@@ -354,9 +349,9 @@ mod tests {
 	fn hart_state(pa: u64, value: u64) -> HartState {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.reservation_valid = 1;
-		state.reservation_addr = pa;
-		state.reservation_value = value;
+		state.reservation.valid = 1;
+		state.reservation.addr = pa;
+		state.reservation.value = value;
 		state
 	}
 

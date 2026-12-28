@@ -17,8 +17,11 @@ usage() {
     FREEBSD_DISK          镜像输出路径, 默认 build/freebsd.img
     FREEBSD_CROSS_BINDIR  交叉工具链目录, 默认 /opt/custom-llvm/bin
     FREEBSD_JOBS          并行数, 默认 8
+    FREEBSD_KERNEL_CONFIG 内核配置名, 默认 GENERIC-PROTO
     FREEBSD_ROOT_RW       取 1 时根文件系统挂载为可写, 默认只读
     FREEBSD_BOOT_SHELL    取 1 时跳过 rc 服务与安装程序, 直接进入 root shell
+    FREEBSD_PROTO_LOADER  指定 FreeBSD 端点装载器 ELF 时, 以该程序作为 /init
+                          并把根文件系统挂载为只读
     FREEBSD_IMAGE_ONLY    取 1 时跳过 world 与内核构建, 只重新生成镜像
     FORCE                 取 1 时覆盖已存在的镜像
 EOF
@@ -46,9 +49,11 @@ FREEBSD_OBJ="${FREEBSD_OBJ:-$ROOT/build/freebsd-obj}"
 FREEBSD_DISK="${FREEBSD_DISK:-$ROOT/build/freebsd.img}"
 FREEBSD_CROSS_BINDIR="${FREEBSD_CROSS_BINDIR:-/opt/custom-llvm/bin}"
 FREEBSD_JOBS="${FREEBSD_JOBS:-8}"
+FREEBSD_KERNEL_CONFIG="${FREEBSD_KERNEL_CONFIG:-GENERIC-PROTO}"
 FREEBSD_ROOT_RW="${FREEBSD_ROOT_RW:-0}"
 FREEBSD_BOOT_SHELL="${FREEBSD_BOOT_SHELL:-0}"
 FREEBSD_IMAGE_ONLY="${FREEBSD_IMAGE_ONLY:-0}"
+FREEBSD_PROTO_LOADER="${FREEBSD_PROTO_LOADER:-}"
 
 if [ ! -f "$FREEBSD_SRC/Makefile" ]; then
 	echo "错误: 缺少 FreeBSD 源码树 $FREEBSD_SRC" >&2
@@ -75,10 +80,19 @@ MAKE_ARGS=(
 	TARGET_ARCH=riscv64
 )
 
+config_source="$ROOT/bsp/configs/freebsd/$FREEBSD_KERNEL_CONFIG"
+if [ -f "$config_source" ]; then
+	cp "$config_source" "$FREEBSD_SRC/sys/riscv/conf/$FREEBSD_KERNEL_CONFIG"
+fi
+if [ ! -f "$FREEBSD_SRC/sys/riscv/conf/$FREEBSD_KERNEL_CONFIG" ]; then
+	echo "错误: 缺少 FreeBSD 内核配置 $FREEBSD_KERNEL_CONFIG" >&2
+	exit 1
+fi
+
 if [ "$FREEBSD_IMAGE_ONLY" != "1" ]; then
 	echo "==> 构建 FreeBSD world 与内核 (riscv64)"
 	MAKEOBJDIRPREFIX="$FREEBSD_OBJ" "${MAKE_ARGS[@]}" \
-		buildworld buildkernel KERNCONF=GENERIC \
+		buildworld buildkernel KERNCONF="$FREEBSD_KERNEL_CONFIG" \
 		MK_TESTS=no MK_DEBUG_FILES=no \
 		MK_DISK_IMAGE_TOOLS_BOOTSTRAP=yes
 fi
@@ -163,9 +177,24 @@ build_configured_image() {
 		'./etc/hostid type=file uname=root gname=wheel mode=0644'; do
 		printf '%s\n' "$entry" >>"$metalog"
 	done
-	printf '/dev/ufs/FreeBSD_Install / ufs rw,noatime 1 1\n' \
-		>"$stage/etc/fstab"
-	printf 'root_rw_mount="YES"\n' >"$stage/etc/rc.conf.local"
+	if [ -n "$FREEBSD_PROTO_LOADER" ]; then
+		if [ ! -f "$FREEBSD_PROTO_LOADER" ]; then
+			echo "错误: FreeBSD 端点装载器不存在: $FREEBSD_PROTO_LOADER" >&2
+			exit 1
+		fi
+		printf '%s\n' \
+			'./init type=file uname=root gname=wheel mode=0755' \
+			>>"$metalog"
+		cp "$FREEBSD_PROTO_LOADER" "$stage/init"
+		chmod 0755 "$stage/init"
+		printf '/dev/ufs/FreeBSD_Install / ufs ro,noatime 1 1\n' \
+			>"$stage/etc/fstab"
+		printf 'root_rw_mount="NO"\n' >"$stage/etc/rc.conf.local"
+	else
+		printf '/dev/ufs/FreeBSD_Install / ufs rw,noatime 1 1\n' \
+			>"$stage/etc/fstab"
+		printf 'root_rw_mount="YES"\n' >"$stage/etc/rc.conf.local"
+	fi
 	head -c 4096 /dev/urandom >"$stage/boot/entropy"
 	head -c 4 /dev/urandom >"$stage/etc/hostid"
 	{
@@ -180,7 +209,10 @@ build_configured_image() {
 		printf 'splash_txt_load="NO"\n'
 		printf 'bitmap_load="NO"\n'
 		printf 'vfs.mountroot.timeout="0"\n'
-		if [ "$FREEBSD_BOOT_SHELL" = "1" ]; then
+		printf 'vm.redzone.panic="1"\n'
+		if [ -n "$FREEBSD_PROTO_LOADER" ]; then
+			printf 'init_path="/init"\n'
+		elif [ "$FREEBSD_BOOT_SHELL" = "1" ]; then
 			printf 'init_path="/bin/sh"\n'
 		fi
 	} >"$stage/boot/loader.conf.local"
@@ -207,10 +239,14 @@ build_configured_image() {
 	rm -f "$esp" "$metalog" "$stage/etc/fstab" \
 		"$stage/etc/rc.conf.local" "$stage/boot/loader.conf.local" \
 		"$stage/boot/entropy" "$stage/etc/hostid" "$part"
+	if [ -n "$FREEBSD_PROTO_LOADER" ]; then
+		rm -f "$stage/init"
+	fi
 }
 
 release_target=mini-memstick
-if [ "$FREEBSD_ROOT_RW" = "1" ] || [ "$FREEBSD_BOOT_SHELL" = "1" ]; then
+if [ "$FREEBSD_ROOT_RW" = "1" ] || [ "$FREEBSD_BOOT_SHELL" = "1" ] ||
+	[ -n "$FREEBSD_PROTO_LOADER" ]; then
 	release_target=bootonly-memstick
 fi
 
@@ -219,13 +255,15 @@ PATH="$host_bin:$PATH" MAKEFS="$makefs" MKIMG="$mkimg" \
 	MAKEOBJDIRPREFIX="$FREEBSD_OBJ" \
 	"${MAKE_ARGS[@]}" \
 	"INSTALL_CMD=$xinstall" \
+	KERNCONF="$FREEBSD_KERNEL_CONFIG" \
 	-C "$FREEBSD_SRC/release" \
 	NOPKGBASE=1 NOPKG=1 NOPORTS=1 NOSRC=1 \
 	MK_TESTS=no MK_DEBUG_FILES=no \
 	WORLDDIR="$FREEBSD_SRC" \
 	"$release_target"
 
-if [ "$FREEBSD_ROOT_RW" = "1" ] || [ "$FREEBSD_BOOT_SHELL" = "1" ]; then
+if [ "$FREEBSD_ROOT_RW" = "1" ] || [ "$FREEBSD_BOOT_SHELL" = "1" ] ||
+	[ -n "$FREEBSD_PROTO_LOADER" ]; then
 	build_configured_image
 fi
 

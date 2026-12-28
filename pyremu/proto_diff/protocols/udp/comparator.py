@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.compare import StrictComparator
+from pyremu.proto_diff.differential.compare import StrictComparator
 
 
 class UdpComparator(StrictComparator):

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from pyremu.basic_types import IntPair
 from pyremu.utils.file_ops import ACCESS_READ_WRITE
 
 
@@ -71,7 +72,7 @@ class RegisterFieldMap:
     """寄存器位域的取值映射: 每对元素为原始取值与映射后的取值."""
 
     field: str
-    mapping: tuple[tuple[int, int], ...]
+    mapping: FieldMappings
     description: str = ""
 
     def decode(
@@ -122,8 +123,8 @@ class Update:
     """更新规则: 全部条件成立时把动作给出的字段状态写入字段."""
 
     name: str
-    condition: tuple[RegisterFieldState, ...]
-    action: tuple[RegisterFieldState, ...]
+    condition: RegisterFieldStates
+    action: RegisterFieldStates
     description: str = ""
 
 
@@ -176,3 +177,16 @@ class MemoryFieldState:
 
     field: str
     value: int
+
+
+FieldMapping = IntPair
+FieldMappings = tuple[FieldMapping, ...]
+RegisterFieldStates = tuple[RegisterFieldState, ...]
+Registers = tuple[Register, ...]
+RegisterFields = tuple[RegisterField, ...]
+RegisterFieldMaps = tuple[RegisterFieldMap, ...]
+Switches = tuple[Switch, ...]
+Updates = tuple[Update, ...]
+Events = tuple[Event, ...]
+MemoryFields = tuple[MemoryField, ...]
+MemoryFieldStates = tuple[MemoryFieldState, ...]

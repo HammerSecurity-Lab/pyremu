@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.event_log import FrameRecord
+from pyremu.proto_diff.event_log import FrameRecords
 from pyremu.proto_diff.protocols.common import payload_digest
-from pyremu.proto_diff.trace import TraceEvent, TraceNormalizer
+from pyremu.proto_diff.types import (
+    TraceEvent,
+    TraceNormalizer,
+)
 
 PROTOCOL = "udp"
 
@@ -16,7 +19,7 @@ class UdpNormalizer(TraceNormalizer):
 
     def normalize(
         self,
-        records: tuple[FrameRecord, ...],
+        records: FrameRecords,
     ) -> list[TraceEvent]:
         events: list[TraceEvent] = []
         for record in records:

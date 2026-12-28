@@ -38,6 +38,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="在轨迹比较中加入请求应答语义反馈",
     )
 
+    response_diff = subparsers.add_parser(
+        "response-diff",
+        help="比较两份事件日志的响应流程与结果",
+    )
+    response_diff.add_argument("--a", type=Path, required=True)
+    response_diff.add_argument("--b", type=Path, required=True)
+
     broker = subparsers.add_parser("broker", help="启动帧级中间人")
     broker.add_argument("--socket", type=Path, required=True)
     broker.add_argument("--schedule", type=Path)

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pyremu.basic_types import StrPair
 from pyremu.check_configs import (
     AddrSpaceKind,
     DevAddrAttrs,
@@ -51,7 +52,7 @@ class DeviceSpec:
     name: str
     size: int | None = _PAGE_SIZE
     align: int | None = _PAGE_SIZE
-    chip_source: tuple[str, str] | None = None
+    chip_source: StrPair | None = None
     irq_source: str | None = None
     modes: frozenset[InterruptMode] | None = None
     requires_disk_image: bool = False
@@ -129,7 +130,8 @@ class DeviceSpec:
 
 # 各外设的区间、芯片设备树来源与中断源字段.
 # 中断控制器的区间仅在对应模式下参与分配.
-DEVICE_SPECS: tuple[DeviceSpec, ...] = (
+DeviceSpecs = tuple[DeviceSpec, ...]
+DEVICE_SPECS: DeviceSpecs = (
     DeviceSpec("uart", chip_source=("periph", "uart"), irq_source="uart"),
     DeviceSpec("spi", chip_source=("periph", "spi")),
     DeviceSpec("i2c", chip_source=("periph", "i2c")),

@@ -39,6 +39,8 @@ from pyremu.platform.types import (
     PlatformParams,
     ReservedMemoryRequest,
     SpiDevice,
+    UartConfig,
+    VirtioBlkConfig,
 )
 
 __all__ = [
@@ -58,5 +60,7 @@ __all__ = [
     "PlatformParams",
     "ReservedMemoryRequest",
     "SpiDevice",
+    "UartConfig",
+    "VirtioBlkConfig",
     "validate_addr_spaces",
 ]

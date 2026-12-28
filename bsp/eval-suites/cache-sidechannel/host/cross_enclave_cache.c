@@ -53,14 +53,14 @@ static const char *run_state_name(int rc) {
 	}
 }
 
-/* TEE_IOC_SHUTDOWN 为 _IOW, 驱动 copy_from_user 读取 struct tee_enclave_token_args
+/* TEE_IOC_SHUTDOWN 为 _IOW, 驱动 copy_from_user 读取 struct tee_token_args
  * (目标飞地编号 + 管理令牌). 本文件的飞地均由 TEE_IOC_CREATE 创建, 其登记的管理
  * 令牌恒为 0. 返回 ioctl 的原始返回值, 供调用方打印 rc. */
 static int do_shutdown(
 	int fd,
 	uint64_t enclave_id
 ) {
-	struct tee_enclave_token_args args = {
+	struct tee_token_args args = {
 		.enclave_id = enclave_id,
 		.token		= 0,
 	};
@@ -92,7 +92,7 @@ int main(
 
 	/* 查询初始内存 */
 	struct tee_mem_info mem;
-	if (ioctl(fd, TEE_IOC_GET_MEM, &mem) == 0) {
+	if (ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem) == 0) {
 		printf(
 			"[host] initial: avail=%lu partitions (%lu MiB)\n\n",
 			(unsigned long)mem.free_total, (unsigned long)(mem.free_total * 2)
@@ -132,7 +132,7 @@ int main(
 	uint64_t victim_id = victim_create.enclave_id;
 	printf("[host] victim created (id=%lu)\n", (unsigned long)victim_id);
 
-	struct tee_enclave_run_args victim_args = {
+	struct tee_run_args victim_args = {
 		.enclave_id	 = victim_id,
 		.token		 = 0,
 		.max_seconds = 0,
@@ -152,7 +152,7 @@ int main(
 	}
 
 	/* victim 存活时分区与 L2 缓存行保留, 内存统计才有意义. */
-	if (rc == TEE_RUN_SUSPENDED && ioctl(fd, TEE_IOC_GET_MEM, &mem) == 0) {
+	if (rc == TEE_RUN_SUSPENDED && ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem) == 0) {
 		printf(
 			"[host] victim alive: avail=%lu partitions\n\n",
 			(unsigned long)mem.free_total
@@ -174,7 +174,7 @@ int main(
 	uint64_t attacker_id = attacker_create.enclave_id;
 	printf("[host] attacker created (id=%lu)\n", (unsigned long)attacker_id);
 
-	struct tee_enclave_run_args attacker_args = {
+	struct tee_run_args attacker_args = {
 		.enclave_id	 = attacker_id,
 		.token		 = 0,
 		.max_seconds = 0,
@@ -196,7 +196,7 @@ shutdown_victim:
 	rc = do_shutdown(fd, victim_id);
 	printf("[host] victim SHUTDOWN (rc=%d)\n", rc);
 
-	if (ioctl(fd, TEE_IOC_GET_MEM, &mem) == 0) {
+	if (ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem) == 0) {
 		printf(
 			"[host] after cleanup: avail=%lu partitions\n",
 			(unsigned long)mem.free_total

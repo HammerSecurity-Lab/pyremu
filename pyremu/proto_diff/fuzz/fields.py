@@ -7,13 +7,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-Span = tuple[int, int]
-Locator = Callable[[bytes], Span | None]
+from pyremu.basic_types import StrValues
+from pyremu.proto_diff.types import Locator
 
 FIELD_LOCATORS: dict[str, Locator] = {}
+FIELD_ROOTS: dict[str, str | Callable[[bytes], str]] = {}
+PROTOCOL_MATCHERS: dict[str, Callable[[bytes], bool]] = {}
 
 # 目标协议到字段前缀的映射; 用于只变异被测协议的字段.
-PROTOCOL_FIELD_PREFIXES: dict[str, tuple[str, ...]] = {
+PROTOCOL_FIELD_PREFIXES: dict[str, StrValues] = {
     "eth": ("eth",),
     "ipv4": ("ipv4",),
     "ipv6": ("ipv6",),
@@ -34,11 +36,52 @@ def register_field(path: str, locator: Locator) -> None:
     FIELD_LOCATORS[path] = locator
 
 
+def register_field_root(
+    prefix: str,
+    root: str | Callable[[bytes], str],
+) -> None:
+    """登记字段前缀所属协议定义链的根协议."""
+    FIELD_ROOTS[prefix] = root
+
+
+def register_protocol_matcher(
+    protocol: str,
+    matcher: Callable[[bytes], bool],
+) -> None:
+    """登记判定报文是否属于指定协议层的函数."""
+    PROTOCOL_MATCHERS[protocol] = matcher
+
+
+def field_root(field: str, frame: bytes) -> str | None:
+    """按字段前缀与帧内容返回协议定义链的根协议名."""
+    prefix = field.partition(".")[0]
+    root = FIELD_ROOTS.get(prefix)
+    if root is None:
+        return None
+    if isinstance(root, str):
+        return root
+    return root(frame)
+
+
 def field_locator(path: str) -> Locator | None:
     return FIELD_LOCATORS.get(path)
 
 
-def protocol_fields(protocol: str) -> tuple[str, ...]:
+def protocol_present(protocol: str, frame: bytes) -> bool:
+    """判断报文中是否出现指定协议层."""
+    matcher = PROTOCOL_MATCHERS.get(protocol)
+    if matcher is not None and not matcher(frame):
+        return False
+    prefixes = PROTOCOL_FIELD_PREFIXES.get(protocol, (protocol,))
+    prefixes_with_dot = tuple(f"{prefix}." for prefix in prefixes)
+    return any(
+        locator(frame) is not None
+        for path, locator in FIELD_LOCATORS.items()
+        if path.startswith(prefixes_with_dot)
+    )
+
+
+def protocol_fields(protocol: str) -> StrValues:
     """返回某个协议已登记的全部字段路径."""
     prefixes = PROTOCOL_FIELD_PREFIXES.get(protocol)
     if prefixes is None:

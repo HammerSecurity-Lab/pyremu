@@ -31,7 +31,9 @@ use crate::syscall::{EAGAIN, ECHILD, EINTR, EINVAL, ENODEV, ENOMEM, ESRCH};
 use crate::trap::frame::{A0, TrapGprs};
 use crate::{csr, ecall_aux, paging};
 
-use super::proc_state::{NO_PARENT, ProcCtl, TaMemCtx, fork_child_state, trap_proc};
+use super::proc_state::{
+	NO_PARENT, ProcCtl, TaMemCtx, fork_child_state, trap_proc, wait_status_word,
+};
 
 /// 进程表容量。启动进程占用槽位 0。
 pub const NUM_PROCS: usize = 8;
@@ -328,10 +330,25 @@ pub fn clone_process(gprs: &TrapGprs, flags: u64) -> u64 {
 /// 此归还 —— 本运行时没有物理页回收路径, 页池只前进不回退, 释放线程槽位即代表
 /// 该进程不再占用调度资源。
 pub fn exit_process(slot: usize, code: u64) {
+	finish_process(slot, code, 0);
+}
+
+/// 按默认信号处置终止进程. 进程的等待状态记为被信号终止, 飞地退出码仍取
+/// 128 + 信号编号.
+pub fn exit_process_by_signal(slot: usize, sig_num: u64) {
+	finish_process(
+		slot,
+		sig::SIGNAL_EXIT_OFFSET + sig_num,
+		(sig_num & 0x7f) as u8,
+	);
+}
+
+fn finish_process(slot: usize, code: u64, term_signal: u8) {
 	let parent = unsafe { PROCS[slot].parent };
 	unsafe {
 		PROCS[slot].exited = true;
 		PROCS[slot].exit_code = code;
+		PROCS[slot].term_signal = term_signal;
 		PROCS[slot].sig.clear_pending();
 		PROCS[slot].itimer_next = 0;
 		PROCS[slot].itimer_interval = 0;
@@ -398,10 +415,10 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> u64 {
 		}
 
 		if let Some(s) = zombie {
-			let (child_pid, code) = unsafe { (PROCS[s].pid, PROCS[s].exit_code) };
+			let (child_pid, code, term_signal) =
+				unsafe { (PROCS[s].pid, PROCS[s].exit_code, PROCS[s].term_signal) };
 			if status != 0 {
-				// 正常退出: 退出码置于状态字的高字节 (wait 状态字约定)。
-				let word = ((code & 0xff) << 8) as u32;
+				let word = wait_status_word(code, term_signal);
 				unsafe {
 					ptr::write_volatile(status as *mut u32, word);
 				}
@@ -489,7 +506,7 @@ pub fn deliver_pending(gprs: &mut TrapGprs, sepc: u64) -> Option<u64> {
 	match sig::disposition(state, sig_num) {
 		sig::Disposition::Ignore => None,
 		sig::Disposition::Terminate => {
-			exit_process(slot, sig::SIGNAL_EXIT_OFFSET + (sig_num as u64));
+			exit_process_by_signal(slot, sig_num as u64);
 			None
 		}
 		sig::Disposition::Handle(handler) => {
@@ -568,10 +585,7 @@ pub fn deliver_module_fault(module_id: u32) -> Option<u64> {
 			sig::build_frame(state, sig::SIGBUS, handler, outer, resume_pc)
 		}
 		sig::Disposition::Terminate => {
-			exit_process(
-				trap_proc(),
-				sig::SIGNAL_EXIT_OFFSET + (sig::SIGBUS as u64),
-			);
+			exit_process_by_signal(trap_proc(), sig::SIGBUS as u64);
 			resume_pc
 		}
 		// 可信应用忽略该信号: 本次故障除弃用该模块之外不产生别的作用。

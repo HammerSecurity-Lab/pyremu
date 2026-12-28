@@ -17,6 +17,9 @@ from pyremu.memory.tlb import decode_tlb_perm
 from pyremu.utils.math import check_rv64_addr
 from pyremu.utils.wrapper import seize_val_err
 
+CacheArgs = tuple[bool, int | None, int | None, int | None, int | None]
+CacheScope = tuple[range | list[int], int | None, bool, int | None]
+
 
 class TlbCacheOps(SharedAttrs):
     """TLB 和 L2 缓存显示."""
@@ -237,7 +240,7 @@ class TlbCacheOps(SharedAttrs):
         cache_args: str | None,
         sets: int,
         ways: int,
-    ) -> tuple[bool, int | None, int | None, int | None, int | None]:
+    ) -> CacheArgs:
         """解析 cache 命令参数.
 
         返回 (error, target_set, target_way, range_start, range_end).
@@ -328,7 +331,7 @@ class TlbCacheOps(SharedAttrs):
         arg: str | None,
         num_sets: int,
         ways: int,
-    ) -> tuple[range | list[int], int | None, bool, int | None] | None:
+    ) -> CacheScope | None:
         """解析参数并给出 (待遍历的 set, 目标 way, 是否完整转储, 行数上限).
 
         参数非法时报告错误并返回 None.
@@ -352,7 +355,7 @@ class TlbCacheOps(SharedAttrs):
         self,
         entries,
         ways: int,
-        scope: tuple[range | list[int], int | None, bool, int | None],
+        scope: CacheScope,
     ) -> list[str]:
         """按 scope 给出的 set/way 与行数上限收集已格式化的 valid 行."""
         set_range, target_way, full_dump, limit = scope

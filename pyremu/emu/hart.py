@@ -47,6 +47,7 @@ from pyremu.nexus import (
     fp_exec_fma,
     fp_exec_op,
     HartFfiOps,
+    ImsicFfiOps,
 )
 from pyremu.utils.mask import mask16, mask64, sext, sext32, sint64
 
@@ -55,7 +56,13 @@ _MSTATUS_FS = 0b11 << 13
 _MSTATUS_SD = 1 << 63
 
 
-class Hart(CompressedInstrOps, SysInstrOps, HartFfiOps, HartWithRegs):
+class Hart(
+    CompressedInstrOps,
+    SysInstrOps,
+    HartFfiOps,
+    ImsicFfiOps,
+    HartWithRegs,
+):
     # 每条指令复用的字段结构; 首次解码时创建.
     _decoded: DecodedFields | None = None
 

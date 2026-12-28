@@ -8,14 +8,14 @@ use crate::instr::exec::{
 use crate::instr::handlers::PmpCtx;
 use crate::instr::ExecCtx;
 use crate::interrupt::clock::{advance_clock_source, NS_PER_INSTR};
-use crate::interrupt::{step_interrupts, IID_S_IPI};
+use crate::interrupt::imsic::IID_S_IPI;
+use crate::interrupt::step_interrupts;
+use crate::interrupt::{IrqCtx, MSIP_PENDING_STRIDE};
 use crate::mem::translate::TlbEntry;
 use crate::mem::translate::WalkCtx;
 use crate::peripheral::bus::BusCtx;
 use crate::peripheral::DevCtx;
-use crate::shared::{
-	IrqCtx, ModuleState, SharedDevCtx, StopInfo, MSIP_PENDING_STRIDE,
-};
+use crate::smp::{ModuleState, SharedDevCtx, StopInfo};
 use crate::state::HartState;
 use crate::trap::{exc_code, mcause_val};
 use std::cell::Cell;
@@ -115,13 +115,16 @@ fn cross_page_read_splices_non_consecutive_pa() {
 	}
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::U; // U 模式: 需要页表遍历, PMP 为宽松条目
-	state.mmu_mode = 8; // Sv39
+	state.exec.mode = riscv_mode::U; // U 模式: 需要页表遍历, PMP 为宽松条目
+	state.exec.mmu_mode = 8; // Sv39
 	state.satp = satp;
 	// 本用例校验跨页拆分, 故声明 Svadu 保留硬件置位 A/D.
-	state.isa_exts.enable(crate::instr::isa_ext::IsaExt::Svadu);
+	state
+		.exec
+		.isa_exts
+		.enable(crate::instr::isa_ext::IsaExt::Svadu);
 	// 把 dtlb 全部置为无效, 强制进行页表遍历.
-	for e in state.dtlb.iter_mut() {
+	for e in state.tlb.dtlb.iter_mut() {
 		*e = TlbEntry::empty();
 	}
 
@@ -171,11 +174,14 @@ fn cross_page_write_scatters_non_consecutive_pa() {
 	);
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::U;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::U;
+	state.exec.mmu_mode = 8;
 	state.satp = satp;
-	state.isa_exts.enable(crate::instr::isa_ext::IsaExt::Svadu);
-	for e in state.dtlb.iter_mut() {
+	state
+		.exec
+		.isa_exts
+		.enable(crate::instr::isa_ext::IsaExt::Svadu);
+	for e in state.tlb.dtlb.iter_mut() {
 		*e = TlbEntry::empty();
 	}
 
@@ -240,11 +246,14 @@ fn cross_page_write_second_page_fault_writes_nothing() {
 	}
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::U;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::U;
+	state.exec.mmu_mode = 8;
 	state.satp = satp;
-	state.isa_exts.enable(crate::instr::isa_ext::IsaExt::Svadu);
-	for e in state.dtlb.iter_mut() {
+	state
+		.exec
+		.isa_exts
+		.enable(crate::instr::isa_ext::IsaExt::Svadu);
+	for e in state.tlb.dtlb.iter_mut() {
 		*e = TlbEntry::empty();
 	}
 
@@ -319,11 +328,14 @@ fn cross_page_write_second_page_read_only_writes_nothing() {
 	}
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::U;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::U;
+	state.exec.mmu_mode = 8;
 	state.satp = satp;
-	state.isa_exts.enable(crate::instr::isa_ext::IsaExt::Svadu);
-	for e in state.dtlb.iter_mut() {
+	state
+		.exec
+		.isa_exts
+		.enable(crate::instr::isa_ext::IsaExt::Svadu);
+	for e in state.tlb.dtlb.iter_mut() {
 		*e = TlbEntry::empty();
 	}
 
@@ -375,9 +387,9 @@ fn cross_page_write_second_page_read_only_writes_nothing() {
 #[test]
 fn load_rd_equals_rs1_uses_old_value_for_address() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
+	state.exec.mode = riscv_mode::M;
 	state.gprs[15] = 0x100; // a5 指向主存内的低地址
-	state.mmu_mode = 0; // Bare 模式: 虚拟地址即物理地址
+	state.exec.mmu_mode = 0; // Bare 模式: 虚拟地址即物理地址
 
 	let mut ram = vec![0xCDu8; 0x1000];
 	let ctx = WalkCtx {
@@ -397,15 +409,15 @@ fn load_rd_equals_rs1_uses_old_value_for_address() {
 	let _mtime = std::sync::atomic::AtomicU64::new(0);
 	let _mtimecmp = std::sync::atomic::AtomicU64::new(0);
 	let _msip = std::sync::atomic::AtomicU8::new(0);
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: &_mtime,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &_mtimecmp,
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &_msip,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -462,7 +474,7 @@ fn load_rd_equals_rs1_uses_old_value_for_address() {
 			addrs: std::ptr::null(),
 			num: 0,
 		},
-		&clint,
+		&irq,
 		&shared,
 	);
 	let exec = ExecCtx {
@@ -488,8 +500,8 @@ fn load_rd_equals_rs1_uses_old_value_for_address() {
 #[test]
 fn load_rd_equals_rs1_preserves_rd_on_pagefault() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::U; // U 模式: 启用 Sv39
-	state.mmu_mode = 8; // Sv39
+	state.exec.mode = riscv_mode::U; // U 模式: 启用 Sv39
+	state.exec.mmu_mode = 8; // Sv39
 	state.satp = 8u64 << 60; // Sv39, 根页表 PPN 为 0
 	state.stvec = 0x80000400; // S 模式陷阱入口地址
 	state.medeleg = 1 << 13; // 把 LdPageFault 委派到 S 模式
@@ -512,15 +524,15 @@ fn load_rd_equals_rs1_preserves_rd_on_pagefault() {
 	let _mtime = std::sync::atomic::AtomicU64::new(0);
 	let _mtimecmp = std::sync::atomic::AtomicU64::new(0);
 	let _msip = std::sync::atomic::AtomicU8::new(0);
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: &_mtime,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &_mtimecmp,
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &_msip,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -572,7 +584,7 @@ fn load_rd_equals_rs1_preserves_rd_on_pagefault() {
 			addrs: std::ptr::null(),
 			num: 0,
 		},
-		&clint,
+		&irq,
 		&shared,
 	);
 	let exec = ExecCtx {
@@ -604,7 +616,7 @@ fn load_rd_equals_rs1_preserves_rd_on_pagefault() {
 #[test]
 fn csrrw_rd_equals_rs1_swaps_correctly() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
+	state.exec.mode = riscv_mode::M;
 	// a5 为写入 CSR 的值. stvec 的 MODE 取 2 及以上为保留编码, 写入被忽略,
 	// 故取 MODE 为 0 的合法值
 	state.gprs[15] = 0xdeadbee0;
@@ -616,15 +628,15 @@ fn csrrw_rd_equals_rs1_swaps_correctly() {
 		addr: std::ptr::null_mut(),
 		num: 0,
 	};
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: std::ptr::null(),
 			mtime_frac: std::ptr::null(),
 			mtimecmp: std::ptr::null(),
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: std::ptr::null(),
 			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
@@ -632,9 +644,17 @@ fn csrrw_rd_equals_rs1_swaps_correctly() {
 			hart_states: std::cell::Cell::new(std::ptr::null()),
 		},
 	};
-	let mut csr_ctx = crate::csr::CsrContext::new(&mut state, 0, &pmp, &clint);
+	let mut csr_ctx = crate::instr::csr::CsrContext::new(&mut state, 0, &pmp, &irq);
 	// CSRRW a5, stvec, a5: funct3 为 001, rd 为 15, rs1 为 15, csr 为 0x105
-	let adv = crate::csr::handle_csr(&mut csr_ctx, 15, 15, 0x105, 1, 0, &mut result);
+	let adv = crate::instr::csr::handle_csr(
+		&mut csr_ctx,
+		15,
+		15,
+		0x105,
+		1,
+		0,
+		&mut result,
+	);
 	assert_eq!(adv, 4);
 	// a5 此时应为 stvec 的旧值 0x80001000, 而不是写入值
 	assert_eq!(
@@ -652,7 +672,7 @@ fn csrrw_rd_equals_rs1_swaps_correctly() {
 #[test]
 fn csrrs_rd_equals_rs1_sets_bits_correctly() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
+	state.exec.mode = riscv_mode::M;
 	state.gprs[10] = 0x0000000f; // a0 为要置位的掩码
 	state.mie = 0x00000088; // mie 的 MTIE 与 MSIE 位已置位
 
@@ -662,15 +682,15 @@ fn csrrs_rd_equals_rs1_sets_bits_correctly() {
 		addr: std::ptr::null_mut(),
 		num: 0,
 	};
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: std::ptr::null(),
 			mtime_frac: std::ptr::null(),
 			mtimecmp: std::ptr::null(),
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: std::ptr::null(),
 			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
@@ -678,9 +698,17 @@ fn csrrs_rd_equals_rs1_sets_bits_correctly() {
 			hart_states: std::cell::Cell::new(std::ptr::null()),
 		},
 	};
-	let mut csr_ctx = crate::csr::CsrContext::new(&mut state, 0, &pmp, &clint);
+	let mut csr_ctx = crate::instr::csr::CsrContext::new(&mut state, 0, &pmp, &irq);
 	// CSRRS a0, mie, a0: funct3 为 010, rd 为 10, rs1 为 10, csr 为 0x304
-	let adv = crate::csr::handle_csr(&mut csr_ctx, 10, 10, 0x304, 2, 0, &mut result);
+	let adv = crate::instr::csr::handle_csr(
+		&mut csr_ctx,
+		10,
+		10,
+		0x304,
+		2,
+		0,
+		&mut result,
+	);
 	assert_eq!(adv, 4);
 	// a0 应为 mie 的旧值 0x88, 而不是掩码
 	assert_eq!(
@@ -697,7 +725,7 @@ fn csrrs_rd_equals_rs1_sets_bits_correctly() {
 #[test]
 fn csrrs_time_rdtime_stays_in_acceleration() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::S;
+	state.exec.mode = riscv_mode::S;
 	state.mcounteren = 0b111; // 允许 S 模式读取 cycle 的 bit 0、time 的 bit 1 与 instret 的 bit 2
 	let mtime_atomic = AtomicU64::new(0x1234_5678_9abc_def0);
 
@@ -707,15 +735,15 @@ fn csrrs_time_rdtime_stays_in_acceleration() {
 		addr: std::ptr::null_mut(),
 		num: 0,
 	};
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: std::ptr::null(),
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: std::ptr::null(),
 			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
@@ -723,10 +751,10 @@ fn csrrs_time_rdtime_stays_in_acceleration() {
 			hart_states: std::cell::Cell::new(std::ptr::null()),
 		},
 	};
-	let mut csr_ctx = crate::csr::CsrContext::new(&mut state, 0, &pmp, &clint);
+	let mut csr_ctx = crate::instr::csr::CsrContext::new(&mut state, 0, &pmp, &irq);
 
 	// csrrs a0, time, x0: funct3 为 010, rd 为 10, rs1 为 0, csr 为 0xC01
-	let adv = crate::csr::handle_csr(
+	let adv = crate::instr::csr::handle_csr(
 		&mut csr_ctx,
 		10,
 		0,
@@ -750,7 +778,7 @@ fn csrrs_time_rdtime_stays_in_acceleration() {
 
 	// timeh 即 0xC81: 仅 RV32 存在, RV64 上读取触发 IllInstr
 	result.exit_reason = 0;
-	let adv = crate::csr::handle_csr(
+	let adv = crate::instr::csr::handle_csr(
 		&mut csr_ctx,
 		11,
 		0,
@@ -769,7 +797,7 @@ fn csrrs_time_rdtime_stays_in_acceleration() {
 
 	// cycle 即 0xC00: csrrs a2, cycle, x0 同样只读, 写回值被忽略
 	result.exit_reason = 0;
-	let adv = crate::csr::handle_csr(
+	let adv = crate::instr::csr::handle_csr(
 		&mut csr_ctx,
 		12,
 		0,
@@ -783,19 +811,19 @@ fn csrrs_time_rdtime_stays_in_acceleration() {
 }
 
 /// 构造最小的 CLINT 上下文, 定时器与核间中断均关闭, 供中断边界用例使用.
-fn clint_ctx_empty() -> IrqCtx {
+fn irq_ctx_empty() -> IrqCtx {
 	let _mtime = Box::new(std::sync::atomic::AtomicU64::new(0));
 	let _mtimecmp = Box::new(std::sync::atomic::AtomicU64::new(0));
 	let _msip = Box::new(std::sync::atomic::AtomicU8::new(0));
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: &*_mtime,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &*_mtimecmp,
 			timebase_hz: 0,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &*_msip,
 			harts_num: 1,
 			msip_pending: Cell::new(std::ptr::null()),
@@ -806,7 +834,7 @@ fn clint_ctx_empty() -> IrqCtx {
 	std::mem::forget(_mtime);
 	std::mem::forget(_mtimecmp);
 	std::mem::forget(_msip);
-	clint
+	irq
 }
 
 /// 时钟源只按指令条数推进: 1600 条指令每指令 20 纳秒, 在 10 MHz 下推进 320 个
@@ -820,15 +848,15 @@ fn advance_clock_source_pure_instruction_advance_independent_of_elapsed() {
 	let mtime_atomic = AtomicU64::new(base_mtime);
 	let mtimecmp_atomic = AtomicU64::new(0);
 	let msip_atomic = AtomicU8::new(0);
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp_atomic as *const AtomicU64,
 			timebase_hz,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip_atomic as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
@@ -857,7 +885,7 @@ fn advance_clock_source_pure_instruction_advance_independent_of_elapsed() {
 			.checked_sub(std::time::Duration::from_millis(elapsed_ms))
 			.expect("Instant 减法不应下溢");
 		mtime_atomic.store(base_mtime, Ordering::Relaxed);
-		advance_clock_source(&module, &clint, &state);
+		advance_clock_source(&module, &irq, &state);
 		let delta = mtime_atomic.load(Ordering::Relaxed) - base_mtime;
 		assert_eq!(
 			delta, 320,
@@ -877,15 +905,15 @@ fn advance_clock_source_zero_instr_does_not_advance() {
 	let mtime_atomic = AtomicU64::new(base_mtime);
 	let mtimecmp_atomic = AtomicU64::new(0);
 	let msip_atomic = AtomicU8::new(0);
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp_atomic as *const AtomicU64,
 			timebase_hz,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip_atomic as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
@@ -912,7 +940,7 @@ fn advance_clock_source_zero_instr_does_not_advance() {
 		.checked_sub(std::time::Duration::from_millis(100))
 		.expect("Instant 减法不应下溢");
 	mtime_atomic.store(base_mtime, Ordering::Relaxed);
-	advance_clock_source(&module, &clint, &state);
+	advance_clock_source(&module, &irq, &state);
 	let delta = mtime_atomic.load(Ordering::Relaxed) - base_mtime;
 	assert_eq!(
 		delta, 0,
@@ -934,15 +962,15 @@ fn advance_clock_source_matches_per_instruction_fetch_max() {
 	let mtime_atomic = AtomicU64::new(base_mtime);
 	let mtimecmp_atomic = AtomicU64::new(0);
 	let msip_atomic = AtomicU8::new(0);
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
 			mtime_frac: std::ptr::null(),
 			mtimecmp: &mtimecmp_atomic as *const AtomicU64,
 			timebase_hz,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip_atomic as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
@@ -965,7 +993,7 @@ fn advance_clock_source_matches_per_instruction_fetch_max() {
 	// 1024 条指令跨 204 个 tick; 起点先位于 tick 内部, 使两种情形都出现.
 	for delta in 5u64..1024 {
 		state.total_instrs = ref_instrs + delta;
-		advance_clock_source(&module, &clint, &state);
+		advance_clock_source(&module, &irq, &state);
 		let expected =
 			base_mtime + (delta * timebase_hz * NS_PER_INSTR) / 1_000_000_000;
 		let actual = mtime_atomic.load(Ordering::Relaxed);
@@ -987,15 +1015,15 @@ fn advance_clock_source_carries_sub_tick_remainder_across_rounds() {
 	let frac_atomic = AtomicU64::new(0);
 	let mtimecmp_atomic = AtomicU64::new(0);
 	let msip_atomic = AtomicU8::new(0);
-	let clint = IrqCtx {
-		timer: crate::shared::TimerCtx {
+	let irq = IrqCtx {
+		timer: crate::interrupt::TimerCtx {
 			base: 0,
 			mtime: &mtime_atomic as *const AtomicU64,
 			mtime_frac: &frac_atomic as *const AtomicU64,
 			mtimecmp: &mtimecmp_atomic as *const AtomicU64,
 			timebase_hz,
 		},
-		harts: crate::shared::HartTable {
+		harts: crate::interrupt::HartTable {
 			msip: &msip_atomic as *const AtomicU8,
 			harts_num: 1,
 			msip_pending: std::cell::Cell::new(std::ptr::null()),
@@ -1017,7 +1045,7 @@ fn advance_clock_source_carries_sub_tick_remainder_across_rounds() {
 		0,
 		vec![0u64].into_boxed_slice(),
 	);
-	advance_clock_source(&round1, &clint, &state);
+	advance_clock_source(&round1, &irq, &state);
 	assert_eq!(mtime_atomic.load(Ordering::Relaxed), 0);
 	assert_eq!(frac_atomic.load(Ordering::Relaxed), 600_000_000);
 
@@ -1032,7 +1060,7 @@ fn advance_clock_source_carries_sub_tick_remainder_across_rounds() {
 		0,
 		vec![300u64].into_boxed_slice(),
 	);
-	advance_clock_source(&round2, &clint, &state);
+	advance_clock_source(&round2, &irq, &state);
 	assert_eq!(mtime_atomic.load(Ordering::Relaxed), 1);
 	assert_eq!(frac_atomic.load(Ordering::Relaxed), 200_000_000);
 }
@@ -1060,7 +1088,7 @@ fn advance_clock_source_instruction_floor_meets_hz250_tick_budget() {
 ///
 /// 访存与设备表在本路径上不参与判定, 占位结构以泄漏的方式获得与用例相同的
 /// 生命周期.
-fn test_exec(clint: &IrqCtx) -> ExecCtx<'_> {
+fn test_exec(irq: &IrqCtx) -> ExecCtx<'_> {
 	let walk: &WalkCtx = Box::leak(Box::new(WalkCtx {
 		ram: std::ptr::null_mut(),
 		ram_size: 0,
@@ -1096,7 +1124,7 @@ fn test_exec(clint: &IrqCtx) -> ExecCtx<'_> {
 			addrs: std::ptr::null(),
 			num: 0,
 		},
-		clint,
+		irq,
 		&shared,
 	)));
 	ExecCtx {
@@ -1117,15 +1145,15 @@ fn legacy_plic_meip_does_not_force_enable_meie() {
 	// mie.MEIE, sbi_irqchip_process 恒返回 SBI_ENODEV. 若对瞬时 MEIP 强制
 	// 使能 MEIE, M 级外部陷阱会进入 OpenSBI 无法处理的 irqchip, 经
 	// sbi_trap_error 与 sbi_hart_hang 使整个 SMP 启动停滞.
-	let clint = clint_ctx_empty();
+	let irq = irq_ctx_empty();
 	let mut state: HartState = unsafe { std::mem::zeroed() };
 	state.mhartid = 0;
-	state.mode = riscv_mode::S;
+	state.exec.mode = riscv_mode::S;
 	state.mstatus = 1 << 3; // MIE 为 1, M 级中断可抢占 S 模式
 	state.mie = 0; // 中断使能位全为 0, 含 MEIE
 	state.mip.store(1 << 11, Ordering::Release); // 瞬时 MEIP
 
-	let exec = test_exec(&clint);
+	let exec = test_exec(&irq);
 	step_interrupts(&mut state, exec.bus);
 
 	assert_eq!(
@@ -1145,20 +1173,20 @@ fn aia_imsic_meip_still_force_enables_meie() {
 	// AIA 模式下 imsic 存在时该强制使能必须保留: OpenSBI 的 IMSIC 核间中断
 	// 路径经 MEIP 投递 IID=1 与 IID=3, 可能不显式置位 mie.MEIE, 缺少该位时
 	// WFI 中的 hart 永远不会被核间中断唤醒, SMP 启动停滞.
-	let clint = clint_ctx_empty();
+	let irq = irq_ctx_empty();
 	let mut state: HartState = unsafe { std::mem::zeroed() };
 	state.mhartid = 0;
-	state.mode = riscv_mode::S;
+	state.exec.mode = riscv_mode::S;
 	state.mstatus = 1 << 3; // MIE 为 1
 	state.mie = 0;
 	state.mip.store(1 << 11, Ordering::Release); // MEIP (IMSIC IPI)
-	state.imsic_m.present = 1;
+	state.imsic.m.present = 1;
 	// 使 IMSIC 的 M 模式中断文件持有 IPI 位, 使陈旧位清理保留 MEIP.
 	// 否则 eidelivery 为 0 且无 IPI 时会清除 MEIP, 后续断言失去意义.
-	state.imsic_m.eip[0]
+	state.imsic.m.eip[0]
 		.store(1 << crate::interrupt::imsic::IID_M_IPI, Ordering::Release);
 
-	let exec = test_exec(&clint);
+	let exec = test_exec(&irq);
 	step_interrupts(&mut state, exec.bus);
 
 	assert_eq!(
@@ -1175,14 +1203,14 @@ fn aia_imsic_meip_still_force_enables_meie() {
 fn aia_state_with_seip_asserted(mdid: u64) -> HartState {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
 	state.mhartid = 0;
-	state.mode = riscv_mode::S;
+	state.exec.mode = riscv_mode::S;
 	state.mstatus = 1 << 3; // MIE 为 1, M 级中断可抢占 S 模式
 	state.mie = 0; // 未使能任何中断, 含 SEIE
-	state.mdid = mdid;
+	state.exec.mdid = mdid;
 	state.mip.store(1 << 9, Ordering::Release); // SEIP
-	state.imsic_s.present = 1;
-	state.imsic_s.eidelivery = 1;
-	state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Release);
+	state.imsic.s.present = 1;
+	state.imsic.s.eidelivery = 1;
+	state.imsic.s.eip[0].store(1 << IID_S_IPI, Ordering::Release);
 	state
 }
 
@@ -1193,10 +1221,10 @@ fn enclave_context_seip_does_not_force_enable_seie() {
 	// 任何一处区分当前驻留的 S 模式上下文. 若替 mdid 不为 0 的飞地打开
 	// mie.SEIE, 宿主使能的设备中断会以 SEIP 进入飞地, 而飞地的 stvec 没有
 	// cause 9 分支, 于是在同一 PC 上反复重入.
-	let clint = clint_ctx_empty();
+	let irq = irq_ctx_empty();
 	let mut state = aia_state_with_seip_asserted(7);
 
-	let exec = test_exec(&clint);
+	let exec = test_exec(&irq);
 	step_interrupts(&mut state, exec.bus);
 
 	assert_eq!(
@@ -1211,10 +1239,10 @@ fn enclave_context_seip_does_not_force_enable_seie() {
 fn host_context_seip_still_force_enables_seie() {
 	// 宿主上下文下该强制使能必须保留: 受调试程序的内核可能不打开该位,
 	// 不代为打开则已置位的 SEIP 永远不会投递.
-	let clint = clint_ctx_empty();
+	let irq = irq_ctx_empty();
 	let mut state = aia_state_with_seip_asserted(HOST_MDID);
 
-	let exec = test_exec(&clint);
+	let exec = test_exec(&irq);
 	step_interrupts(&mut state, exec.bus);
 
 	assert_eq!(

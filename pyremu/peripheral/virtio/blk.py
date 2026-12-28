@@ -22,8 +22,10 @@ from collections.abc import Callable
 from contextlib import suppress
 import os
 
+from pyremu.basic_types import BoolIntPair
 from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
+    IrqSinkRoute,
     VIRTIO_BLK_CFG_CAPACITY,
     VIRTIO_BLK_CHAIN_MAX_DESC,
     VIRTIO_BLK_DEVICE_FEATURES,
@@ -158,7 +160,7 @@ class VirtIOBlock(Device):
         mem_read: Callable[[int, int], bytes],
         mem_write: Callable[[int, bytes], None],
         read_only: bool = False,
-        irq_sink: tuple[int, Callable[[int, bool], None]] | None = None,
+        irq_sink: IrqSinkRoute | None = None,
     ) -> None:
         """irq_sink 为 (中断源编号, 中断投递目标), 未给出时本设备不投递中断."""
         self.base_addr = 0
@@ -319,7 +321,7 @@ class VirtIOBlock(Device):
         self,
         _queue: VirtQueue,
         chain: list[VirtqDesc],
-    ) -> tuple[bool, int]:
+    ) -> BoolIntPair:
         """处理一个 virtio-blk 请求的描述符链.
 
         链的布局: 请求头 (virtio_blk_outhdr, 16 字节) 与数据缓冲区与状态字节。

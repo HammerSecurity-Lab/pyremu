@@ -34,7 +34,7 @@ TCP 及以下报文的候选实现、选择理由与接入方式；当前选定 
 | mTCP | C | 见仓库 | 高性能用户态 TCP | 依赖 DPDK 等运行环境，接入成本高 |
 | TLDK | C | BSD | 用户态 TCP/UDP | 依赖 DPDK，接入成本高 |
 | F-Stack | C | BSD | 基于 FreeBSD 协议栈的用户态实现 | 依赖 DPDK，体量大 |
-| FreeBSD 内核栈 | C | BSD | 完整 TCP/IP | 源码已在 `bsp/os/freebsd`，尚无可用内核镜像；接上后可作为权威对照 |
+| FreeBSD 内核栈 | C | BSD | 完整 TCP/IP | 源码在 `bsp/os/freebsd`，已接入 U-Boot EFI 引导与 `bsp/trig_proto` 的 FreeBSD 端点，可作为权威对照 |
 | NetBSD rump | C | BSD | 完整 TCP/IP | 通过 rump 在用户态运行，适合作为 BSD 侧对照；需要额外的构建与接口适配 |
 | gVisor netstack | Go | Apache-2.0 | 用户态 TCP/IP | 体量大，接入需要 Go 运行时；与目标指令集无关，只能作逻辑对照 |
 

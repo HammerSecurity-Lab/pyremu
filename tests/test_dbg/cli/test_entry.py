@@ -342,9 +342,7 @@ class TestDebuggerEntry:
         dbg = repl_capture["dbg"]
         kernel_image = dbg._emu.get_image(ImageKind.KERNEL)
         assert kernel_image.path == str(kernel)
-        assert kernel_image.start == (
-            RAM_BASE + configs_gen.FW_RESERVED_MEM_SIZE
-        )
+        assert kernel_image.start == configs_gen.KERNEL_LOAD_ADDR
 
     def test_kernel_explicit_address(self, tmp_path, repl_capture):
         fw = _raw_firmware(tmp_path)

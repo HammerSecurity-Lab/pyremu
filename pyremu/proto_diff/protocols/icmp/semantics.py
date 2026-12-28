@@ -5,24 +5,36 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pyremu.basic_types import FieldPairs
 from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.frame_link.semantics import (
-    FeedbackKind,
-    PendingRequest,
-    ResponseTracker,
-    SemanticFeedback,
-    SemanticModel,
-)
 from pyremu.proto_diff.protocols.icmp.consts import (
     ICMP_ECHO_REPLY,
     ICMP_ECHO_REQUEST,
+    ICMP_ERROR_TYPES,
     ICMPV6_ECHO_REPLY,
     ICMPV6_ECHO_REQUEST,
+    ICMPV6_ERROR_TYPES,
     ICMPV6_NEIGHBOR_ADVERT,
     ICMPV6_NEIGHBOR_SOLICIT,
     ICMPV6_ROUTER_ADVERT,
     ICMPV6_ROUTER_SOLICIT,
 )
+from pyremu.proto_diff.semantics import (
+    FeedbackKind,
+    PendingRequest,
+    ResponseTracker,
+    SemanticFeedback,
+    SemanticFeedbacks,
+)
+from pyremu.proto_diff.types import (
+    SemanticModel,
+)
+
+_UNSPECIFIED_IPV6 = "0000:0000:0000:0000:0000:0000:0000:0000"
+_ECHO_RULE = "icmpv6.echo"
+_ERROR_RULE = "icmpv6.error"
+_NEIGHBOR_RULE = "icmpv6.neighbor"
+_ROUTER_RULE = "icmpv6.router"
 
 
 @dataclass(frozen=True)
@@ -30,6 +42,34 @@ class _EchoExpectation:
     ident: int
     seq: int
     payload_length: int
+
+
+def _echo_fields(icmp: dict) -> FieldPairs:
+    return (
+        ("code", int(icmp.get("code", 0))),
+        ("ident", int(icmp.get("ident", 0))),
+        ("payload_length", int(icmp.get("payload_length", 0))),
+        ("seq", int(icmp.get("seq", 0))),
+    )
+
+
+def _unexpected(
+    protocol: str,
+    rule: str,
+    record: FrameRecord,
+    fields: FieldPairs,
+) -> list[SemanticFeedback]:
+    return [
+        SemanticFeedback(
+            protocol=protocol,
+            kind=FeedbackKind.UNEXPECTED_RESPONSE,
+            direction=record.direction,
+            rule=rule,
+            response_frame=record.frame,
+            fields=fields,
+            record_seq=record.seq,
+        )
+    ]
 
 
 class IcmpSemanticModel(SemanticModel):
@@ -40,17 +80,20 @@ class IcmpSemanticModel(SemanticModel):
     def __init__(self, timeout_ms: int | None = None) -> None:
         self._tracker = ResponseTracker(self.protocol, timeout_ms)
 
-    def observe(self, record: FrameRecord) -> tuple[SemanticFeedback, ...]:
+    def observe(self, record: FrameRecord) -> SemanticFeedbacks:
         icmp = self._icmp(record.output)
         if icmp is None:
             return ()
         now_ms = record.released_ms or record.received_ms
         feedback = list(self._tracker.expire(now_ms))
-        feedback.extend(self._match_reply(record, icmp))
+        if int(icmp.get("type", 0)) in ICMP_ERROR_TYPES:
+            feedback.extend(self._match_error(record, icmp))
+        else:
+            feedback.extend(self._match_reply(record, icmp))
         self._register_request(record, icmp)
         return tuple(feedback)
 
-    def expire(self, now_ms: int) -> tuple[SemanticFeedback, ...]:
+    def expire(self, now_ms: int) -> SemanticFeedbacks:
         return self._tracker.expire(now_ms)
 
     def next_deadline_ms(self) -> int | None:
@@ -65,7 +108,12 @@ class IcmpSemanticModel(SemanticModel):
             return []
         candidates = self._tracker.responses_to(record.direction)
         if not candidates:
-            return []
+            return _unexpected(
+                self.protocol,
+                "icmp.echo",
+                record,
+                _echo_fields(icmp),
+            )
         reply_ident = int(icmp.get("ident", 0))
         reply_seq = int(icmp.get("seq", 0))
         reply_length = int(icmp.get("payload_length", 0))
@@ -81,27 +129,113 @@ class IcmpSemanticModel(SemanticModel):
             item = candidates[0]
             self._tracker.complete(item)
             return [self._invalid(record, item, icmp)]
-        feedback: list[SemanticFeedback] = []
-        for item in matched:
-            self._tracker.complete(item)
-            feedback.append(
-                SemanticFeedback(
-                    protocol=self.protocol,
-                    kind=FeedbackKind.VALID_RESPONSE,
-                    direction=record.direction,
-                    rule="icmp.echo",
-                    request_direction=item.request_direction,
-                    request_frame=item.request_frame,
-                    response_frame=record.frame,
-                    fields=(
-                        ("ident", reply_ident),
-                        ("payload_length", reply_length),
-                        ("seq", reply_seq),
-                    ),
-                    record_seq=record.seq,
-                )
+        return [
+            self._valid_response(
+                record,
+                item,
+                reply_ident,
+                reply_seq,
+                reply_length,
             )
-        return feedback
+            for item in matched
+        ]
+
+    def _match_error(
+        self,
+        record: FrameRecord,
+        icmp: dict,
+    ) -> list[SemanticFeedback]:
+        quoted = icmp.get("quoted")
+        if not isinstance(quoted, dict):
+            return []
+        if (
+            int(quoted.get("type", 0)) != ICMP_ECHO_REQUEST
+            or int(quoted.get("code", 0)) != 0
+        ):
+            return []
+        ident = int(quoted.get("ident", 0))
+        seq = int(quoted.get("seq", 0))
+        fields = (
+            ("code", int(icmp.get("code", 0))),
+            ("ident", ident),
+            ("seq", seq),
+            ("type", int(icmp.get("type", 0))),
+        )
+        candidates = [
+            item
+            for item in self._tracker.responses_to(record.direction)
+            if item.rule == "icmp.echo"
+        ]
+        if not candidates:
+            return _unexpected(
+                self.protocol,
+                "icmp.error",
+                record,
+                fields,
+            )
+        matched = [
+            item
+            for item in candidates
+            if self._expectation(item).ident == ident
+            and self._expectation(item).seq == seq
+        ]
+        if not matched:
+            item = candidates[0]
+            expected = self._expectation(item)
+            mismatch_fields = (
+                ("actual_code", int(icmp.get("code", 0))),
+                ("actual_ident", ident),
+                ("actual_seq", seq),
+                ("actual_type", int(icmp.get("type", 0))),
+                ("expected_ident", expected.ident),
+                ("expected_seq", expected.seq),
+            )
+            return [self._invalid(record, item, "icmp.error", mismatch_fields)]
+        return [self._error_response(record, item, fields) for item in matched]
+
+    def _error_response(
+        self,
+        record: FrameRecord,
+        item: PendingRequest,
+        fields: FieldPairs,
+    ) -> SemanticFeedback:
+        self._tracker.complete(item)
+        return SemanticFeedback(
+            protocol=self.protocol,
+            kind=FeedbackKind.VALID_RESPONSE,
+            direction=record.direction,
+            rule="icmp.error",
+            request_direction=item.request_direction,
+            request_frame=item.request_frame,
+            response_frame=record.frame,
+            fields=fields,
+            record_seq=record.seq,
+        )
+
+    def _valid_response(
+        self,
+        record: FrameRecord,
+        item: PendingRequest,
+        ident: int,
+        seq: int,
+        payload_length: int,
+    ) -> SemanticFeedback:
+        self._tracker.complete(item)
+        return SemanticFeedback(
+            protocol=self.protocol,
+            kind=FeedbackKind.VALID_RESPONSE,
+            direction=record.direction,
+            rule="icmp.echo",
+            request_direction=item.request_direction,
+            request_frame=item.request_frame,
+            response_frame=record.frame,
+            fields=(
+                ("ident", ident),
+                ("payload_length", payload_length),
+                ("seq", seq),
+            ),
+            record_seq=record.seq,
+        )
 
     def _register_request(
         self,
@@ -166,15 +300,6 @@ class IcmpSemanticModel(SemanticModel):
         return icmp if isinstance(icmp, dict) else None
 
 
-__all__ = ["IcmpSemanticModel"]
-
-
-_UNSPECIFIED_IPV6 = "0000:0000:0000:0000:0000:0000:0000:0000"
-_ECHO_RULE = "icmpv6.echo"
-_NEIGHBOR_RULE = "icmpv6.neighbor"
-_ROUTER_RULE = "icmpv6.router"
-
-
 @dataclass(frozen=True)
 class _Icmpv6EchoExpectation:
     ident: int
@@ -195,14 +320,16 @@ class Icmpv6SemanticModel(SemanticModel):
     def __init__(self, timeout_ms: int | None = None) -> None:
         self._tracker = ResponseTracker(self.protocol, timeout_ms)
 
-    def observe(self, record: FrameRecord) -> tuple[SemanticFeedback, ...]:
+    def observe(self, record: FrameRecord) -> SemanticFeedbacks:
         icmpv6 = self._icmpv6(record.output)
         if icmpv6 is None:
             return ()
         now_ms = record.released_ms or record.received_ms
         feedback = list(self._tracker.expire(now_ms))
         icmp_type = int(icmpv6.get("type", 0))
-        if icmp_type == ICMPV6_ECHO_REPLY:
+        if icmp_type in ICMPV6_ERROR_TYPES:
+            feedback.extend(self._match_error(record, icmpv6))
+        elif icmp_type == ICMPV6_ECHO_REPLY:
             feedback.extend(self._match_echo(record, icmpv6))
         elif icmp_type == ICMPV6_NEIGHBOR_ADVERT:
             feedback.extend(self._match_neighbor(record, icmpv6))
@@ -211,7 +338,7 @@ class Icmpv6SemanticModel(SemanticModel):
         self._register_request(record, icmpv6)
         return tuple(feedback)
 
-    def expire(self, now_ms: int) -> tuple[SemanticFeedback, ...]:
+    def expire(self, now_ms: int) -> SemanticFeedbacks:
         return self._tracker.expire(now_ms)
 
     def next_deadline_ms(self) -> int | None:
@@ -224,7 +351,12 @@ class Icmpv6SemanticModel(SemanticModel):
     ) -> list[SemanticFeedback]:
         candidates = self._candidates(record.direction, _ECHO_RULE)
         if not candidates:
-            return []
+            return _unexpected(
+                self.protocol,
+                _ECHO_RULE,
+                record,
+                _echo_fields(icmpv6),
+            )
         ident = int(icmpv6.get("ident", 0))
         seq = int(icmpv6.get("seq", 0))
         length = int(icmpv6.get("payload_length", 0))
@@ -236,40 +368,78 @@ class Icmpv6SemanticModel(SemanticModel):
             and self._echo_expectation(item).seq == seq
             and self._echo_expectation(item).payload_length == length
         ]
-        if not matched:
-            item = candidates[0]
-            self._tracker.complete(item)
-            expected = self._echo_expectation(item)
-            return [
-                SemanticFeedback(
-                    protocol=self.protocol,
-                    kind=FeedbackKind.INVALID_RESPONSE,
-                    direction=record.direction,
-                    rule=_ECHO_RULE,
-                    request_direction=item.request_direction,
-                    request_frame=item.request_frame,
-                    response_frame=record.frame,
-                    fields=(
-                        ("actual_ident", ident),
-                        ("actual_payload_length", length),
-                        ("actual_seq", seq),
-                        ("expected_ident", expected.ident),
-                        ("expected_payload_length", expected.payload_length),
-                        ("expected_seq", expected.seq),
-                    ),
-                    record_seq=record.seq,
-                )
-            ]
-        return self._complete_valid(
-            record,
-            matched,
-            _ECHO_RULE,
-            (
+        if matched:
+            fields = (
                 ("ident", ident),
                 ("payload_length", length),
                 ("seq", seq),
-            ),
+            )
+            return self._complete_valid(record, matched, _ECHO_RULE, fields)
+        item = candidates[0]
+        expected = self._echo_expectation(item)
+        expected_fields = (
+            ("actual_ident", ident),
+            ("actual_payload_length", length),
+            ("actual_seq", seq),
+            ("expected_ident", expected.ident),
+            ("expected_payload_length", expected.payload_length),
+            ("expected_seq", expected.seq),
         )
+        return [self._invalid(record, item, _ECHO_RULE, expected_fields)]
+
+    def _match_error(
+        self,
+        record: FrameRecord,
+        icmpv6: dict,
+    ) -> list[SemanticFeedback]:
+        quoted = icmpv6.get("quoted")
+        if not isinstance(quoted, dict):
+            return []
+        if (
+            int(quoted.get("type", 0)) != ICMPV6_ECHO_REQUEST
+            or int(quoted.get("code", 0)) != 0
+        ):
+            return []
+        ident = int(quoted.get("ident", 0))
+        seq = int(quoted.get("seq", 0))
+        fields = (
+            ("code", int(icmpv6.get("code", 0))),
+            ("ident", ident),
+            ("seq", seq),
+            ("type", int(icmpv6.get("type", 0))),
+        )
+        candidates = self._candidates(record.direction, _ECHO_RULE)
+        if not candidates:
+            return _unexpected(
+                self.protocol,
+                _ERROR_RULE,
+                record,
+                fields,
+            )
+        matched = [
+            item
+            for item in candidates
+            if self._echo_expectation(item).ident == ident
+            and self._echo_expectation(item).seq == seq
+        ]
+        if matched:
+            return self._complete_valid(
+                record,
+                matched,
+                _ERROR_RULE,
+                fields,
+            )
+        item = candidates[0]
+        expected = self._echo_expectation(item)
+        expected_fields = (
+            ("actual_code", int(icmpv6.get("code", 0))),
+            ("actual_ident", ident),
+            ("actual_seq", seq),
+            ("actual_type", int(icmpv6.get("type", 0))),
+            ("expected_ident", expected.ident),
+            ("expected_seq", expected.seq),
+        )
+        return [self._invalid(record, item, _ERROR_RULE, expected_fields)]
 
     def _match_neighbor(
         self,
@@ -279,48 +449,27 @@ class Icmpv6SemanticModel(SemanticModel):
         candidates = self._candidates(record.direction, _NEIGHBOR_RULE)
         target = str(icmpv6.get("target", ""))
         if not candidates:
-            return [
-                SemanticFeedback(
-                    protocol=self.protocol,
-                    kind=FeedbackKind.UNEXPECTED_RESPONSE,
-                    direction=record.direction,
-                    rule=_NEIGHBOR_RULE,
-                    response_frame=record.frame,
-                    fields=(("target", target),),
-                    record_seq=record.seq,
-                )
-            ]
+            return _unexpected(
+                self.protocol,
+                _NEIGHBOR_RULE,
+                record,
+                (("target", target),),
+            )
         matched = [
             item
             for item in candidates
             if self._neighbor_expectation(item).target == target
         ]
-        if not matched:
-            item = candidates[0]
-            self._tracker.complete(item)
-            expected = self._neighbor_expectation(item)
-            return [
-                SemanticFeedback(
-                    protocol=self.protocol,
-                    kind=FeedbackKind.INVALID_RESPONSE,
-                    direction=record.direction,
-                    rule=_NEIGHBOR_RULE,
-                    request_direction=item.request_direction,
-                    request_frame=item.request_frame,
-                    response_frame=record.frame,
-                    fields=(
-                        ("actual_target", target),
-                        ("expected_target", expected.target),
-                    ),
-                    record_seq=record.seq,
-                )
-            ]
-        return self._complete_valid(
-            record,
-            matched,
-            _NEIGHBOR_RULE,
-            (("target", target),),
+        if matched:
+            fields = (("target", target),)
+            return self._complete_valid(record, matched, _NEIGHBOR_RULE, fields)
+        item = candidates[0]
+        expected = self._neighbor_expectation(item)
+        expected_fields = (
+            ("actual_target", target),
+            ("expected_target", expected.target),
         )
+        return [self._invalid(record, item, _NEIGHBOR_RULE, expected_fields)]
 
     def _match_router(
         self,
@@ -344,25 +493,49 @@ class Icmpv6SemanticModel(SemanticModel):
         record: FrameRecord,
         items: list[PendingRequest],
         rule: str,
-        fields: tuple[tuple[str, object], ...],
+        fields: FieldPairs,
     ) -> list[SemanticFeedback]:
-        feedback: list[SemanticFeedback] = []
-        for item in items:
-            self._tracker.complete(item)
-            feedback.append(
-                SemanticFeedback(
-                    protocol=self.protocol,
-                    kind=FeedbackKind.VALID_RESPONSE,
-                    direction=record.direction,
-                    rule=rule,
-                    request_direction=item.request_direction,
-                    request_frame=item.request_frame,
-                    response_frame=record.frame,
-                    fields=fields,
-                    record_seq=record.seq,
-                )
-            )
-        return feedback
+        return [self._valid(record, item, rule, fields) for item in items]
+
+    def _valid(
+        self,
+        record: FrameRecord,
+        item: PendingRequest,
+        rule: str,
+        fields: FieldPairs,
+    ) -> SemanticFeedback:
+        self._tracker.complete(item)
+        return SemanticFeedback(
+            protocol=self.protocol,
+            kind=FeedbackKind.VALID_RESPONSE,
+            direction=record.direction,
+            rule=rule,
+            request_direction=item.request_direction,
+            request_frame=item.request_frame,
+            response_frame=record.frame,
+            fields=fields,
+            record_seq=record.seq,
+        )
+
+    def _invalid(
+        self,
+        record: FrameRecord,
+        item: PendingRequest,
+        rule: str,
+        fields: FieldPairs,
+    ) -> SemanticFeedback:
+        self._tracker.complete(item)
+        return SemanticFeedback(
+            protocol=self.protocol,
+            kind=FeedbackKind.INVALID_RESPONSE,
+            direction=record.direction,
+            rule=rule,
+            request_direction=item.request_direction,
+            request_frame=item.request_frame,
+            response_frame=record.frame,
+            fields=fields,
+            record_seq=record.seq,
+        )
 
     def _register_request(
         self,
@@ -444,3 +617,6 @@ class Icmpv6SemanticModel(SemanticModel):
             return None
         src = v6.get("src")
         return src if isinstance(src, str) else None
+
+
+__all__ = ["IcmpSemanticModel"]

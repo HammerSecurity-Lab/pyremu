@@ -6,12 +6,12 @@ use std::sync::atomic::{self, AtomicU32, AtomicU64, Ordering};
 use crate::consts::exit_reason;
 use crate::consts::riscv_mode;
 use crate::consts::CFG_HAS_SEMIHOSTING;
+use crate::debug::check_bp_hit;
 use crate::ffi::InstrToBeExec;
 use crate::instr::atom_instr::handle_amo_concurrent_dispatch;
-use crate::instr::fetch::check_bp_hit;
 use crate::instr::fpu::{handle_fp_load_concurrent, handle_fp_store_concurrent};
 use crate::instr::handlers::{
-	handle_compressed, lr_clear_all, pmp_ok, PmpAccess, PmpCtx, EXIT_SENTINEL,
+	handle_compressed, pmp_ok, PmpAccess, PmpCtx, EXIT_SENTINEL,
 };
 use crate::instr::op_dispatcher::{
 	handle_alu, handle_auipc, handle_br, handle_fence, handle_fp_fma, handle_fp_op,
@@ -21,11 +21,12 @@ use crate::instr::op_dispatcher::{
 use crate::instr::ExecCtx;
 use crate::mem::access::ram_offset;
 use crate::mem::translate::{
-	rwx_read, rwx_write, tlb_flush_all, translate_va, TranslateFault, WalkCtx,
+	rwx_read, rwx_write, tlb_flush_all, tlb_flush_mdid, translate_va,
+	TranslateFault, WalkCtx,
 };
 use crate::peripheral::bus::{BusRead, BusWrite};
-use crate::shared::{ModuleState, StopInfo};
-use crate::state::{read_gpr, write_gpr, HartState};
+use crate::smp::{ModuleState, StopInfo};
+use crate::state::HartState;
 use crate::trap::{
 	deliver_illegal_instruction, deliver_trap, exc_code, mcause_val,
 	priv_ecall_concurrent, priv_mret_concurrent, priv_sret_concurrent,
@@ -162,7 +163,7 @@ fn write_ram_aligned(ctx: &WalkCtx, pa: u64, val: u64, size: u8) {
 		None => return,
 	};
 	// RISC-V 规范 §8.2: 所有 LR 预留必须在写入对其他 hart 可见之前作废.
-	lr_clear_all(ctx);
+	ctx.lr_clear_all();
 	atomic::fence(Ordering::SeqCst);
 	let ptr = ctx.ram as *mut u8;
 	match size {
@@ -342,7 +343,7 @@ pub(crate) fn handle_load_concurrent(
 	instr: u32,
 	exec: &ExecCtx,
 ) -> u64 {
-	let base = read_gpr(state, f.rs1);
+	let base = state.read_gpr(f.rs1);
 	let va = base.wrapping_add(f.imm12_se);
 	let (size, signed) = match f.func3 {
 		0b000 => (1u8, true),
@@ -377,7 +378,7 @@ pub(crate) fn handle_load_concurrent(
 
 	match exec.bus.read(state, tr.pa, size) {
 		BusRead::Value(data) => {
-			write_gpr(state, f.rd, sign_extend(data, size, signed));
+			state.write_gpr(f.rd, sign_extend(data, size, signed));
 			return 4;
 		}
 		BusRead::Device => {
@@ -421,7 +422,7 @@ pub(crate) fn handle_load_concurrent(
 	} else {
 		read_ram_page(exec.walk, va, tr.pa, size)
 	};
-	write_gpr(state, f.rd, sign_extend(val, size, signed));
+	state.write_gpr(f.rd, sign_extend(val, size, signed));
 	4
 }
 
@@ -445,7 +446,7 @@ pub(crate) fn handle_store_concurrent(
 	instr: u32,
 	exec: &ExecCtx,
 ) -> u64 {
-	let base = read_gpr(state, f.rs1);
+	let base = state.read_gpr(f.rs1);
 	let va = base.wrapping_add(f.imm_s);
 	let size: u8 = match f.func3 {
 		0b000 => 1,
@@ -474,7 +475,7 @@ pub(crate) fn handle_store_concurrent(
 		return 0;
 	}
 
-	let val = read_gpr(state, f.rs2);
+	let val = state.read_gpr(f.rs2);
 
 	match exec.bus.write(state, tr.pa, val, size) {
 		BusWrite::Handled => return 4,
@@ -601,7 +602,7 @@ pub(crate) fn ram_write_raw(ctx: &WalkCtx, pa: u64, val: u64, size: u8) {
 	// SeqCst 保证其余 hart 先看到预留被清除, 再看到新值, 从而消除 ABA:
 	// 若 hart B 的预留看到旧值 V, 本次写入 U, 第三个 hart 又写回 V, 则 B 的 SC
 	// 会成功, 而按规范应当失败.
-	lr_clear_all(ctx);
+	ctx.lr_clear_all();
 	atomic::fence(Ordering::SeqCst);
 
 	let ptr = ctx.ram as *mut u8;
@@ -664,13 +665,13 @@ fn handle_csr_concurrent(
 	exec: &ExecCtx,
 ) -> u64 {
 	let mut dummy = unsafe { std::mem::zeroed() };
-	let mut csr_ctx = crate::csr::CsrContext::new(
+	let mut csr_ctx = crate::instr::csr::CsrContext::new(
 		state,
 		exec.hart_id as u32,
 		exec.pmp,
 		exec.bus.irq(),
 	);
-	return crate::csr::handle_csr(
+	return crate::instr::csr::handle_csr(
 		&mut csr_ctx,
 		f.rd,
 		f.rs1,
@@ -681,12 +682,77 @@ fn handle_csr_concurrent(
 	);
 }
 
+/// 刷新本 hart 的 TLB 并广播刷新计数.
+///
+/// `mdid` 为 `None` 时刷新全部条目; 为 `Some(mdid)` 时只刷新该域的条目.
+/// 其余 hart 在下一条指令前比较刷新计数, 不相等即把自身条目标为陈旧.
+fn flush_tlb_and_broadcast(
+	state: &mut HartState,
+	exec: &ExecCtx,
+	mdid: Option<u64>,
+) {
+	match mdid {
+		Some(mdid) => {
+			tlb_flush_mdid(&mut state.tlb.itlb, mdid);
+			tlb_flush_mdid(&mut state.tlb.dtlb, mdid);
+		}
+		None => {
+			tlb_flush_all(&mut state.tlb.itlb);
+			tlb_flush_all(&mut state.tlb.dtlb);
+		}
+	}
+	let new_cnt = exec
+		.module
+		.tlb_flush_cnt
+		.fetch_add(1, Ordering::Release)
+		.wrapping_add(1);
+	exec.module.tlb_flush_cnt_per_hart[exec.hart_id as usize]
+		.store(new_cnt, Ordering::Relaxed);
+}
+
+/// EBREAK: 处理半主机序列; 其余 ebreak 投递断点异常.
+fn priv_ebreak_concurrent(state: &mut HartState, exec: &ExecCtx) -> u64 {
+	if CFG_HAS_SEMIHOSTING {
+		if state.gprs[10] == crate::instr::handlers::SH_SYS_EXIT
+			&& crate::instr::handlers::semihosting_match(exec.walk, state.pc)
+		{
+			exec.module.request_stop(StopInfo {
+				reason: exit_reason::EBREAK,
+				hart_id: exec.hart_id,
+				pc: state.pc,
+				..StopInfo::empty()
+			});
+			return 0;
+		}
+		if let Some(advance) =
+			crate::instr::handlers::try_semihosting(state, exec.walk, state.pc)
+		{
+			return advance;
+		}
+	}
+	let ebreak_pc = state.pc;
+	deliver_trap(state, mcause_val(exc_code::BREAKPOINT, false), ebreak_pc);
+	0
+}
+
 pub(crate) fn handle_system_concurrent(
 	state: &mut HartState,
 	f: &crate::instr::decode::DecodedFields,
 	instr: u32,
 	exec: &ExecCtx,
 ) -> u64 {
+	if state.is_virtual() || state.exec.mode == riscv_mode::H {
+		// 虚拟模式或 H 模式下的系统指令统一交回 Python 侧执行.
+		return EXIT_SENTINEL;
+	}
+	if state.exec.isa_exts.has(crate::instr::isa_ext::IsaExt::H)
+		&& (f.func3 == 0b100
+			|| (f.func3 == 0b000 && (f.func7 == 0x11 || f.func7 == 0x31))
+			|| (f.func3 != 0 && ((f.func12 >> 8) & 0x3) == 2))
+	{
+		// HLV/HSV、HFENCE 与 HS/VS 级 CSR 由 Python 侧处理.
+		return EXIT_SENTINEL;
+	}
 	if f.func3 != 0b000 {
 		return handle_csr_concurrent(state, f, instr, exec);
 	}
@@ -697,32 +763,7 @@ pub(crate) fn handle_system_concurrent(
 			return priv_ecall_concurrent(state, instr, exec.bus);
 		}
 		1 => {
-			if !CFG_HAS_SEMIHOSTING {
-				let ebreak_pc = state.pc;
-				deliver_trap(
-					state,
-					mcause_val(exc_code::BREAKPOINT, false),
-					ebreak_pc,
-				);
-				return 0;
-			}
-			if state.gprs[10] == crate::instr::handlers::SH_SYS_EXIT
-				&& crate::instr::handlers::semihosting_match(exec.walk, state.pc)
-			{
-				exec.module.request_stop(StopInfo {
-					reason: exit_reason::EBREAK,
-					hart_id: exec.hart_id,
-					pc: state.pc,
-					..StopInfo::empty()
-				});
-				return 0;
-			}
-			if let Some(advance) =
-				crate::instr::handlers::try_semihosting(state, exec.walk, state.pc)
-			{
-				return advance;
-			}
-			return 4;
+			return priv_ebreak_concurrent(state, exec);
 		}
 		0x302 => {
 			return priv_mret_concurrent(state, instr);
@@ -731,43 +772,21 @@ pub(crate) fn handle_system_concurrent(
 			return priv_sret_concurrent(state, instr, exec.walk);
 		}
 		0x105 => {
-			return priv_wfi_concurrent(state, instr);
+			return priv_wfi_concurrent(state, instr, exec.bus.irq());
 		}
 		f_val if (f_val >> 5) == 0x09 => {
 			// SFENCE.VMA: S 模式在 mstatus.TVM=1 时触发 IllInstr
-			if state.mode == riscv_mode::S && ((state.mstatus >> 20) & 1) != 0 {
+			if state.exec.mode == riscv_mode::S && ((state.mstatus >> 20) & 1) != 0 {
 				deliver_illegal_instruction(state, instr as u64);
 				return 0;
 			}
-			// 刷新本 hart 的指令 TLB 与数据 TLB, 并使其余 hart 的条目作废.
-			//
-			// RISC-V 的 SFENCE.VMA 只刷新执行该指令的 hart 的 TLB, 刷新其余 hart 的
-			// 条目本需发送核间中断. 此处改为递增刷新计数; 其余 hart 在取下一条指令前
-			// 把该计数与自己上次记录的取值比较, 不相等即把条目全部标为陈旧.
-			// 重复标记不影响正确性.
-			tlb_flush_all(&mut state.itlb);
-			tlb_flush_all(&mut state.dtlb);
-			let new_cnt = exec
-				.module
-				.tlb_flush_cnt
-				.fetch_add(1, Ordering::Release)
-				.wrapping_add(1);
-			exec.module.tlb_flush_cnt_per_hart[exec.hart_id as usize]
-				.store(new_cnt, Ordering::Relaxed);
+			flush_tlb_and_broadcast(state, exec, None);
 			return 4;
 		}
 		0x5a0 => {
-			// MFENCE.DID
-			for e in state.itlb.iter_mut() {
-				if e.mdid == state.mdid {
-					e.valid = 0;
-				}
-			}
-			for e in state.dtlb.iter_mut() {
-				if e.mdid == state.mdid {
-					e.valid = 0;
-				}
-			}
+			// MFENCE.DID: 刷新当前域在本 hart 上的条目.
+			let mdid = state.exec.mdid;
+			flush_tlb_and_broadcast(state, exec, Some(mdid));
 			return 4;
 		}
 		_ => {

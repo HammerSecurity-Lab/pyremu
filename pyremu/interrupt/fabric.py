@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, TYPE_CHECKING
 
+from pyremu.basic_types import ObjectValues
 from pyremu.interrupt.aplic import APLIC
 from pyremu.interrupt.clint import CLINT
 from pyremu.interrupt.consts import IID_EXT_MIN
@@ -20,6 +21,8 @@ from pyremu.platform import InterruptMode, IrqDomain, PlatformConfig
 if TYPE_CHECKING:
     from pyremu.interrupt.irq_sink import DeviceIrqSink
     from pyremu.memory.bus import Bus
+
+Controllers = ObjectValues
 
 
 @dataclass(frozen=True)
@@ -159,7 +162,7 @@ class InterruptFabric:
             if ctrl is not None:
                 ctrl.reset()
 
-    def controllers(self) -> tuple[object, ...]:
+    def controllers(self) -> Controllers:
         """已注册的控制器, 供调试视图遍历."""
         return tuple(
             ctrl

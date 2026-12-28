@@ -12,12 +12,18 @@ import yaml
 from pyremu.basic_types.exceptions import SchemaError
 from pyremu.proto_diff.protocols.schema.specs import (
     BitFieldSpec,
+    BitFieldSpecs,
+    ChecksumSpec,
     ComputedSpec,
+    ComputedSpecs,
     DerivedSpec,
+    DerivedSpecs,
     FieldSpec,
+    FieldSpecs,
     NextSpec,
     ProtocolSchema,
     RuleSpec,
+    RuleSpecs,
 )
 from pyremu.utils.wrapper import raise_as
 
@@ -103,76 +109,74 @@ class ProtocolSchemaLoader:
             layer_end=str(layer_end) if layer_end is not None else None,
             defaults=dict(defaults_raw),
             next=self._parse_next(raw.get("next")),
+            checksum=self._parse_checksum(raw.get("checksum")),
         )
 
     def _parse_bitfields(
         self,
         raw: Any,
-    ) -> tuple[BitFieldSpec, ...]:
+    ) -> BitFieldSpecs:
         if not raw:
             return ()
         if not isinstance(raw, list):
             raise SchemaError("bitfields 必须是列表")
-        result: list[BitFieldSpec] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                raise SchemaError("bitfield 必须是对象")
-            name = str(item.get("name", ""))
-            bits = int(item.get("bits", 0))
-            if not name or bits <= 0:
-                raise SchemaError("bitfield 缺少名称或位宽")
-            result.append(
-                BitFieldSpec(
-                    name=name,
-                    bits=bits,
-                    key=str(item.get("key", name)),
-                    internal=bool(item.get("internal", False)),
-                    scale=int(item.get("scale", 1)),
-                    format=str(item.get("format", "int")),
-                )
-            )
-        return tuple(result)
+        return tuple(self._parse_bitfield(item) for item in raw)
+
+    @staticmethod
+    def _parse_bitfield(item: Any) -> BitFieldSpec:
+        if not isinstance(item, dict):
+            raise SchemaError("bitfield 必须是对象")
+        name = str(item.get("name", ""))
+        bits = int(item.get("bits", 0))
+        if not name or bits <= 0:
+            raise SchemaError("bitfield 缺少名称或位宽")
+        return BitFieldSpec(
+            name=name,
+            bits=bits,
+            key=str(item.get("key", name)),
+            internal=bool(item.get("internal", False)),
+            scale=int(item.get("scale", 1)),
+            format=str(item.get("format", "int")),
+        )
 
     def _parse_fields(
         self,
         raw: Any,
-    ) -> tuple[FieldSpec, ...]:
+    ) -> FieldSpecs:
         if not isinstance(raw, list):
             raise SchemaError("fields 必须是列表")
-        fields: list[FieldSpec] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                raise SchemaError("字段定义必须是对象")
-            name = str(item.get("name", ""))
-            if not name:
-                raise SchemaError("字段缺少名称")
-            size = item.get("size")
-            if not isinstance(size, (int, str)):
-                raise SchemaError(f"字段 {name} 的 size 非法")
-            when = item.get("when")
-            endian = item.get("endian")
-            group = item.get("group")
-            fields.append(
-                FieldSpec(
-                    name=name,
-                    size=size,
-                    key=str(item.get("key", name)),
-                    internal=bool(item.get("internal", False)),
-                    endian=str(endian) if isinstance(endian, str) else None,
-                    format=str(item.get("format", "int")),
-                    scale=int(item.get("scale", 1)),
-                    when=str(when) if when is not None else None,
-                    bitfields=self._parse_bitfields(item.get("bitfields")),
-                    group=str(group) if group is not None else None,
-                    tail=bool(item.get("tail", False)),
-                )
-            )
-        return tuple(fields)
+        return tuple(self._parse_field(item) for item in raw)
+
+    def _parse_field(self, item: Any) -> FieldSpec:
+        if not isinstance(item, dict):
+            raise SchemaError("字段定义必须是对象")
+        name = str(item.get("name", ""))
+        if not name:
+            raise SchemaError("字段缺少名称")
+        size = item.get("size")
+        if not isinstance(size, (int, str)):
+            raise SchemaError(f"字段 {name} 的 size 非法")
+        when = item.get("when")
+        endian = item.get("endian")
+        group = item.get("group")
+        return FieldSpec(
+            name=name,
+            size=size,
+            key=str(item.get("key", name)),
+            internal=bool(item.get("internal", False)),
+            endian=str(endian) if isinstance(endian, str) else None,
+            format=str(item.get("format", "int")),
+            scale=int(item.get("scale", 1)),
+            when=str(when) if when is not None else None,
+            bitfields=self._parse_bitfields(item.get("bitfields")),
+            group=str(group) if group is not None else None,
+            tail=bool(item.get("tail", False)),
+        )
 
     def _parse_computed(
         self,
         raw: Any,
-    ) -> tuple[ComputedSpec, ...]:
+    ) -> ComputedSpecs:
         if not raw:
             return ()
         if not isinstance(raw, list):
@@ -194,7 +198,7 @@ class ProtocolSchemaLoader:
     def _parse_derived(
         self,
         raw: Any,
-    ) -> tuple[DerivedSpec, ...]:
+    ) -> DerivedSpecs:
         if not raw:
             return ()
         if not isinstance(raw, list):
@@ -218,7 +222,7 @@ class ProtocolSchemaLoader:
     def _parse_rules(
         self,
         raw: Any,
-    ) -> tuple[RuleSpec, ...]:
+    ) -> RuleSpecs:
         if not raw:
             return ()
         if not isinstance(raw, list):
@@ -236,6 +240,29 @@ class ProtocolSchemaLoader:
                 )
             )
         return tuple(result)
+
+    def _parse_checksum(
+        self,
+        raw: Any,
+    ) -> ChecksumSpec | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, dict):
+            raise SchemaError("checksum 必须是对象")
+        field = raw.get("field")
+        if not isinstance(field, str) or not field:
+            raise SchemaError("checksum 缺少 field")
+        when = raw.get("when")
+        error = raw.get("error")
+        return ChecksumSpec(
+            field=field,
+            algorithm=str(raw.get("algorithm", "internet")),
+            has_pseudo=bool(raw.get("pseudo", False)),
+            replace_zero=int(raw.get("replace_zero", 0)),
+            has_payload=bool(raw.get("payload", True)),
+            error=str(error) if error is not None else None,
+            when=str(when) if when is not None else None,
+        )
 
     def _parse_next(
         self,

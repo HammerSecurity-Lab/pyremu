@@ -88,7 +88,7 @@ static uint64_t run_enclave(
 	}
 	uint64_t enclave_id = create_args.enclave_id;
 
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = 0,
 		.max_seconds = 0,
@@ -97,9 +97,9 @@ static uint64_t run_enclave(
 
 	if (shutdown) {
 		/* TEE_IOC_SHUTDOWN 为 _IOW, 驱动 copy_from_user 读取
-		 * struct tee_enclave_token_args (目标飞地编号 + 管理令牌). 本文件的飞地
+		 * struct tee_token_args (目标飞地编号 + 管理令牌). 本文件的飞地
 		 * 均由 TEE_IOC_CREATE 创建, 其登记的管理令牌恒为 0. */
-		struct tee_enclave_token_args sd_args = {
+		struct tee_token_args sd_args = {
 			.enclave_id = enclave_id,
 			.token		= 0,
 		};

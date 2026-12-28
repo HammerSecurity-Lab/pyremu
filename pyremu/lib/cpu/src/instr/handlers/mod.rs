@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use crate::consts::exit_reason;
 use crate::consts::riscv_mode;
 use crate::consts::CFG_HAS_SEMIHOSTING;
-use crate::csr;
 use crate::ffi::InstrToBeExec;
+use crate::instr::csr;
 use crate::instr::decode::{decode_compressed, CompressedFields, DecodedFields};
 use crate::instr::exec::{
 	read_ram_cross_page, read_ram_page, va_crosses_page, write_ram_cross_page,
@@ -20,16 +20,15 @@ pub(crate) use crate::instr::ExecCtx;
 use crate::mem::access;
 pub use crate::mem::pmp::{pmp_ok, PmpAccess, PmpCtx};
 pub(crate) use crate::mem::translate::{
-	lr_check, lr_clear_all, lr_set, ram_read, ram_store_conditional, rwx_read,
-	rwx_write, translate_va, TranslateFault, TranslateResult, WalkCtx,
+	rwx_read, rwx_write, translate_va, TranslateFault, TranslateResult, WalkCtx,
 };
 pub(crate) use crate::peripheral::bus::{BusRead, BusWrite};
 pub use crate::peripheral::{is_device_addr, DevCtx};
-use crate::state::{read_gpr, write_gpr, HartState};
+use crate::state::HartState;
 use crate::trap::{deliver_illegal_instruction, deliver_trap, exc_code, mcause_val};
 use crate::utils::arith::{sext, sext32};
 
-pub use crate::csr::EXIT_SENTINEL;
+pub use crate::instr::csr::EXIT_SENTINEL;
 
 #[allow(dead_code)]
 mod sbi_eid {

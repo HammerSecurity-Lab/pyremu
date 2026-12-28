@@ -198,7 +198,8 @@ class PTE:
 #  PTE 标志位转换为可读字符串
 
 
-_FLAG_NAMES: list[tuple[int, str, bool]] = [
+FlagNameRow = tuple[int, str, bool]
+_FLAG_NAMES: list[FlagNameRow] = [
     # (mask, name, leaf_only): leaf_only=True 仅对叶子 PTE 显示
     (PTE_V, "V", False),
     (PTE_R, "R", True),

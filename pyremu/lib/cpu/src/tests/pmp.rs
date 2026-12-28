@@ -413,10 +413,10 @@ fn pmp_ok_cached_matches_exported_check() {
 	];
 	for &(pa, size, is_write, is_execute, mode, mstatus, split, mdid) in cases {
 		let mut state: HartState = unsafe { core::mem::zeroed() };
-		state.mode = mode;
+		state.exec.mode = mode;
 		state.mstatus = mstatus;
-		state.pmpsplit = split;
-		state.mdid = mdid;
+		state.exec.pmpsplit = split;
+		state.exec.mdid = mdid;
 		bump_pmp_generation();
 		let access = PmpAccess {
 			pa,
@@ -489,9 +489,9 @@ fn pmp_page_cache_matches_direct_decode() {
 			for &kind in &kinds {
 				for &(mode, split, mdid) in &contexts {
 					let mut state: HartState = unsafe { core::mem::zeroed() };
-					state.mode = mode;
-					state.pmpsplit = split;
-					state.mdid = mdid;
+					state.exec.mode = mode;
+					state.exec.pmpsplit = split;
+					state.exec.mdid = mdid;
 					let access = PmpAccess { pa, size, kind };
 					let fast = pmp_ok(&state, access, &pmp);
 					let env = PmpEnv {
@@ -528,7 +528,7 @@ fn pmp_page_cache_disabled_for_na4_entry() {
 	bump_pmp_generation();
 	for &pa in &[0x8000_0000u64, 0x8000_0004, 0x8000_0008] {
 		let mut state: HartState = unsafe { core::mem::zeroed() };
-		state.mode = 1;
+		state.exec.mode = 1;
 		let access = PmpAccess::read(pa, 4);
 		let fast = pmp_ok(&state, access, &pmp);
 		let env = PmpEnv {
@@ -557,11 +557,11 @@ fn pmp_mmode_fast_path_without_locked_entries() {
 
 	bump_pmp_generation();
 	let mut state: HartState = unsafe { core::mem::zeroed() };
-	state.mode = 3;
+	state.exec.mode = 3;
 	assert!(pmp_ok(&state, PmpAccess::write(0x8000_0000, 8), &pmp));
 	with_cache(|cache| assert!(!cache.has_locked));
 
-	state.mode = 1;
+	state.exec.mode = 1;
 	assert!(!pmp_ok(&state, PmpAccess::write(0x8000_0000, 8), &pmp));
 
 	cfg[0] = PMP_A_NAPOT | PMP_R | PMP_L;
@@ -571,7 +571,7 @@ fn pmp_mmode_fast_path_without_locked_entries() {
 		num: 1,
 	};
 	bump_pmp_generation();
-	state.mode = 3;
+	state.exec.mode = 3;
 	assert!(!pmp_ok(&state, PmpAccess::write(0x8000_0000, 8), &pmp));
 	with_cache(|cache| assert!(cache.has_locked));
 }
@@ -581,7 +581,7 @@ fn pmp_mmode_fast_path_without_locked_entries() {
 #[test]
 fn pmp_cache_rebuild_with_no_entries_is_safe() {
 	let mut state: HartState = unsafe { core::mem::zeroed() };
-	state.mode = _MODE_M;
+	state.exec.mode = _MODE_M;
 	let pmp = PmpCtx {
 		cfg: core::ptr::null_mut(),
 		addr: core::ptr::null_mut(),
@@ -602,7 +602,7 @@ fn pmp_ok_rebuilds_after_generation_bump() {
 		num: 1,
 	};
 	let mut state: HartState = unsafe { core::mem::zeroed() };
-	state.mode = 1;
+	state.exec.mode = 1;
 
 	bump_pmp_generation();
 	assert!(pmp_ok(&state, PmpAccess::read(0x8000_0000, 4), &pmp));

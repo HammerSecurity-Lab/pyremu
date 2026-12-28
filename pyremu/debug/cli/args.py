@@ -10,8 +10,16 @@ from dataclasses import dataclass
 
 from pyremu.cli import add_log_level, build_parser
 from pyremu.platform import ReservedMemoryRequest
+from pyremu.platform.types import ReservedMemoryRequests
 from pyremu.preload.preloader import PreloadSpec
+from pyremu.utils.type_aux.string import (
+    parse_int,
+    parse_reserved_memory_item,
+    RESERVED_MEMORY_GRAMMAR,
+)
 from pyremu.utils.wrapper import raise_as
+
+PreloadSpecs = tuple[PreloadSpec, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +37,7 @@ class AppendReservedMem(argparse.Action):
         self,
         parser: argparse.ArgumentParser,
         namespace: argparse.Namespace,
-        values: tuple[ReservedMemoryRequest, ...],
+        values: ReservedMemoryRequests,
         option_string: str | None = None,
     ) -> None:
         specs = list(vars(namespace).get(self.dest, None) or [])
@@ -44,7 +52,7 @@ class AppendPreload(argparse.Action):
         self,
         parser: argparse.ArgumentParser,
         namespace: argparse.Namespace,
-        values: tuple[PreloadSpec, ...],
+        values: PreloadSpecs,
         option_string: str | None = None,
     ) -> None:
         specs = list(vars(namespace).get(self.dest, None) or [])
@@ -54,8 +62,6 @@ class AppendPreload(argparse.Action):
 
 class ArgParserBuilder:
     """构建 rvdbg 命令行参数解析器."""
-
-    RESERVED_MEM_GRAMMAR = "item ::= BASE ':' SIZE (':' NAME (':' PURPOSE)?)?"
 
     @classmethod
     def parse_fdt_file_arg(
@@ -70,7 +76,7 @@ class ArgParserBuilder:
         if not sep:
             return value
         try:
-            int(addr, 0)
+            parse_int(addr)
         except ValueError as exc:
             raise argparse.ArgumentTypeError(
                 f"设备树文件地址非法: {value}"
@@ -81,7 +87,7 @@ class ArgParserBuilder:
     def parse_reserved_mem_arg(
         cls,
         value: str,
-    ) -> tuple[ReservedMemoryRequest, ...]:
+    ) -> ReservedMemoryRequests:
         """解析保留内存声明.
 
         文法::
@@ -94,25 +100,13 @@ class ArgParserBuilder:
             item = raw_item.strip()
             if not item:
                 raise argparse.ArgumentTypeError("保留内存声明为空")
-            parts = item.split(":", 3)
-            if len(parts) < 2:
-                raise argparse.ArgumentTypeError(
-                    f"保留内存声明不符合 {cls.RESERVED_MEM_GRAMMAR}: {item}"
-                )
             with raise_as(
                 ValueError,
                 argparse.ArgumentTypeError(
                     f"保留内存声明的地址或大小非法: {item}"
                 ),
             ):
-                base = int(parts[0], 0)
-                size = int(parts[1], 0)
-            if base < 0 or size <= 0:
-                raise argparse.ArgumentTypeError(
-                    f"保留内存声明的地址不能为负, 大小须大于 0: {item}"
-                )
-            name = parts[2] if len(parts) >= 3 else ""
-            purpose = parts[3] if len(parts) == 4 else ""
+                base, size, name, purpose = parse_reserved_memory_item(item)
             specs.append(
                 ReservedMemoryRequest(
                     name or f"reserved-{len(specs)}",
@@ -140,7 +134,7 @@ class ArgParserBuilder:
         if not path:
             raise argparse.ArgumentTypeError(f"映像路径不能为空: {value}")
         try:
-            addr = int(raw_addr, 0)
+            addr = parse_int(raw_addr)
         except ValueError as exc:
             raise argparse.ArgumentTypeError(
                 f"映像加载地址非法: {value}"
@@ -153,7 +147,7 @@ class ArgParserBuilder:
     def parse_preload_arg(
         cls,
         value: str,
-    ) -> tuple[PreloadSpec, ...]:
+    ) -> PreloadSpecs:
         """解析预加载请求.
 
         文法::
@@ -172,8 +166,8 @@ class ArgParserBuilder:
                     f"预加载请求须为 PATH:ADDR[:SIZE]: {item}"
                 )
             try:
-                addr = int(parts[1], 0)
-                size = int(parts[2], 0) if len(parts) == 3 else None
+                addr = parse_int(parts[1])
+                size = parse_int(parts[2]) if len(parts) == 3 else None
             except ValueError as exc:
                 raise argparse.ArgumentTypeError(
                     f"预加载请求的地址或尺寸非法: {item}"
@@ -200,37 +194,37 @@ class ArgParserBuilder:
         p.add_argument("firmware", help="固件文件路径 (ELF / PE / raw binary)")
         p.add_argument(
             "--base-addr",
-            type=lambda x: int(x, 0),
+            type=parse_int,
             default=0x80000000,
             help="raw binary 的加载基址 (ELF/PE 时忽略, 默认 0x80000000)",
         )
         p.add_argument(
             "--prog-cnt",
-            type=lambda x: int(x, 0),
+            type=parse_int,
             default=None,
             help="程序计数器: 每个 hart 的开始执行地址",
         )
         p.add_argument(
             "--ram-base",
-            type=lambda x: int(x, 0),
+            type=parse_int,
             default=None,
             help="物理内存基址, 支持十进制与 0x 前缀十六进制",
         )
         p.add_argument(
             "--rom-base",
-            type=lambda x: int(x, 0),
+            type=parse_int,
             default=None,
             help="引导只读存储器基址, 支持十进制与 0x 前缀十六进制",
         )
         p.add_argument(
             "--rom-size",
-            type=lambda x: int(x, 0),
+            type=parse_int,
             default=None,
             help="引导只读存储器大小, 支持十进制与 0x 前缀十六进制",
         )
         p.add_argument(
             "--fdt-addr",
-            type=lambda x: int(x, 0) if x else None,
+            type=lambda x: parse_int(x) if x else None,
             default=-1,
             nargs="?",
             const=-1,
@@ -275,7 +269,7 @@ class ArgParserBuilder:
                 "声明本次启动所需的保留内存区间, 可重复或以逗号分隔; "
                 "给出时取代平台默认的固件区与飞地内存池. "
                 "--need-reserved-memory[=]item (',' item)*; "
-                f"{cls.RESERVED_MEM_GRAMMAR}"
+                f"{RESERVED_MEMORY_GRAMMAR}"
             ),
         )
         p.add_argument(

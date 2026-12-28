@@ -1,12 +1,12 @@
 //! 页表遍历、TLB 与 LR/SC 的单元测试.
 
+use crate::consts::TLB_ENTRIES;
+use crate::consts::{riscv_mode, CFG_H_EXT};
+use crate::instr::isa_ext::IsaExt;
 use crate::mem::mmu::sv39_decompose_va;
 use crate::mem::pmp::PmpCtx;
 use crate::mem::translate::*;
-use crate::consts::TLB_ENTRIES;
-use crate::instr::isa_ext::IsaExt;
-use crate::consts::riscv_mode;
-use crate::state::{HartState};
+use crate::state::HartState;
 
 /// 在 `ram` 中建立最小页表, 返回 satp 取值.
 /// L2 表位于偏移 0x0, L1 表位于 0x1000, L0 表位于 0x2000.
@@ -55,9 +55,11 @@ fn request<'a>(
 		va,
 		vpn,
 		asid: 0,
-		eff_mode,
-		mstatus,
-		rwx,
+		perm: PermCheck {
+			eff_mode,
+			mstatus,
+			rwx,
+		},
 		pmp,
 		tlb_flush_cnt: None,
 	}
@@ -66,7 +68,7 @@ fn request<'a>(
 /// 以空 PMP 配置检查页表项权限.
 fn perm_ok(perm: u8, eff_mode: u8, mstatus: u64, rwx: u8) -> bool {
 	let pmp = no_pmp();
-	check_pte_perm(perm, &request(0, 0, eff_mode, mstatus, rwx, &pmp))
+	check_pte_perm(perm, &request(0, 0, eff_mode, mstatus, rwx, &pmp).perm)
 }
 
 /// 以 S 模式、ASID 0 与无刷新计数查询 TLB.
@@ -89,9 +91,9 @@ fn walk_with_no_pmp(
 	rwx: u8,
 ) -> Option<TranslateResult> {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
+	state.exec.mode = riscv_mode::M;
 	// 本组用例校验置位 A/D 之后的映射结果, 故声明 Svadu 保留硬件更新.
-	state.isa_exts.enable(IsaExt::Svadu);
+	state.exec.isa_exts.enable(IsaExt::Svadu);
 	let pmp = no_pmp();
 	sv39_walk(ctx, &state, &pmp, satp, va, rwx).unwrap()
 }
@@ -105,9 +107,9 @@ fn walk_with_mstatus(
 	mstatus: u64,
 ) -> Option<TranslateResult> {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
+	state.exec.mode = riscv_mode::M;
 	state.mstatus = mstatus;
-	state.isa_exts.enable(IsaExt::Svadu);
+	state.exec.isa_exts.enable(IsaExt::Svadu);
 	let pmp = no_pmp();
 	sv39_walk(ctx, &state, &pmp, satp, va, rwx).unwrap()
 }
@@ -122,12 +124,13 @@ fn empty_tlb() -> [TlbEntry; TLB_ENTRIES] {
 fn vpn_in_set(set: usize, n: u64) -> u64 {
 	let mut seen = 0u64;
 	for vpn in 0u64..(1 << 24) {
-		if tlb_set(vpn) == set {
-			if seen == n {
-				return vpn;
-			}
-			seen += 1;
+		if tlb_set(vpn) != set {
+			continue;
 		}
+		if seen == n {
+			return vpn;
+		}
+		seen += 1;
 	}
 	panic!("set {set} holds fewer than {} page numbers", n + 1)
 }
@@ -372,7 +375,7 @@ fn no_svadu_read_of_clean_page_faults() {
 	};
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
+	state.exec.mode = riscv_mode::M;
 	let walk = sv39_walk(&ctx, &state, &no_pmp(), satp, 0x1000, rwx_read()).unwrap();
 	assert!(walk.is_none(), "A=0 must page fault without Svadu");
 	let after = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
@@ -400,7 +403,7 @@ fn no_svadu_write_without_dirty_faults() {
 	};
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
+	state.exec.mode = riscv_mode::M;
 	let walk =
 		sv39_walk(&ctx, &state, &no_pmp(), satp, 0x2000, rwx_write()).unwrap();
 	assert!(
@@ -436,7 +439,7 @@ fn no_svadu_access_with_satisfied_ad_does_not_write_pte() {
 	};
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
+	state.exec.mode = riscv_mode::M;
 	let walk =
 		sv39_walk(&ctx, &state, &no_pmp(), satp, 0x3000, rwx_write()).unwrap();
 	assert!(walk.is_some(), "a satisfied entry must translate");
@@ -464,8 +467,8 @@ fn no_svadu_tlb_hit_requires_dirty_for_write() {
 	};
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::S;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::S;
+	state.exec.mmu_mode = 8;
 	state.satp = satp;
 
 	// S 模式下的页表遍历受 PMP 约束, 以覆盖全部地址的单条 TOR 条目放行.
@@ -495,7 +498,7 @@ fn no_svadu_tlb_hit_requires_dirty_for_write() {
 	// 模拟缺页处理置位 D 并刷新翻译, 写访问成功.
 	let raw = u64::from_le_bytes(ram[l0_off..l0_off + 8].try_into().unwrap());
 	ram[l0_off..l0_off + 8].copy_from_slice(&(raw | PTE_D).to_le_bytes());
-	tlb_mark_all_dirty(&mut state.dtlb);
+	tlb_mark_all_dirty(&mut state.tlb.dtlb);
 	let write = translate_va(&mut state, &ctx, 0x4000, rwx_write(), &pmp);
 	assert!(
 		write.is_ok(),
@@ -927,8 +930,8 @@ fn bare_mode_translate_is_identity() {}
 #[test]
 fn mmode_bypasses_sv39_even_when_satp_is_sv39() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::M;
+	state.exec.mmu_mode = 8;
 	state.satp = 8u64 << 60;
 	state.mstatus = 0;
 
@@ -958,8 +961,8 @@ fn mmode_bypasses_sv39_even_when_satp_is_sv39() {
 #[test]
 fn mmode_mprv1_with_mpp_s_uses_sv39() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::M;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::M;
+	state.exec.mmu_mode = 8;
 	state.satp = 8u64 << 60;
 	state.mstatus = (1u64 << 17) | (1u64 << 11);
 
@@ -988,8 +991,8 @@ fn mmode_mprv1_with_mpp_s_uses_sv39() {
 #[test]
 fn dmode_bypasses_sv39_translation() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::D;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::D;
+	state.exec.mmu_mode = 8;
 	state.satp = 8u64 << 60; // Sv39, 根页表的 PPN 为 0
 
 	let mut ram = vec![0u8; 0x1000];
@@ -1018,8 +1021,8 @@ fn dmode_bypasses_sv39_translation() {
 #[test]
 fn dmode_fetch_bypasses_sv39() {
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::D;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::D;
+	state.exec.mmu_mode = 8;
 	state.satp = 8u64 << 60;
 
 	let mut ram = vec![0u8; 0x1000];
@@ -1069,11 +1072,11 @@ fn pte_read_denied_by_pmp_is_access_fault() {
 	};
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::S;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::S;
+	state.exec.mmu_mode = 8;
 	state.satp = satp;
 	// 本组用例校验置位 A/D 时的 PMP 拒绝, 故声明 Svadu 保留硬件更新.
-	state.isa_exts.enable(IsaExt::Svadu);
+	state.exec.isa_exts.enable(IsaExt::Svadu);
 
 	// 只允许访问 L0 页 [0x2000, 0x4000), 根页表所在的页 0 不在任何条目之内.
 	// 根页表的页表项读取因此被拒绝, 此时尚未取得任何叶子项的权限.
@@ -1135,11 +1138,11 @@ fn pte_ad_write_denied_by_pmp_is_access_fault() {
 	};
 
 	let mut state: HartState = unsafe { std::mem::zeroed() };
-	state.mode = riscv_mode::S;
-	state.mmu_mode = 8;
+	state.exec.mode = riscv_mode::S;
+	state.exec.mmu_mode = 8;
 	state.satp = satp;
 	// 本组用例校验置位 A/D 时的 PMP 拒绝, 故声明 Svadu 保留硬件更新.
-	state.isa_exts.enable(IsaExt::Svadu);
+	state.exec.isa_exts.enable(IsaExt::Svadu);
 
 	// NAPOT [0, 0x4000) 覆盖 L2、L1 与 L0 三个页表页, 权限只有读.
 	let read_only_cfg = [0x19u8]; // NAPOT | R
@@ -1221,4 +1224,116 @@ fn sum_allows_data_access_but_not_fetch() {
 		!perm_ok(perm, riscv_mode::S, 1 << 18, rwx_exec()),
 		"S-mode fetch of a read-only U page must fault (no X bit)"
 	);
+}
+
+fn write_pte_ram(ram: &mut [u8], pa: u64, val: u64) {
+	let off = pa as usize;
+	ram[off..off + 8].copy_from_slice(&val.to_le_bytes());
+}
+
+fn make_two_stage_ram() -> Vec<u8> {
+	let mut ram = vec![0u8; 0x400000];
+	// VS-stage: VA 0x200000 -> GPA 0x200000, 页表位于 0x10000..0x12000.
+	write_pte_ram(&mut ram, 0x10000, (0x11u64 << 10) | PTE_V);
+	write_pte_ram(&mut ram, 0x11008, (0x12u64 << 10) | PTE_V);
+	write_pte_ram(
+		&mut ram,
+		0x12000,
+		(0x200u64 << 10) | PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D,
+	);
+	// G-stage: 根 0x40000, L1 0x41000, L2 0x42000.
+	write_pte_ram(&mut ram, 0x40000, (0x41u64 << 10) | PTE_V);
+	// GPA 0x10000..0x20000 (VPN1=0) 与 0x200000 (VPN1=1) 共用同一 L2 表.
+	write_pte_ram(&mut ram, 0x41000, (0x42u64 << 10) | PTE_V);
+	write_pte_ram(&mut ram, 0x41008, (0x42u64 << 10) | PTE_V);
+	// GPA 0x200000 -> PA 0x300000.
+	write_pte_ram(
+		&mut ram,
+		0x42000,
+		(0x300u64 << 10) | PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D,
+	);
+	// VS 页表页自身 GPA 0x10000..0x12000 -> 相同物理页.
+	for (idx, ppn) in [(0x10u64, 0x10u64), (0x11, 0x11), (0x12, 0x12)] {
+		write_pte_ram(
+			&mut ram,
+			0x42000 + idx * 8,
+			(ppn << 10) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D,
+		);
+	}
+	ram
+}
+
+fn two_stage_state() -> HartState {
+	let mut state: HartState = unsafe { std::mem::zeroed() };
+	state.exec.mode = riscv_mode::M;
+	// MPRV=1 且 MPP=S, 使两阶段翻译按 S 模式权限检查, 同时页表访问绕过空 PMP.
+	state.mstatus = (1 << 17) | (1 << 11);
+	state.h.is_virtual = 1;
+	state.h.vsatp = (8u64 << 60) | 0x10;
+	state.h.hgatp = (8u64 << 60) | (3u64 << 44) | 0x40;
+	state.exec.isa_exts.enable(IsaExt::Svadu);
+	state
+}
+
+#[test]
+fn two_stage_translate_maps_va_through_vs_and_g_stage() {
+	if !CFG_H_EXT {
+		return;
+	}
+	let mut ram = make_two_stage_ram();
+	let mut state = two_stage_state();
+	let ctx = WalkCtx {
+		ram: ram.as_mut_ptr(),
+		ram_size: ram.len() as u64,
+		ram_base: 0,
+		shadow_base: 0,
+		shadow_size: 0,
+		tlb_flush_cnt: std::ptr::null(),
+		lr_reserved: std::ptr::null_mut(),
+		harts_num: 1,
+	};
+	let mut cfg = [0x1Fu8];
+	let mut addr = [0x3F_FFFF_FFFF_FFFFu64];
+	let pmp = PmpCtx {
+		cfg: cfg.as_mut_ptr(),
+		addr: addr.as_mut_ptr(),
+		num: 1,
+	};
+	let result = translate_va(&mut state, &ctx, 0x200000, rwx_exec(), &pmp)
+		.expect("two-stage translation should succeed");
+	assert_eq!(result.pa, 0x300000);
+	assert_ne!(result.perm as u64 & PTE_X, 0);
+}
+
+#[test]
+fn two_stage_translate_reports_implicit_guest_fault() {
+	if !CFG_H_EXT {
+		return;
+	}
+	let mut ram = make_two_stage_ram();
+	// 清除 VS 根页表页 GPA 0x10000 的 G-stage 映射.
+	write_pte_ram(&mut ram, 0x42000 + 0x10 * 8, 0);
+	let mut state = two_stage_state();
+	let ctx = WalkCtx {
+		ram: ram.as_mut_ptr(),
+		ram_size: ram.len() as u64,
+		ram_base: 0,
+		shadow_base: 0,
+		shadow_size: 0,
+		tlb_flush_cnt: std::ptr::null(),
+		lr_reserved: std::ptr::null_mut(),
+		harts_num: 1,
+	};
+	let mut cfg = [0x1Fu8];
+	let mut addr = [0x3F_FFFF_FFFF_FFFFu64];
+	let pmp = PmpCtx {
+		cfg: cfg.as_mut_ptr(),
+		addr: addr.as_mut_ptr(),
+		num: 1,
+	};
+	let err = translate_va(&mut state, &ctx, 0x200000, rwx_exec(), &pmp);
+	assert!(matches!(err, Err(TranslateFault::PageFault(20))));
+	assert_eq!(state.h.fault_guest_gpa, 0x10000);
+	assert_eq!(state.h.fault_tinst, 0x3000);
+	assert_eq!(state.h.fault_is_gva, 1);
 }

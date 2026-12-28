@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.actions import (
+from pyremu.proto_diff.ops.actions import (
     ACTION_VALUES,
     NATURAL_ACTION_VALUES,
 )

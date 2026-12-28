@@ -5,12 +5,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pyremu.basic_types import FieldPairs
 from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.frame_link.semantics import (
+from pyremu.proto_diff.semantics import (
     FeedbackKind,
     PendingRequest,
     ResponseTracker,
     SemanticFeedback,
+    SemanticFeedbacks,
+)
+from pyremu.proto_diff.types import (
     SemanticModel,
 )
 
@@ -30,7 +34,7 @@ class ArpSemanticModel(SemanticModel):
     def __init__(self, timeout_ms: int | None = None) -> None:
         self._tracker = ResponseTracker(self.protocol, timeout_ms)
 
-    def observe(self, record: FrameRecord) -> tuple[SemanticFeedback, ...]:
+    def observe(self, record: FrameRecord) -> SemanticFeedbacks:
         arp = self._arp(record.output)
         if arp is None:
             return ()
@@ -40,7 +44,7 @@ class ArpSemanticModel(SemanticModel):
         self._register_request(record, arp)
         return tuple(feedback)
 
-    def expire(self, now_ms: int) -> tuple[SemanticFeedback, ...]:
+    def expire(self, now_ms: int) -> SemanticFeedbacks:
         return self._tracker.expire(now_ms)
 
     def next_deadline_ms(self) -> int | None:
@@ -163,7 +167,7 @@ class ArpSemanticModel(SemanticModel):
         return candidates[0]
 
     @staticmethod
-    def _reply_fields(arp: dict) -> tuple[tuple[str, object], ...]:
+    def _reply_fields(arp: dict) -> FieldPairs:
         return (
             ("sender_ip", str(arp.get("sender_ip", ""))),
             ("sender_mac", str(arp.get("sender_mac", ""))),

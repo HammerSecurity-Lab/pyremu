@@ -20,8 +20,10 @@ from pyremu.core.registers import csr_addr_from_name, gpr_idx_from_name
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.sym import model, registry
 from pyremu.memory.mmu import sv39_canonical_va
+from pyremu.preload.binaries import ImageKind
 from pyremu.utils.mask import MASK64, mask64
 from pyremu.utils.parse_bin import FirmwareSegment, parse_firmware
+from pyremu.utils.parse_bin.common import SymbolRanges
 
 # 最近前驱符号与查询地址的最大距离
 PREDECESSOR_LIMIT = 0x10000
@@ -30,7 +32,7 @@ LOCAL_NAME_PREFIXES = ("$", ".L")
 
 
 def _symbol_in_ranges(
-    ranges: list[tuple[int, int, str]],
+    ranges: SymbolRanges,
     addr: int,
 ) -> str | None:
     """返回包含 *addr* 的范围符号名; 没有范围包含该地址时返回 None."""
@@ -43,7 +45,7 @@ def _symbol_in_ranges(
     return None
 
 
-def _is_within_ranges(ranges: list[tuple[int, int, str]], addr: int) -> bool:
+def _is_within_ranges(ranges: SymbolRanges, addr: int) -> bool:
     """判定 *addr* 是否落在全部范围的覆盖区间内."""
     return ranges[0][0] <= addr < ranges[-1][1]
 
@@ -83,7 +85,7 @@ class SymLookupOps(SharedAttrs):
     def _resolve_symbol(
         symbols: dict[str, int],
         addr: int,
-        ranges: list[tuple[int, int, str]] | None = None,
+        ranges: SymbolRanges | None = None,
     ) -> str | None:
         """在符号表中查找包含 *addr* 的函数符号.
 
@@ -125,7 +127,12 @@ class SymLookupOps(SharedAttrs):
             return False
 
         if base_pa is None:
-            base_pa = self._emu._cfg.ram_base + configs_gen.FW_RESERVED_MEM_SIZE
+            kernel_image = self._emu.get_image(ImageKind.KERNEL)
+            base_pa = (
+                kernel_image.start
+                if kernel_image is not None
+                else configs_gen.KERNEL_LOAD_ADDR
+            )
 
         min_vaddr = sym_image.entry_point
         load_offset = mask64((base_pa - min_vaddr))
@@ -182,7 +189,7 @@ class SymLookupOps(SharedAttrs):
             sym_count=len(self._sym_symbols),
             is_verified=False,
             load_order=0,
-            verify_epoch=self._instr_count,
+            verify_epoch=self.instr_count,
         )
         registry.assign_load_order(self, mod)
         return mod
@@ -271,7 +278,7 @@ class SymLookupOps(SharedAttrs):
         避免将 blake2s G 宏等借用 x1 的临时数据值误判为合法返回地址.
         """
         h = self.hart
-        # M-mode 始终使用 Bare 翻译 (RISC-V spec §3.7.1), 即使 satp.MODE≠0.
+        # M-mode 始终使用 Bare 翻译 (RISC-V spec §3.7.1), 即使 satp.MODE != 0.
         # M-mode 下的所有地址均为物理地址, 不经过 Sv39 规范地址检查.
         if h.mmu_mode != 0 and h.mode != RiscvMode.M:
             canonical = sv39_canonical_va(addr)

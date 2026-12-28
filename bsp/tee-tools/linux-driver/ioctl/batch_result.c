@@ -8,8 +8,8 @@
 #include <linux/uaccess.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 /* 545: 查询一项的结果. */
 long tee_ioctl_batch_result(unsigned long arg) {
@@ -23,7 +23,7 @@ long tee_ioctl_batch_result(unsigned long arg) {
 		SBI_ENCLAVE_EXT_BATCH_RESULT, kargs.batch_id, kargs.index
 	);
 	if ((long)ret.error < 0) {
-		return sbi_err_to_errno((long)ret.error);
+		return tee_sbi_error("BATCH_RESULT(545)", (long)ret.error);
 	}
 	kargs.state		= (unsigned long long)ret.error;
 	kargs.exit_code = (unsigned long long)ret.value;

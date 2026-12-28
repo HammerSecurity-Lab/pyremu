@@ -6,17 +6,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.frame_link.semantics import (
-    FeedbackKind,
-    PendingRequest,
-    ResponseTracker,
-    SemanticFeedback,
-    SemanticModel,
-)
 from pyremu.proto_diff.protocols.ble.consts import (
     L2CAP_SIGNAL_COMMAND_REJECT,
     L2CAP_SIGNALING_CID,
     L2CAP_SIGNALING_RESPONSES,
+)
+from pyremu.proto_diff.semantics import (
+    FeedbackKind,
+    PendingRequest,
+    ResponseTracker,
+    SemanticFeedback,
+    SemanticFeedbacks,
+)
+from pyremu.proto_diff.types import (
+    SemanticModel,
 )
 
 _RULE = "l2cap.signaling"
@@ -39,7 +42,7 @@ class L2capSemanticModel(SemanticModel):
     def __init__(self, timeout_ms: int | None = None) -> None:
         self._tracker = ResponseTracker(self.protocol, timeout_ms)
 
-    def observe(self, record: FrameRecord) -> tuple[SemanticFeedback, ...]:
+    def observe(self, record: FrameRecord) -> SemanticFeedbacks:
         signaling = self._signaling(record.output)
         if signaling is None:
             return ()
@@ -51,7 +54,7 @@ class L2capSemanticModel(SemanticModel):
         self._register_request(record, code, ident)
         return tuple(feedback)
 
-    def expire(self, now_ms: int) -> tuple[SemanticFeedback, ...]:
+    def expire(self, now_ms: int) -> SemanticFeedbacks:
         return self._tracker.expire(now_ms)
 
     def next_deadline_ms(self) -> int | None:

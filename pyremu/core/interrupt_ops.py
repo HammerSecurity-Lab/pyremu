@@ -30,6 +30,10 @@ from pyremu.utils.mask import mask16, mask32, mask64
 if TYPE_CHECKING:
     from pyremu.interrupt.controller import InterruptController
 
+InterruptBinding = tuple[int, TrapType]
+InterruptBindings = tuple[InterruptBinding, ...]
+StipResolution = tuple[int, bool]
+
 # IMSIC 的实现不提供 mireg2 至 mireg6、sireg2 至 sireg6 与对应的 VS 寄存器,
 # 读回零.
 _UNUSED_IMSIC_CSRS: frozenset[str] = frozenset(
@@ -54,13 +58,13 @@ _UNUSED_IMSIC_CSRS: frozenset[str] = frozenset(
 
 
 # HS 级处理的中断挂起位与 trap 类型, 按默认优先级排列.
-_HS_VS_INTERRUPTS: tuple[tuple[int, TrapType], ...] = (
+_HS_VS_INTERRUPTS: InterruptBindings = (
     (1 << 10, TrapType.HmodeExternInterrupt),
     (1 << 2, TrapType.HmodeSoftInterrupt),
     (1 << 6, TrapType.HmodeTimerInterrupt),
 )
 # 委派到 VS 的中断挂起位与 trap 类型.
-_VS_INTERRUPTS: tuple[tuple[int, TrapType], ...] = (
+_VS_INTERRUPTS: InterruptBindings = (
     (1 << 10, TrapType.VSmodeExternInterrupt),
     (1 << 2, TrapType.VSmodeSoftInterrupt),
     (1 << 6, TrapType.VSmodeTimerInterrupt),
@@ -86,7 +90,7 @@ class InterruptOps(TrapOps):
         self,
         mip_bits: int,
         ctrl: InterruptController,
-    ) -> tuple[int, bool]:
+    ) -> StipResolution:
         """按 sstc 定时器的状态合并 mip.STIP, 返回 (mip 位, 是否挂起).
 
         平台未声明 sstc 或 stimecmp 为 0 时, STIP 取软件写入的 mip.STIP, 定时器

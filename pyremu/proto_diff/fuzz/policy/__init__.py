@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from pyremu.proto_diff.fuzz.policy.adaptive import AdaptivePolicy
-from pyremu.proto_diff.fuzz.policy.decision import LinkDecision
 from pyremu.proto_diff.fuzz.policy.feedback import FeedbackPolicy
 from pyremu.proto_diff.fuzz.policy.guided import GuidedPolicy
 from pyremu.proto_diff.fuzz.policy.layers import (
@@ -16,10 +15,15 @@ from pyremu.proto_diff.fuzz.policy.layers import (
 )
 from pyremu.proto_diff.fuzz.policy.link import LinkPolicy
 from pyremu.proto_diff.fuzz.policy.random_walk import RandomWalkPolicy
-from pyremu.proto_diff.fuzz.policy.seed_policy import SeedSequencePolicy
+from pyremu.proto_diff.fuzz.policy.seed_policy import (
+    SeedSequencePolicy,
+    SeedSequenceProbability,
+)
 from pyremu.proto_diff.fuzz.policy.sequence import SequencePolicy
-from pyremu.proto_diff.fuzz.policy.source import PolicySource
-from pyremu.proto_diff.fuzz.policy.weights import WEIGHT_FIELDS
+from pyremu.proto_diff.fuzz.policy.source import (
+    LinkDecision,
+    PolicySource,
+)
 
 __all__ = [
     "AdaptivePolicy",
@@ -32,6 +36,6 @@ __all__ = [
     "PolicySource",
     "RandomWalkPolicy",
     "SeedSequencePolicy",
+    "SeedSequenceProbability",
     "SequencePolicy",
-    "WEIGHT_FIELDS",
 ]

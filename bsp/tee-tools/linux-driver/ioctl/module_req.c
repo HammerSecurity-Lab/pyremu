@@ -11,13 +11,13 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_module_req(unsigned long arg) {
 	struct sbiret ret;
 
-	struct tee_enclave_args kargs;
+	struct tee_module_args kargs;
 
 	if (copy_from_user(&kargs, (void __user *)arg, sizeof(kargs))) {
 		return -EFAULT;
@@ -27,11 +27,13 @@ long tee_ioctl_module_req(unsigned long arg) {
 		SBI_ENCLAVE_EXT_MODULE_REQ, kargs.enclave_id, kargs.token
 	);
 	if ((long)ret.error < 0) {
+		long ret_errno = sbi_err_to_errno((long)ret.error);
+
 		pr_err(
-			"tee_enclave: MODULE_REQ(503) id=%llu failed, error=%ld\n",
-			kargs.enclave_id, ret.error
+			"tee_enclave: MODULE_REQ(503) id=%llu failed, sbi_error=%ld, errno=%ld\n",
+			kargs.enclave_id, ret.error, ret_errno
 		);
-		return sbi_err_to_errno((long)ret.error);
+		return ret_errno;
 	}
 	kargs.req.module_id = (unsigned long long)ret.error;
 	kargs.req.kind		= (unsigned long long)ret.value;

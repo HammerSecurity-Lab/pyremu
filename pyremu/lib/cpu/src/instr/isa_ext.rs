@@ -126,6 +126,31 @@ pub extern "C" fn isa_ext_bits_has(bits: *const IsaExtBits, index: u32) -> u32 {
 	u32::from(unsafe { &*bits }.has_index(index as usize))
 }
 
+/// misa 的取值: MXL 取 RV64, 单字母扩展按该字母在字母表中的序号占一个位.
+///
+/// S 与 U 两个特权级位恒为 1, 因为模拟器无条件实现这两个特权级, 其取值不来自
+/// 扩展开关. 多字母扩展不在 misa 中表达. 取值与 Python 侧
+/// ``utils.isa.encode_misa`` 一致.
+pub fn misa_value(exts: &IsaExtBits) -> u64 {
+	let mut value: u64 = (2 << 62) | (1 << 18) | (1 << 20);
+	for (letter, ext) in [
+		(b'i', IsaExt::I),
+		(b'm', IsaExt::M),
+		(b'a', IsaExt::A),
+		(b'f', IsaExt::F),
+		(b'd', IsaExt::D),
+		(b'c', IsaExt::C),
+		(b'b', IsaExt::B),
+		(b'h', IsaExt::H),
+		(b'v', IsaExt::V),
+	] {
+		if exts.has(ext) {
+			value |= 1 << (letter - b'a');
+		}
+	}
+	value
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

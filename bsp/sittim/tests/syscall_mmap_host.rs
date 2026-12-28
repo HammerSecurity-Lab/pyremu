@@ -75,6 +75,9 @@ mod paging {
 		None
 	}
 
+	/// 本入口内的用例不发射 fence.i。
+	pub fn fence_i() {}
+
 	/// 叶子项的标志位: 一律给出数据页的标志位。
 	pub fn leaf_pte_flags(_va: u64) -> Option<u64> {
 		Some(PTE_R | PTE_W)
@@ -87,6 +90,11 @@ mod paging {
 
 	/// 拆分 2 MiB 超页, 恒成功。
 	pub fn split_mega_leaf(_va: u64) -> bool {
+		true
+	}
+
+	/// 本入口内的用例不解除线性别名。
+	pub fn unmap_linear_range(_pa_start: u64, _pa_end: u64) -> bool {
 		true
 	}
 }
@@ -134,6 +142,11 @@ mod ecall_aux {
 		_partition_num: u64,
 		_attr: u64,
 	) -> u64 {
+		0
+	}
+
+	/// 本入口内的用例不归还载荷暂存分区。
+	pub fn enclave_call_mem_free(_paddr: u64, _partition_num: u64) -> u64 {
 		0
 	}
 

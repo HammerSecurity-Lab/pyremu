@@ -1,5 +1,5 @@
 /*
-    as_one_add.c — TEE_IOC_TA_ADD 的实现
+    as_one_add.c — TEE_IOC_AS_ONE_ADD 的实现
 
     SPDX-License-Identifier: MIT
 */
@@ -11,14 +11,14 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_as_one_add(unsigned long arg) {
 	struct sbiret ret;
 	long rc = 0;
 
-	struct tee_ta_add_args kargs;
+	struct tee_as_one_add_args kargs;
 	void *payload_buf = NULL;
 	void *argv_buf	  = NULL;
 
@@ -44,13 +44,12 @@ long tee_ioctl_as_one_add(unsigned long arg) {
 		goto out_as_one_add;
 	}
 	ret = sbi_enclave_ecall_6(
-		SBI_ENCLAVE_EXT_TA_ADD, kargs.enclave_id, kargs.token,
+		SBI_ENCLAVE_EXT_AS_ONE_ADD, kargs.enclave_id, kargs.token,
 		(unsigned long)payload_buf, kargs.payload_size, (unsigned long)argv_buf,
 		kargs.argc
 	);
 	if ((long)ret.error < 0) {
-		pr_err("tee_enclave: TA_ADD(515) failed, error=%ld\n", ret.error);
-		rc = sbi_err_to_errno((long)ret.error);
+		rc = tee_sbi_error("AS_ONE_ADD(515)", (long)ret.error);
 		goto out_as_one_add;
 	}
 	// skip_regs_update 让 a0 原样带回项索引.

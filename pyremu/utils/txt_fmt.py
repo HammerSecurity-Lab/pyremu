@@ -13,6 +13,8 @@ from typing import Any
 
 import yaml
 
+from pyremu.utils.wrapper import silent_on_err
+
 FORMATS = ("json", "yaml", "ini", "txt")
 
 
@@ -31,9 +33,12 @@ def to_plain(value: Any) -> Any:
     return value
 
 
-def _flatten(value: Any, prefix: str = "") -> list[tuple[str, Any]]:
+TxtRow = tuple[str, Any]
+
+
+def _flatten(value: Any, prefix: str = "") -> list[TxtRow]:
     if isinstance(value, dict):
-        rows: list[tuple[str, Any]] = []
+        rows: list[TxtRow] = []
         for key, item in value.items():
             name = f"{prefix}.{key}" if prefix else str(key)
             rows.extend(_flatten(item, name))
@@ -64,6 +69,12 @@ def encode_json(
     return json.dumps(value, **options)
 
 
+@silent_on_err
+def decode_json(text: str) -> Any | None:
+    """解析 JSON 文本; 解析失败时返回 None."""
+    return json.loads(text)
+
+
 def encode(value: Any, fmt: str = "json") -> str:
     """按调用方选择的文本格式编码普通对象."""
     if fmt == "json":
@@ -77,4 +88,4 @@ def encode(value: Any, fmt: str = "json") -> str:
     raise ValueError(f"未知编码格式: {fmt}")
 
 
-__all__ = ["FORMATS", "encode", "encode_json", "to_plain"]
+__all__ = ["decode_json", "FORMATS", "encode", "encode_json", "to_plain"]

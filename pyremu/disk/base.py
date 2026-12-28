@@ -11,6 +11,8 @@
 
 from dataclasses import dataclass
 
+from pyremu.basic_types import StrPair
+
 
 @dataclass(frozen=True)
 class DiskRegion:
@@ -19,6 +21,11 @@ class DiskRegion:
     name: str
     byte_offset: int
     byte_size: int
+
+
+DiskProperty = StrPair
+DiskRegions = tuple[DiskRegion, ...]
+DiskProperties = tuple[DiskProperty, ...]
 
 
 @dataclass(frozen=True)
@@ -36,8 +43,8 @@ class DiskSummary:
     block_size: int
     block_count: int
     free_blocks: int | None
-    regions: tuple[DiskRegion, ...]
-    properties: tuple[tuple[str, str], ...]
+    regions: DiskRegions
+    properties: DiskProperties
 
     @property
     def size_bytes(self) -> int:

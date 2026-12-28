@@ -113,9 +113,28 @@ class BlockTraceAccumulator:
         """并入一段轨迹, 按起始地址保留最长记录."""
         self._dropped += data.dropped
         for record in data.records:
-            previous = self._blocks.get(record.pc)
-            if previous is None or record.length > previous.length:
-                self._blocks[record.pc] = record
+            self.add_record(
+                record.pc,
+                record.length,
+                record.hart_id,
+                record.kind,
+            )
+
+    def add_record(
+        self,
+        pc: int,
+        length: int,
+        hart_id: int,
+        kind: int,
+    ) -> None:
+        """加入一条基本块记录, 同一地址保留字节数最大的记录."""
+        previous = self._blocks.get(pc)
+        if previous is not None and length <= previous.length:
+            return
+        self._blocks[pc] = BlockTraceRecord(pc, length, hart_id, kind)
+
+    def add_dropped(self, dropped: int) -> None:
+        self._dropped += dropped
 
     def reset(self) -> None:
         """清空已合并的块与丢弃计数."""
@@ -253,6 +272,20 @@ class BlockTracer:
             dropped=self.dropped,
             address_range=self._range,
         )
+
+    def merge_into(self, accumulator: BlockTraceAccumulator) -> None:
+        """把当前缓冲区的记录直接并入累加器."""
+        self.finish()
+        count = min(self.count, self._capacity)
+        for index in range(count):
+            record = self._records[index]
+            accumulator.add_record(
+                int(record.pc),
+                int(record.length),
+                int(record.hart_id),
+                int(record.kind),
+            )
+        accumulator.add_dropped(self.dropped)
 
     def export(self, target: PathLike) -> Path:
         """把当前轨迹导出到目标文件或目录."""

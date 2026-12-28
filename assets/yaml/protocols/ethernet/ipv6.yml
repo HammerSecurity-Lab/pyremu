@@ -4,7 +4,13 @@ endian: be
 container: [ip, v6]
 min_size: 40
 fields:
-  - {name: version_flow, size: 4, internal: true}
+  - name: version_flow
+    size: 4
+    internal: true
+    bitfields:
+      - {name: version, bits: 4, internal: true}
+      - {name: traffic_class, bits: 8}
+      - {name: flow_label, bits: 20}
   - {name: payload_length, size: 2}
   - {name: next_header, size: 1}
   - {name: hop_limit, size: 1}
@@ -12,11 +18,18 @@ fields:
   - {name: dst, size: 16, format: ipv6}
 layer_end: "min(frame_length, start + 40 + payload_length)"
 rules:
+  - when: "version != 6"
+    status: unsupported
+    discard: true
   - when: "start + 40 + payload_length > frame_length"
     status: truncated
 next:
   field: next_header
   map:
+    0: ipv6_ext
+    43: ipv6_ext
+    60: ipv6_ext
+    44: ipv6_fragment
     6: tcp
     17: udp
     58: icmpv6

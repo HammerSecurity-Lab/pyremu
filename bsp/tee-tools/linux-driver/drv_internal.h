@@ -1,7 +1,7 @@
 /*
     drv_internal.h — 驱动内各源文件共用的声明
 
-    只在本目录的三个源文件之间使用, 不对外暴露.
+    只在本目录内使用, 不对外暴露.
 
     SPDX-License-Identifier: MIT
 */
@@ -73,6 +73,12 @@ int serialize_argv(
 
 /* SBI 错误码到 errno 的换算. */
 int sbi_err_to_errno(long err);
+
+/* 记录失败的 SBI 调用并返回对应 errno. */
+long tee_sbi_error(
+	const char *op,
+	long sbi_error
+);
 
 /* ioctl 分发, 由 drv_main.c 的 file_operations 引用. */
 long tee_ioctl(

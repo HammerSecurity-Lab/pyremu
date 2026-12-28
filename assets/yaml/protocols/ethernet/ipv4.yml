@@ -3,6 +3,16 @@ name: ipv4
 endian: be
 container: [ip, v4]
 min_size: 20
+defaults:
+  version: 4
+  ihl: 20
+  dscp_ecn: 0
+  id: 1
+  flags: 2
+  frag_offset: 0
+  ttl: 64
+  src: "10.0.0.1"
+  dst: "10.0.0.2"
 fields:
   - name: version_ihl
     size: 1
@@ -10,7 +20,7 @@ fields:
     bitfields:
       - {name: version, bits: 4, internal: true}
       - {name: ihl, bits: 4, internal: true, scale: 4}
-  - {name: dscp_ecn, size: 1, internal: true}
+  - {name: dscp_ecn, size: 1}
   - {name: total_length, size: 2}
   - {name: id, size: 2}
   - name: flags_word
@@ -26,7 +36,22 @@ fields:
   - {name: dst, size: 4, format: ipv4}
   - {name: options, size: "ihl - 20", internal: true}
 layer_end: "min(frame_length, start + total_length)"
+computed:
+  - {name: options_length, value: "max(ihl - 20, 0)"}
+  - {name: payload_offset, value: "cursor"}
+  - name: payload_length
+    value: "max(min(frame_length, start + total_length) - cursor, 0)"
+derived:
+  - {field: total_length, value: "ihl + payload_length"}
+checksum:
+  field: checksum
+  algorithm: internet
+  payload: false
+  error: ipv4.header
 rules:
+  - when: "version != 4"
+    status: unsupported
+    discard: true
   - when: "ihl < 20 or total_length < ihl"
     status: truncated
     discard: true

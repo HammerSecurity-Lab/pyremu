@@ -6,6 +6,7 @@
 原子操作的宽度与结果计算.
 """
 
+from pyremu.basic_types import IntPair
 from pyremu.disasm import AmoFunct5, AmoWidth, LdFn3
 from pyremu.utils.mask import (
     MASK32,
@@ -33,7 +34,8 @@ _LD_SIGN_EXTEND = {
     LdFn3.lw: sext32,
 }
 
-def decode_c_sdsp(half: int) -> tuple[int, int] | None:
+
+def decode_c_sdsp(half: int) -> IntPair | None:
     """If *half* is ``c.sdsp rs2, uimm(sp)``, return ``(rs2, uimm)``; else None.
 
     C.SDSP encoding (C2 quadrant, RV64 only):
@@ -54,7 +56,7 @@ def decode_c_sdsp(half: int) -> tuple[int, int] | None:
     return rs2, uimm
 
 
-def decode_sd_sp(instr: int) -> tuple[int, int] | None:
+def decode_sd_sp(instr: int) -> IntPair | None:
     """If *instr* is ``sd rs2, imm(sp)``, return ``(rs2, imm)``; else None.
 
     S-type encoding:
@@ -66,7 +68,7 @@ def decode_sd_sp(instr: int) -> tuple[int, int] | None:
     """
     if (instr & 0x7F) != 0b0100011:
         return None
-    if ((instr >> 12) & 0x7) != 0b011: # funct3 = SD
+    if ((instr >> 12) & 0x7) != 0b011:  # funct3 = SD
         return None
     if ((instr >> 15) & 0x1F) != 2:  # rs1 = sp
         return None
@@ -84,7 +86,7 @@ def load_value(kind: LdFn3, mem: bytes) -> int:
     return raw if extend is None else extend(raw)
 
 
-def amo_width(width: AmoWidth) -> tuple[int, int]:
+def amo_width(width: AmoWidth) -> IntPair:
     """返回该 AMO 宽度的字节数与位掩码."""
     return (8, MASK64) if width == AmoWidth.D else (4, MASK32)
 

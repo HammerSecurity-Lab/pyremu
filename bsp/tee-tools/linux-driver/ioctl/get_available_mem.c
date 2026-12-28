@@ -1,5 +1,5 @@
 /*
-    get_available_mem.c — TEE_IOC_GET_MEM 的实现
+    get_available_mem.c — TEE_IOC_GET_AVAILABLE_MEM 的实现
 
     SPDX-License-Identifier: MIT
 */
@@ -11,8 +11,8 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_get_available_mem(unsigned long arg) {
 	struct sbiret ret;

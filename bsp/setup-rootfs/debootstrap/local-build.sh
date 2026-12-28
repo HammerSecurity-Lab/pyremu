@@ -48,6 +48,7 @@ QEMU_BIN="/usr/bin/qemu-riscv64-static"
 # cd ends the script under set -e.
 CURR_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${CURR_DIR}/../../.." && pwd)"
+. "${REPO_DIR}/bsp/toolchain.sh"
 
 TOY_SRC="${REPO_DIR}/tests/src-rv8"
 TOY_DEST="${ROOTFS_DIR}/eval/toy-progs"
@@ -174,21 +175,18 @@ select_driver_toolchain() {
     fi
     version=$(sed -n 's/^CONFIG_CC_VERSION_TEXT="\(.*\)"$/\1/p' "${config}")
     if grep -qx 'CONFIG_CC_IS_GCC=y' "${config}"; then
-        command -v "${GCC_CROSS}" >/dev/null 2>&1 || return 1
-        [ "$("${GCC_CROSS}" --version | head -n 1)" = "${version}" ] || return 1
+        compiler_matches_version "${GCC_CROSS}" "${version}" || return 1
         printf '%s\n' gcc
         return 0
     fi
     if ! grep -qx 'CONFIG_CC_IS_CLANG=y' "${config}"; then
         return 1
     fi
-    if [ -x /opt/custom-llvm/bin/clang ] &&
-        [ "$(/opt/custom-llvm/bin/clang --version | head -n 1)" = "${version}" ]; then
+    if compiler_matches_version "${CUSTOM_LLVM_BIN}/clang" "${version}"; then
         printf '%s\n' custom-llvm
         return 0
     fi
-    if command -v clang >/dev/null 2>&1 &&
-        [ "$(clang --version | head -n 1)" = "${version}" ]; then
+    if compiler_matches_version clang "${version}"; then
         printf '%s\n' clang
         return 0
     fi
@@ -623,7 +621,7 @@ stage_payloads() {
         "${REPO_DIR}/bsp/musl-gc-sysroot")
 
     if [ -n "${cargo_bin}" ]; then
-        local fn_log="${REPO_DIR}/build/fn_apps-build.log"
+        local fn_log="${REPO_DIR}/build/tee/fn_apps-build.log"
         say_info "Building fn_apps enclave payloads (cargo=${cargo_bin}) ..."
         mkdir -p "$(dirname "${fn_log}")"
         if ! "${cargo_env[@]}" make -C "${FNAPP_SRC}" CARGO="${cargo_bin}" all \
@@ -643,7 +641,7 @@ stage_payloads() {
     fi
 
     if [ -f "${LANGLANDS_SYSROOT}" ]; then
-        local lg_log="${REPO_DIR}/build/langlands-build.log"
+        local lg_log="${REPO_DIR}/build/tee/langlands-build.log"
         say_info "Building Langlands payloads ..."
         mkdir -p "$(dirname "${lg_log}")"
         if ! make -C "${FNAPP_SRC}" langlands >"${lg_log}" 2>&1; then
@@ -668,10 +666,10 @@ stage_payloads() {
 
     move_will_not_test_payloads
 
-    # Batch sizes 3, 10, 100, 256 and 1000 start from the fixed manifests installed by
-    # the tools stage. Drop item lists and manifests left by earlier builds; the
-    # random step below replaces every size with cycled fn_apps items.
-    for n in 3 10 100 256 1000; do
+    # Batch sizes 3, 10, 100, 256, 500 and 1000 start from the fixed manifests
+    # installed by the tools stage. Drop item lists and manifests left by earlier
+    # builds; the random step below replaces every size with cycled fn_apps items.
+    for n in 3 10 100 256 500 1000 2000; do
         rm -f "${BASIC_DEST}/tee_batch_enclaves_${n}.items"
         if [ -f "${BASIC_SRC}/bin/tee_batch_enclaves_${n}.manifest" ]; then
             install -m644 "${BASIC_SRC}/bin/tee_batch_enclaves_${n}.manifest" \

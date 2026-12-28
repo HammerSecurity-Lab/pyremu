@@ -4,185 +4,152 @@
 # defs_gen.py. 生成物不入版本库; 修改 #[repr(C)] 结构体或 #[no_mangle]
 # 导出的函数之后重跑本目标.
 ffi-defs: __uv-check
-	@uv run python $(NATIVE_DIR)/defs_aux.py
+	@uv run python $(native_dir)/defs_aux.py
 phony += ffi-defs
 
-# CARGO_FLAGS 变化时强制重建 native .so
-CONFIG_GEN_RS = $(NATIVE_DIR)/cpu/src/configs_gen.rs
+config_gen_rs = $(native_dir)/cpu/src/configs_gen.rs
 
 # 由 mk/ 下的配置生成 Rust 常量定义
-$(CONFIG_GEN_RS): FORCE
+$(config_gen_rs): $(wildcard mk/*-defs.mk) FORCE
 	@mkdir -p $(dir $@)
-	@tmp=$@.$$$$.tmp; { \
-		echo '// generated from mk/*.mk by Makefile — do not edit'; \
-		echo 'pub const TLB_ENTRIES: usize = $(TLB_ENTRIES);'; \
-		echo 'pub const CFG_NO_TLB: bool = $(if $(filter 1,$(PYREMU_NO_TLB)),true,false);'; \
-		echo 'pub const CFG_NO_L2: bool = $(if $(filter 1,$(PYREMU_NO_L2)),true,false);'; \
-		echo 'pub const CFG_AIA: bool = $(if $(filter 1,$(PYREMU_AIA)),true,false);'; \
-		echo 'pub const CFG_H_EXT: bool = $(if $(filter 1,$(PYREMU_H_EXT)),true,false);'; \
-		echo 'pub const CFG_HAS_SEMIHOSTING: bool = $(if $(filter 1,$(PYREMU_HAS_SEMIHOSTING)),true,false);'; \
-		echo 'pub const CFG_EXEC_TRACE: bool = $(if $(filter 1,$(PYREMU_EXEC_TRACE)),true,false);'; \
-		echo 'pub const IMSIC_M_BASE: u64 = $(IMSIC_M_BASE);'; \
-		echo 'pub const IMSIC_S_BASE: u64 = $(IMSIC_S_BASE);'; \
-		echo 'pub const CPU_FREQ_HZ: u64 = $(CPU_FREQ_HZ);'; \
-	} > "$$tmp"; \
+	@PYTHONPATH=. uv run --quiet python tools/gen/render_rust_configs.py
+
+# 变体构建参数变化时强制重建 native .so.
+native_flags_stamp = $(native_dir)/target/native_flags.stamp
+native_trace_flag = $(if $(filter 1,$(PYREMU_EXEC_TRACE)),--features trace)
+
+$(native_flags_stamp): FORCE
+	@mkdir -p $(@D)
+	@tmp=$@.$$$$.tmp; printf '%s\n' '$(native_trace_flag)' > "$$tmp"; \
 	cmp -s "$$tmp" "$@" 2>/dev/null && rm -f "$$tmp" || mv -f "$$tmp" "$@"
 
-$(NATIVE_SO) $(TERMIO_SO): $(NATIVE_SRC) $(CONFIG_GEN_RS)
+$(native_so): $(native_src) $(config_gen_rs) $(native_flags_stamp)
 	@$(MAKE) -C pyremu
-	cargo build --release --manifest-path $(NATIVE_DIR)/Cargo.toml --workspace $(CARGO_FLAGS) $(TRACE_FEATURES)
-	install -m 755 $(NATIVE_DIR)/target/release/libdecode.so $(NATIVE_SO)
-	install -m 755 $(NATIVE_DIR)/target/release/libtermio.so $(TERMIO_SO)
+	cargo build --release --manifest-path $(native_dir)/Cargo.toml --workspace \
+		$(cargo_flags) $(native_trace_flag)
+	install -m 755 $(native_dir)/target/release/libdecode.so $(native_so)
+	install -m 755 $(native_dir)/target/release/libtermio.so $(termio_so)
 	@$(MAKE) --no-print-directory ffi-defs
 	@echo "libdecode.so and libtermio.so have built"
 
 ########## 依赖构建项
 
 # 加速执行库
-build-native: $(NATIVE_SO) $(TERMIO_SO)
+build-native: $(native_so)
 phony += build-native
 
 
 # 各项以 ?= 给出默认值, 命令行覆盖优先生效.
-ifeq ($(FW_IS_CUSTOM),1)
-include $(SITTIM_DIR)/config.mk
-SITTIM_CFG_VARS := $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*?=.*/\1/p' $(SITTIM_DIR)/config.mk)
-SITTIM_CFG_VARS += CARGO_FLAGS
-SITTIM_CFG_STAMP = $(bins_dir)/sittim_cfg.stamp
-$(SITTIM_CFG_STAMP): FORCE
-	@mkdir -p $(bins_dir)
-	@tmp=$@.$$$$.tmp; printf '%s\n' $(foreach v,$(SITTIM_CFG_VARS),$(v)=$($(v))) > "$$tmp"; \
+ifeq ($(tee_is_custom),1)
+include $(sittim_dir)/config.mk
+sittim_cfg_vars := $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*?=.*/\1/p' $(sittim_dir)/config.mk)
+sittim_cfg_vars += CARGO_FLAGS
+sittim_cfg_stamp = $(tee_fw_stamp_dir)/sittim_cfg.stamp
+$(sittim_cfg_stamp): FORCE
+	@mkdir -p $(dir $@)
+	@tmp=$@.$$$$.tmp; printf '%s\n' $(foreach v,$(sittim_cfg_vars),$(v)=$($(v))) > "$$tmp"; \
 	cmp -s "$$tmp" "$@" 2>/dev/null && rm -f "$$tmp" || mv -f "$$tmp" "$@"
 
-SITTIM_SRC_DEPS := $(shell find $(SITTIM_DIR)/src -type f 2>/dev/null)
-SITTIM_SRC_DEPS += $(SITTIM_DIR)/config.mk
-SITTIM_SRC_DEPS += $(SITTIM_DIR)/Makefile
-SITTIM_SRC_DEPS += $(SITTIM_DIR)/link.ld.S
-SITTIM_SRC_DEPS += $(SITTIM_DIR)/Cargo.toml
-SITTIM_SRC_DEPS += $(SITTIM_DIR)/Cargo.lock
-SITTIM_SRC_DEPS += $(SITTIM_DIR)/.cargo/config.toml
+sittim_src_deps := $(shell find $(sittim_dir)/src -type f 2>/dev/null)
+sittim_src_deps += $(sittim_dir)/config.mk
+sittim_src_deps += $(sittim_dir)/Makefile
+sittim_src_deps += $(sittim_dir)/link.ld.S
+sittim_src_deps += $(sittim_dir)/Cargo.toml
+sittim_src_deps += $(sittim_dir)/Cargo.lock
+sittim_src_deps += $(sittim_dir)/.cargo/config.toml
 
 # sittim 的 config.mk 不包含根目录的配置文件, 平台级取值在此经命令行传入: 经本文件构建
 # 时采用 mk/ 下的取值, 单独在 bsp/sittim 下构建时采用其 config.mk 的默认值.
-$(SITTIM_BIN): $(SITTIM_SRC_DEPS) $(SITTIM_CFG_STAMP)
-	$(MAKE) -C $(SITTIM_DIR) build \
+$(sittim_bin): $(sittim_src_deps) $(sittim_cfg_stamp)
+	$(MAKE) -C $(sittim_dir) build \
 	TIMER_FREQ=$(TIMER_FREQ) \
 	UART_BASE=$(UART_BASE)
 
-build-sittim: $(SITTIM_BIN)
+build-sittim: $(sittim_bin)
 phony += build-sittim
 endif
 
 
 # fw_basic_flag 变化时强制重新构建
-FW_CFG_STAMP = $(bins_dir)/fw_cfg.stamp
-$(FW_CFG_STAMP): FORCE
-	@mkdir -p $(bins_dir)
+fw_cfg_stamp = $(fw_stamp_dir)/fw_cfg.stamp
+$(fw_cfg_stamp): FORCE
+	@if [ "$(tee_is_custom)" = 1 ] && [ -z "$(strip $(PHYS_MEM_END))" ]; then \
+		echo "错误: TEE=1 需要 PHYS_MEM_END=<平台可达的最大物理地址上界>, 例如 0x180000000" >&2; \
+		exit 2; \
+	fi
+	@mkdir -p $(dir $@)
 	@tmp=$@.$$$$.tmp; printf '%s\n' $(fw_basic_flag) > "$$tmp"; \
 	cmp -s "$$tmp" "$@" 2>/dev/null && rm -f "$$tmp" || mv -f "$$tmp" "$@"
 
 # 固件源码清单以内容时间戳表示. 顶层 make 不再把数千个源文件列为前提,
 # 避免解析隐式规则时为它们搜索. 时间戳文件在构建固件时才刷新.
-FW_SRC_FIND = $(FW_SRC_DIR)/firmware $(FW_SRC_DIR)/lib \
-	$(FW_SRC_DIR)/include $(FW_SRC_DIR)/platform \
-	$(FW_SRC_DIR)/Kconfig $(FW_SRC_DIR)/scripts $(FW_SRC_DIR)/Makefile
-FW_SRC_FIND += $(if $(filter 1,$(FW_IS_CUSTOM)),$(FW_SRC_DIR)/ext-configs.mk)
-FW_SRC_STAMP = $(bins_dir)/fw_src.stamp
-$(FW_SRC_STAMP): FORCE
+fw_src_stamp = $(fw_stamp_dir)/fw_src.stamp
+$(fw_src_stamp): FORCE
 	@mkdir -p $(dir $@)
-	@tmp=$@.$$$$.tmp; find $(FW_SRC_FIND) -type f -print0 2>/dev/null | \
+	@tmp=$@.$$$$.tmp; find $(fw_src_find) -type f -print0 2>/dev/null | \
 		sort -z | xargs -0 -r sha256sum > "$$tmp"; \
 	cmp -s "$$tmp" "$@" 2>/dev/null && rm -f "$$tmp" || mv -f "$$tmp" "$@"
 
-ifeq ($(FW_IS_CUSTOM),1)
-# 自定义固件嵌入当前 sittim 产物.
-SITTIM_FLAGS = SITTIM_BIN_PATH=$(abspath $(SITTIM_BIN))
+fw_build_deps = $(fw_src_stamp) $(fw_cfg_stamp) $(fw_sittim_deps)
 
-$(FW_BUILD_DIR)/fw_payload.elf: $(SITTIM_BIN) $(FW_SRC_STAMP) $(FW_CFG_STAMP) | fw-src-check
-	$(MAKE) -C $(FW_SRC_DIR) distclean
-	$(MAKE) -C $(FW_SRC_DIR) $(FW_MAKE_FLAGS) $(SITTIM_FLAGS) -j$$(nproc)
+# 将 opensbi 构建产物复制到输出目录, 供模拟器加载
+$(fw_build_dir)/fw_payload.elf: $(fw_build_deps) | fw-src-check
+	@$(MAKE) --no-print-directory fw-distclean
+	@$(MAKE) --no-print-directory fw-build-payload
 
-# fw_jump 同样内嵌 sittim.bin (firmware/objects.mk _ENCLAVE_DEFAULT),
-$(FW_BUILD_DIR)/fw_jump.elf: $(SITTIM_BIN) $(FW_SRC_STAMP) $(FW_CFG_STAMP) | fw-src-check
-	$(MAKE) -C $(FW_SRC_DIR) distclean
-	$(MAKE) -C $(FW_SRC_DIR) $(FW_JUMP_FLAGS) $(SITTIM_FLAGS) -j$$(nproc)
+$(fw_build_dir)/fw_jump.elf: $(fw_build_deps) | fw-src-check
+	@$(MAKE) --no-print-directory fw-distclean
+	@$(MAKE) --no-print-directory fw-build-jump
 
-# 将 opensbi 构建产物复制到 tests/ 目录, 供模拟器加载
-# 当构建产物比 tests/ 中的副本更新时自动触发
-$(fw_payload): $(FW_BUILD_DIR)/fw_payload.elf
-	@mkdir -p $(elf_dir)
-	cp $(FW_BUILD_DIR)/fw_payload.elf $(fw_payload)
-	cp $(FW_BUILD_DIR)/fw_jump.elf $(fw_jump)
-	cp $(FW_BUILD_DIR)/fw_dynamic.elf $(fw_dynamic)
-	@echo "copied firmware: $(fw_payload)"
+$(fw_payload_active): $(fw_build_dir)/fw_payload.elf
+	@$(MAKE) --no-print-directory fw-copy-payload
 
-$(fw_payload_linux): $(SITTIM_BIN) $(FW_SRC_STAMP) $(FW_CFG_STAMP) | fw-src-check
+$(fw_payload_linux_active): $(fw_build_deps) | fw-src-check
 	@echo "build opensbi and Linux..."
-	$(MAKE) -C $(FW_SRC_DIR) distclean $(FW_MAKE_FLAGS) $(SITTIM_FLAGS) \
-		FW_PAYLOAD_PATH=$(realpath $(LINUX_IMG))
-	$(MAKE) -C $(FW_SRC_DIR) $(FW_MAKE_FLAGS) $(SITTIM_FLAGS) \
-		FW_PAYLOAD_PATH=$(realpath $(LINUX_IMG)) -j$$(nproc)
-	@mkdir -p $(elf_dir)
-	cp $(FW_BUILD_DIR)/fw_payload.elf $(fw_payload_linux)
-	cp $(FW_BUILD_DIR)/fw_payload.bin $(fw_payload_linux:.elf=.bin)
-	@echo "copy $(fw_payload_linux) as bootstrap payload"
+	@$(MAKE) --no-print-directory fw-payload-distclean
+	@$(MAKE) --no-print-directory fw-build-linux
+	@$(MAKE) --no-print-directory fw-copy-linux
 
-build-fw: $(FW_BUILD_DIR)/fw_payload.elf
+$(fw_jump_active): $(fw_build_dir)/fw_jump.elf
+	@$(MAKE) --no-print-directory fw-copy-jump
+
+ifeq ($(tee_is_custom),1)
+build-fw: $(fw_build_dir)/fw_payload.elf
 phony += build-fw
-else
-# 仅使用 bsp/firm/opensbi: 不嵌入 sittim, 直接构建标准固件.
-$(FW_BUILD_DIR)/fw_jump.elf: $(FW_SRC_STAMP) | fw-src-check
-	$(MAKE) -C $(FW_SRC_DIR) distclean
-	$(MAKE) -C $(FW_SRC_DIR) $(FW_STANDARD_JUMP_FLAGS) -j$$(nproc)
-
-$(fw_payload_linux): $(FW_SRC_STAMP) | fw-src-check
-	@echo "build standard opensbi with embedded Linux..."
-	$(MAKE) -C $(FW_SRC_DIR) distclean
-	$(MAKE) -C $(FW_SRC_DIR) $(FW_STANDARD_PAYLOAD_FLAGS) \
-		FW_PAYLOAD_PATH=$(realpath $(LINUX_IMG)) -j$$(nproc)
-	@mkdir -p $(elf_dir)
-	cp $(FW_BUILD_DIR)/fw_payload.elf $(fw_payload_linux)
-	cp $(FW_BUILD_DIR)/fw_payload.bin $(fw_payload_linux:.elf=.bin)
-	@echo "copy $(fw_payload_linux) as bootstrap payload"
 endif
 
-$(fw_jump): $(FW_BUILD_DIR)/fw_jump.elf
-	@mkdir -p $(elf_dir)
-	cp $(FW_BUILD_DIR)/fw_jump.elf $(fw_jump)
-	@echo "copied firmware: $(fw_jump)"
-
-build-fw-jump: $(fw_jump)
+build-fw-jump: $(fw_jump_active)
 phony += build-fw-jump
 
-ifeq ($(FW_IS_CUSTOM),1)
+ifeq ($(tee_is_custom),1)
 # 依赖固件产物, 保证启动模拟器前固件已构建完成
-kei-sav: $(fw_payload)
-	$(MAKE) -C bsp/firm/kei-boot kei-sav
+kei-sav: $(fw_payload_active)
+	$(MAKE) -C bsp/firm/kei-boot kei-sav firmbin_dir=$(abspath $(dir $(kei-sav)))
 phony += kei-sav
 endif
 
-build-fw-linux: $(fw_payload_linux)
+build-fw-linux: $(fw_payload_linux_active)
 phony += build-fw-linux
 
-SYM_EXPORT_SPECS = \
-	$(fw_jump):fw-jump \
-	$(fw_payload_linux):fw-linux \
+sym_export_specs = \
+	$(fw_jump_active):fw-jump \
+	$(fw_payload_linux_active):fw-linux \
 	$(elf_dir)/kernel.elf:kernel \
 	$(elf_dir)/kernel_ab.elf:kernel-ab \
 	$(elf_dir)/lottery_boot.elf:kernel-lottery \
 	$(elf_dir)/u_mode_run_fib.elf:kernel-u-mode-fib \
-	$(LINUX_VMLINUX):vmlinux
+	$(linux_vmlinux):vmlinux
 
-ifeq ($(FW_IS_CUSTOM),1)
-SYM_EXPORT_SPECS += \
-	$(fw_payload):fw-payload \
-	$(fw_dynamic):fw-dynamic \
+ifeq ($(tee_is_custom),1)
+sym_export_specs += \
+	$(fw_payload_active):fw-payload \
+	$(fw_dynamic_active):fw-dynamic \
 	bsp/firm/kei-boot/kei.sav.elf:kei-sav \
-	$(SITTIM_DIR)/target/riscv64imac-unknown-none-elf/release/sittim:sittim
+	$(sittim_dir)/target/riscv64imac-unknown-none-elf/release/sittim:sittim
 endif
 
 sym-export:
-	@tools/gen/export_symbols.sh $(sym_dir) $(SYM_EXPORT_SPECS) bsp/eval-suites/fn_apps/bin:app-
+	@tools/gen/export_symbols.sh $(sym_dir) $(sym_export_specs) bsp/eval-suites/fn_apps/bin:app-
 phony += sym-export
 
 # ---- initramfs 打包 debootstrap 目录下生成cpio与gzip ----
@@ -202,83 +169,103 @@ gen-dtb: __pyenv-check
 	@echo "  -> $(bins_dir)/emu.dtb + $(bins_dir)/emu.dts"
 phony += gen-dtb
 
-$(PROTO_LOADER_INIT): bsp/trig_proto/loader.c bsp/trig_proto/endpoint_common.h
-	@mkdir -p $(PROTO_PAYLOAD_DIR)
+$(proto_loader_init): bsp/trig_proto/loader.c bsp/trig_proto/endpoint_common.h
+	@mkdir -p $(proto_payload_dir)
 	@$(PROTO_CROSS_COMPILE)gcc -static -O2 -Wall -Wextra \
 		-D_DEFAULT_SOURCE $< -o $@
 
-$(PROTO_LOADER_INITRD): $(PROTO_LOADER_INIT)
-	@mkdir -p $(PROTO_PAYLOAD_DIR)/stage-loader
-	@cp $(PROTO_LOADER_INIT) $(PROTO_PAYLOAD_DIR)/stage-loader/init
-	@cd $(PROTO_PAYLOAD_DIR)/stage-loader && find . -print0 | \
+$(proto_loader_initrd): $(proto_loader_init)
+	@mkdir -p $(proto_payload_dir)/stage-loader
+	@cp $(proto_loader_init) $(proto_payload_dir)/stage-loader/init
+	@cd $(proto_payload_dir)/stage-loader && find . -print0 | \
 		cpio --quiet --null -o -H newc | gzip -9 > ../$(notdir $@)
 
-ifneq ($(filter $(PROTOCOL),$(ETH_PROTOCOLS)),)
-$(PROTO_TX_PAYLOAD): FORCE
+$(FREEBSD_PROTO_LOADER): bsp/trig_proto/loader.c bsp/trig_proto/endpoint_common.h
+	@mkdir -p $(proto_payload_dir)
+	@$(FREEBSD_CROSS_BINDIR)/clang --target=riscv64-unknown-freebsd \
+		--sysroot=$(freebsd_machine_obj)/tmp -fuse-ld=lld -static \
+		-O2 -Wall -Wextra -D_DEFAULT_SOURCE \
+		-DRESULT_DEVICE='"/dev/vtbd1"' $< -o $@
+
+$(FREEBSD_PROTO_DISK): $(FREEBSD_PROTO_LOADER)
+	@FREEBSD_OBJ=$(abspath $(FREEBSD_OBJ)) \
+		FREEBSD_DISK=$(FREEBSD_PROTO_DISK) \
+		FREEBSD_PROTO_LOADER=$(abspath $(FREEBSD_PROTO_LOADER)) \
+		FREEBSD_IMAGE_ONLY=1 FREEBSD_ROOT_RW=0 FREEBSD_BOOT_SHELL=0 \
+		FREEBSD_KERNEL_CONFIG=$(FREEBSD_KERNEL_CONFIG) \
+		FORCE=1 \
+		bash $(FREEBSD_BUILD_SCRIPT)
+
+ifneq ($(filter $(PROTOCOL),$(eth_protocols)),)
+$(proto_tx_payload): FORCE
 	@$(MAKE) --no-print-directory -C bsp/trig_proto/ethernet tx-payload BYTES=$(PROTO_BYTES) CHUNK_SIZE=$(PROTO_CHUNK_SIZE) \
-		LAYER=$(PROTOCOL) OUT=$(PROTO_PAYLOAD_DIR) \
+		LAYER=$(PROTOCOL) OUT=$(proto_payload_dir) OS=$(PROTO_TX_OS) \
+		FREEBSD_CROSS_BINDIR=$(FREEBSD_CROSS_BINDIR) \
+		FREEBSD_SYSROOT=$(freebsd_machine_obj)/tmp \
 		TX_MAC=$(PROTO_TX_MAC) RX_MAC=$(PROTO_RX_MAC) \
 		TX_IP=$(PROTO_TX_IP) RX_IP=$(PROTO_RX_IP) \
 		NETMASK=$(PROTO_NETMASK)
 
-$(PROTO_RX_PAYLOAD): FORCE
+$(proto_rx_payload): FORCE
 	@$(MAKE) --no-print-directory -C bsp/trig_proto/ethernet rx-payload BYTES=$(PROTO_BYTES) CHUNK_SIZE=$(PROTO_CHUNK_SIZE) \
-		LAYER=$(PROTOCOL) OUT=$(PROTO_PAYLOAD_DIR) \
+		LAYER=$(PROTOCOL) OUT=$(proto_payload_dir) OS=$(PROTO_RX_OS) \
+		FREEBSD_CROSS_BINDIR=$(FREEBSD_CROSS_BINDIR) \
+		FREEBSD_SYSROOT=$(freebsd_machine_obj)/tmp \
 		TX_MAC=$(PROTO_TX_MAC) RX_MAC=$(PROTO_RX_MAC) \
 		TX_IP=$(PROTO_TX_IP) RX_IP=$(PROTO_RX_IP) \
 		NETMASK=$(PROTO_NETMASK)
 else
-$(PROTO_TX_PAYLOAD): FORCE
+$(proto_tx_payload): FORCE
 	@$(MAKE) --no-print-directory -C bsp/trig_proto/$(PROTOCOL) tx-payload \
-		BYTES=$(PROTO_BYTES) CHUNK_SIZE=$(PROTO_CHUNK_SIZE) OUT=$(PROTO_PAYLOAD_DIR) \
+		BYTES=$(PROTO_BYTES) CHUNK_SIZE=$(PROTO_CHUNK_SIZE) OUT=$(proto_payload_dir) \
 		TX_MAC=$(PROTO_TX_MAC) RX_MAC=$(PROTO_RX_MAC)
 
-$(PROTO_RX_PAYLOAD): FORCE
+$(proto_rx_payload): FORCE
 	@$(MAKE) --no-print-directory -C bsp/trig_proto/$(PROTOCOL) rx-payload \
-		BYTES=$(PROTO_BYTES) CHUNK_SIZE=$(PROTO_CHUNK_SIZE) OUT=$(PROTO_PAYLOAD_DIR) \
+		BYTES=$(PROTO_BYTES) CHUNK_SIZE=$(PROTO_CHUNK_SIZE) OUT=$(proto_payload_dir) \
 		TX_MAC=$(PROTO_TX_MAC) RX_MAC=$(PROTO_RX_MAC)
 endif
 
-$(UBOOT_CONFIG_STAMP): $(UBOOT_CONFIG)
+$(uboot_config_stamp): $(uboot_config)
 	@mkdir -p $(dir $@)
-	@test -f $(UBOOT_DIR)/Makefile || { \
-		echo "缺少 U-Boot 子模块: $(UBOOT_DIR)"; exit 1; }
-	$(MAKE) -C $(UBOOT_DIR) $(UBOOT_DEFCONFIG)
-	$(UBOOT_DIR)/scripts/kconfig/merge_config.sh -m -O $(UBOOT_DIR) \
-		$(UBOOT_DIR)/.config $(UBOOT_CONFIG)
-	$(MAKE) -C $(UBOOT_DIR) olddefconfig
+	@test -f $(uboot_dir)/Makefile || { \
+		echo "缺少 U-Boot 子模块: $(uboot_dir)"; exit 1; }
+	$(MAKE) -C $(uboot_dir) $(uboot_defconfig)
+	$(uboot_dir)/scripts/kconfig/merge_config.sh -m -O $(uboot_dir) \
+		$(uboot_dir)/.config $(uboot_config)
+	$(MAKE) -C $(uboot_dir) olddefconfig
 	@touch $@
 
-$(UBOOT_BIN): $(UBOOT_CONFIG_STAMP)
-	$(MAKE) -C $(UBOOT_DIR) -j$$(nproc) \
-		CROSS_COMPILE=$(UBOOT_CROSS_COMPILE)
+$(uboot_bin): $(uboot_config_stamp)
+	$(MAKE) -C $(uboot_dir) \
+		CROSS_COMPILE=$(uboot_cross_compile) -j4
 
 # 显式重建 U-Boot.
-build-uboot: $(UBOOT_CONFIG_STAMP)
-	$(MAKE) -C $(UBOOT_DIR) -j$$(nproc) \
-		CROSS_COMPILE=$(UBOOT_CROSS_COMPILE)
+build-uboot: $(uboot_config_stamp)
+	$(MAKE) -C $(uboot_dir) \
+		CROSS_COMPILE=$(uboot_cross_compile)
 phony += build-uboot
 
 
-UBOOT_FW_SRC_STAMP = $(bins_dir)/proto_diff/uboot_fw_src.stamp
-$(UBOOT_FW_SRC_STAMP): FORCE
+uboot_fw_src_stamp = $(bins_dir)/proto_diff/uboot_fw_src.stamp
+$(uboot_fw_src_stamp): FORCE
 	@mkdir -p $(dir $@)
-	@tmp=$@.$$$$.tmp; find $(UBOOT_FW_SRC_DIR)/firmware \
-		$(UBOOT_FW_SRC_DIR)/lib $(UBOOT_FW_SRC_DIR)/include \
-		$(UBOOT_FW_SRC_DIR)/platform -type f -print0 2>/dev/null | \
+	@tmp=$@.$$$$.tmp; find $(uboot_fw_src_dir)/firmware \
+		$(uboot_fw_src_dir)/lib $(uboot_fw_src_dir)/include \
+		$(uboot_fw_src_dir)/platform -type f -print0 2>/dev/null | \
 		sort -z | xargs -0 -r sha256sum > "$$tmp"; \
 	cmp -s "$$tmp" "$@" 2>/dev/null && rm -f "$$tmp" || mv -f "$$tmp" "$@"
 
-$(UBOOT_FW_JUMP_ELF): $(UBOOT_FW_SRC_STAMP)
-	$(MAKE) -C $(UBOOT_FW_SRC_DIR) O=$(UBOOT_FW_BUILD_DIR) \
-		$(UBOOT_FW_FLAGS) -j$$(nproc)
+$(uboot_fw_jump_elf): $(uboot_fw_src_stamp)
+	$(MAKE) -C $(uboot_fw_src_dir) O=$(uboot_fw_build_dir) \
+		$(uboot_fw_flags) -j4
 
-$(UBOOT_FW_JUMP): $(UBOOT_FW_JUMP_ELF)
+$(uboot_fw_jump): $(uboot_fw_jump_elf)
 	@mkdir -p $(elf_dir)
 	cp $< $@
 	@echo "copied firmware: $@"
 
-build-fw-uboot: $(UBOOT_FW_JUMP)
+build-fw-uboot: $(uboot_fw_jump)
 phony += build-fw-uboot
 
 
@@ -288,14 +275,15 @@ $(FREEBSD_DISK):
 		FREEBSD_ROOT_RW=$(FREEBSD_ROOT_RW) \
 		FREEBSD_BOOT_SHELL=$(FREEBSD_BOOT_SHELL) \
 		FREEBSD_IMAGE_ONLY=$(FREEBSD_IMAGE_ONLY) \
+		FREEBSD_KERNEL_CONFIG=$(FREEBSD_KERNEL_CONFIG) \
 		FORCE=$(FORCE) \
 		bash $(FREEBSD_BUILD_SCRIPT)
 
-sym-export-freebsd: $(FREEBSD_DISK) $(FREEBSD_BOOT_DEPS)
+sym-export-freebsd: $(FREEBSD_DISK) $(freebsd_boot_deps)
 	@tools/gen/export_symbols.sh $(sym_dir) \
-		"$(FREEBSD_SYM_KERNEL):bsd-kernel" \
-		"$(UBOOT_DIR)/u-boot:bsd-uboot" \
-		"$(UBOOT_FW_JUMP):bsd-opensbi"
+		"$(freebsd_sym_kernel):bsd-kernel" \
+		"$(uboot_dir)/u-boot:bsd-uboot" \
+		"$(uboot_fw_jump):bsd-opensbi"
 phony += sym-export-freebsd
 
 build-freebsd: $(FREEBSD_DISK) sym-export-freebsd

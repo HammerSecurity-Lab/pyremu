@@ -8,7 +8,7 @@ import multiprocessing
 
 import pytest
 
-from pyremu.basic_types import SharedQueue, SharedQueueCodec
+from pyremu.basic_types import BYTES_CODEC, SharedQueue
 
 
 @dataclass(frozen=True)
@@ -49,13 +49,7 @@ def test_generic_object_round_trip_across_processes() -> None:
 
 
 def test_bytes_identity_round_trip() -> None:
-    queue = SharedQueue[bytes].create(
-        4096,
-        codec=SharedQueueCodec[bytes](
-            serialize=lambda data: data,
-            deserialize=lambda data: data,
-        ),
-    )
+    queue = SharedQueue[bytes].create(4096, codec=BYTES_CODEC)
     try:
         queue.put(b"frame")
         assert queue.get(1.0) == b"frame"
@@ -87,6 +81,18 @@ def test_put_recovers_after_consumer_frees_space() -> None:
         assert queue.get(0.1) == b"x" * 128
         queue.put(b"y" * 128, timeout=0.1)
         assert queue.get(0.1) == b"y" * 128
+    finally:
+        queue.dispose()
+
+
+def test_pending_bytes_tracks_unread_data() -> None:
+    queue = SharedQueue[bytes].create(4096)
+    try:
+        assert queue.pending_bytes == 0
+        queue.put(b"abc")
+        assert queue.pending_bytes > 0
+        assert queue.get(1.0) == b"abc"
+        assert queue.pending_bytes == 0
     finally:
         queue.dispose()
 

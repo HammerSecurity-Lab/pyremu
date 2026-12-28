@@ -23,11 +23,14 @@ class Mismatch:
     actual: object
 
 
+Mismatches = tuple[Mismatch, ...]
+
+
 @dataclass(frozen=True)
 class ComparisonResult:
     """一次比较的通用结果."""
 
-    mismatches: tuple[Mismatch, ...]
+    mismatches: Mismatches
 
     @property
     def is_match(self) -> bool:
@@ -81,11 +84,15 @@ class DiffRange:
     end: int
 
 
+DiffRangeList = tuple[DiffRange, ...]
+IndexedDiff = tuple[int, T | None, T | None]
+
+
 @dataclass(frozen=True)
 class DiffRanges:
     """差异下标区间、差异总数与区间总数的汇总."""
 
-    ranges: tuple[DiffRange, ...]
+    ranges: DiffRangeList
     total: int
     range_count: int
 
@@ -94,7 +101,7 @@ def iter_diff_entries(
     left: Sequence[T],
     right: Sequence[T],
     chunk_size: int = _BYTE_CHUNK,
-) -> Iterator[tuple[int, T | None, T | None]]:
+) -> Iterator[IndexedDiff[T]]:
     """按分块比较两侧序列, 逐项给出不同下标与两侧取值."""
     if chunk_size <= 0:
         raise ValueError("chunk_size 必须为正整数")

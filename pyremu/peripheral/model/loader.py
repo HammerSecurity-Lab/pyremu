@@ -15,14 +15,24 @@ import yaml
 
 from pyremu.peripheral.model.primitives import (
     Event,
+    Events,
+    FieldMappings,
     MemoryField,
+    MemoryFields,
     MemoryFieldState,
+    MemoryFieldStates,
     Register,
     RegisterField,
     RegisterFieldMap,
+    RegisterFieldMaps,
+    RegisterFields,
     RegisterFieldState,
+    RegisterFieldStates,
+    Registers,
     Switch,
+    Switches,
     Update,
+    Updates,
 )
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.wrapper import raise_as
@@ -41,28 +51,28 @@ class LoadedPeripheralModel(PeripheralModel):
         self.description = description
         self._parts = parts
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         return self._parts.get("registers", ())
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         return self._parts.get("fields", ())
 
-    def field_maps(self) -> tuple[RegisterFieldMap, ...]:
+    def field_maps(self) -> RegisterFieldMaps:
         return self._parts.get("field_maps", ())
 
-    def switches(self) -> tuple[Switch, ...]:
+    def switches(self) -> Switches:
         return self._parts.get("switches", ())
 
-    def updates(self) -> tuple[Update, ...]:
+    def updates(self) -> Updates:
         return self._parts.get("updates", ())
 
-    def events(self) -> tuple[Event, ...]:
+    def events(self) -> Events:
         return self._parts.get("events", ())
 
-    def memory_fields(self) -> tuple[MemoryField, ...]:
+    def memory_fields(self) -> MemoryFields:
         return self._parts.get("memory_fields", ())
 
-    def memory_field_states(self) -> tuple[MemoryFieldState, ...]:
+    def memory_field_states(self) -> MemoryFieldStates:
         return self._parts.get("memory_field_states", ())
 
 
@@ -107,7 +117,7 @@ class PeripheralModelLoader:
         model.validate()
         return model
 
-    def _parse_registers(self, raw: Any) -> tuple[Register, ...]:
+    def _parse_registers(self, raw: Any) -> Registers:
         items = self._list(raw, "registers")
         return tuple(self._parse_register(item) for item in items)
 
@@ -128,7 +138,7 @@ class PeripheralModelLoader:
             description=str(mapping.get("description", "")),
         )
 
-    def _parse_fields(self, raw: Any) -> tuple[RegisterField, ...]:
+    def _parse_fields(self, raw: Any) -> RegisterFields:
         items = self._list(raw, "fields")
         return tuple(self._parse_field(item) for item in items)
 
@@ -143,7 +153,7 @@ class PeripheralModelLoader:
             description=str(mapping.get("description", "")),
         )
 
-    def _parse_field_maps(self, raw: Any) -> tuple[RegisterFieldMap, ...]:
+    def _parse_field_maps(self, raw: Any) -> RegisterFieldMaps:
         items = self._list(raw, "field_maps")
         return tuple(self._parse_field_map(item) for item in items)
 
@@ -155,16 +165,16 @@ class PeripheralModelLoader:
             description=str(mapping.get("description", "")),
         )
 
-    def _parse_pair_map(self, raw: Any) -> tuple[tuple[int, int], ...]:
+    def _parse_pair_map(self, raw: Any) -> FieldMappings:
         if not isinstance(raw, dict):
             raise ValueError("字段映射的 map 必须是映射")
-        pairs: list[tuple[int, int]] = []
+        pairs = []
         for key, value in raw.items():
             source = self._as_int(key, "map")
             pairs.append((source, self._as_int(value, "map")))
         return tuple(pairs)
 
-    def _parse_switches(self, raw: Any) -> tuple[Switch, ...]:
+    def _parse_switches(self, raw: Any) -> Switches:
         items = self._list(raw, "switches")
         return tuple(self._parse_switch(item) for item in items)
 
@@ -179,7 +189,7 @@ class PeripheralModelLoader:
             description=str(mapping.get("description", "")),
         )
 
-    def _parse_updates(self, raw: Any) -> tuple[Update, ...]:
+    def _parse_updates(self, raw: Any) -> Updates:
         items = self._list(raw, "updates")
         return tuple(self._parse_update(item) for item in items)
 
@@ -193,7 +203,7 @@ class PeripheralModelLoader:
             description=str(mapping.get("description", "")),
         )
 
-    def _parse_events(self, raw: Any) -> tuple[Event, ...]:
+    def _parse_events(self, raw: Any) -> Events:
         items = self._list(raw, "events")
         return tuple(self._parse_event(item) for item in items)
 
@@ -211,7 +221,7 @@ class PeripheralModelLoader:
             description=str(mapping.get("description", "")),
         )
 
-    def _parse_memory_fields(self, raw: Any) -> tuple[MemoryField, ...]:
+    def _parse_memory_fields(self, raw: Any) -> MemoryFields:
         items = self._list(raw, "memory_fields")
         return tuple(self._parse_memory_field(item) for item in items)
 
@@ -227,7 +237,7 @@ class PeripheralModelLoader:
     def _parse_memory_states(
         self,
         raw: Any,
-    ) -> tuple[MemoryFieldState, ...]:
+    ) -> MemoryFieldStates:
         items = self._list(raw, "memory_field_states")
         return tuple(self._parse_memory_state(item) for item in items)
 
@@ -242,7 +252,7 @@ class PeripheralModelLoader:
         self,
         raw: Any,
         owner: str,
-    ) -> tuple[RegisterFieldState, ...]:
+    ) -> RegisterFieldStates:
         if not isinstance(raw, list):
             raise ValueError(f"{owner} 的状态列表必须是列表")
         return tuple(self._parse_state(item, owner) for item in raw)

@@ -37,6 +37,7 @@ from collections import deque
 from typing import Protocol, runtime_checkable
 
 from pyremu.memory.bus import Device
+from pyremu.peripheral.consts import IrqRoute
 from pyremu.peripheral.consts.spi import (
     SPI_IRQ,
     SPI_MASTER_CSMODE_AUTO,
@@ -64,9 +65,12 @@ from pyremu.peripheral.consts.spi import (
 )
 from pyremu.peripheral.model.primitives import (
     Event,
+    Events,
     Register,
     RegisterField,
+    RegisterFields,
     RegisterFieldState,
+    Registers,
 )
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.file_ops import ACCESS_READ_ONLY, ACCESS_WRITE_ONLY
@@ -201,7 +205,7 @@ class SpiMaster(Device):
         return matches[0]
 
     @property
-    def irq_route(self) -> tuple[object | None, int]:
+    def irq_route(self) -> IrqRoute:
         """中断控制器与中断源编号."""
         return self._plic, self._irq
 
@@ -382,7 +386,7 @@ class SPIMasterModel(PeripheralModel):
     name = "spi_master"
     description = "带片选与收发队列的 SPI 主模式控制器"
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         return (
             Register("sckdiv", SPI_MASTER_REG_SCKDIV, write_mask=0xFFF),
             Register("sckmode", SPI_MASTER_REG_SCKMODE, write_mask=0x3),
@@ -414,7 +418,7 @@ class SPIMasterModel(PeripheralModel):
             ),
         )
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         return (
             RegisterField(
                 "sckdiv_div", "sckdiv", 0, 12, description="时钟除数"
@@ -518,7 +522,7 @@ class SPIMasterModel(PeripheralModel):
             ),
         )
 
-    def events(self) -> tuple[Event, ...]:
+    def events(self) -> Events:
         return (
             self._irq_event(
                 "spi_tx_irq",

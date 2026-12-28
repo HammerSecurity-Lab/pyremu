@@ -5,10 +5,16 @@ from __future__ import annotations
 
 from bsp.trig_proto.config.endpoint import EndpointConfig
 from bsp.trig_proto.consts import (
+    DEFAULT_ISA,
+    DEFAULT_PMP_ENTRIES,
+    DEFAULT_RAM_BASE,
     DEFAULT_RAM_MB,
+    DEFAULT_ROM_BASE,
+    DEFAULT_ROM_SIZE,
+    DEFAULT_TIMER_FREQ,
     POWER_BASE,
 )
-from pyremu import configs_gen
+from pyremu.basic_types import AddrRange
 from pyremu.peripheral.consts import (
     RADIO_IRQ,
     SERIAL_PORT_IRQ,
@@ -17,6 +23,8 @@ from pyremu.peripheral.consts import (
 from pyremu.platform import (
     PeripheralConfig,
     PlatformConfig,
+    PlatformParams,
+    ReservedMemoryRequest,
     SpiDevice,
 )
 
@@ -56,20 +64,42 @@ def configure_endpoint_peripherals(
         periph.spi_devices = ()
 
 
+def endpoint_platform_params(
+    harts_num: int = 1,
+    ram_mb: int = DEFAULT_RAM_MB,
+    reserved_size: int | None = None,
+) -> PlatformParams:
+    """构造端点模拟器的平台参数."""
+    base, default_size = PlatformConfig.default_firmware_reserved_range()
+    return PlatformParams(
+        harts_num=harts_num,
+        ram=AddrRange(DEFAULT_RAM_BASE, ram_mb << 20),
+        rom=AddrRange(DEFAULT_ROM_BASE, DEFAULT_ROM_SIZE),
+        timebase_freq=DEFAULT_TIMER_FREQ,
+        pmp_entries=DEFAULT_PMP_ENTRIES,
+        isa=DEFAULT_ISA,
+        reserved_memory=(
+            ReservedMemoryRequest(
+                name="firmware",
+                base=base,
+                size=default_size if reserved_size is None else reserved_size,
+                purpose="firmware",
+            ),
+        ),
+    )
+
+
 def endpoint_platform(
     endpoint: EndpointConfig,
     ram_mb: int = DEFAULT_RAM_MB,
 ) -> PlatformConfig:
     """按端点配置生成平台配置."""
+    params = endpoint_platform_params(ram_mb=ram_mb)
     config = PlatformConfig.basic_machine()
-    config.harts_num = 1
-    config.ram_size = ram_mb << 20
+    config.harts_num = params.harts_num
+    config.ram_size = params.ram.size
     configure_endpoint_peripherals(config.periph, endpoint)
     config.reserved_memory_ranges = [
-        # 保留为固件区域
-        (
-            configs_gen.FW_RESERVED_MEM_BASE,
-            configs_gen.FW_RESERVED_MEM_SIZE,
-        )
+        (request.base, request.size) for request in params.reserved_memory or ()
     ]
     return config

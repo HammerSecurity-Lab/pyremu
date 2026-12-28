@@ -30,8 +30,11 @@ static int bind_udp6_socket(void) {
 	setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &is_v6only, sizeof(is_v6only));
 	memset(&local, 0, sizeof(local));
 	local.sin6_family = AF_INET6;
-	local.sin6_port	  = htons(PORT);
-	local.sin6_addr	  = in6addr_any;
+#ifdef __FreeBSD__
+	local.sin6_len = sizeof(local);
+#endif
+	local.sin6_port = htons(PORT);
+	local.sin6_addr = in6addr_any;
 	if (bind(fd, (struct sockaddr *)&local, sizeof(local)) < 0) {
 		close(fd);
 		return -1;
@@ -74,7 +77,7 @@ static int run_tx(void) {
 	int seen_ready = 0;
 	int seen_done  = 0;
 
-	if (bring_interface_up("eth0") < 0) {
+	if (bring_interface_up(ENDPOINT_IFACE) < 0) {
 		failf("TX config failed: %s", strerror(errno));
 		return 1;
 	}
@@ -88,9 +91,12 @@ static int run_tx(void) {
 		return 1;
 	}
 	memset(&peer, 0, sizeof(peer));
-	peer.sin6_family   = AF_INET6;
+	peer.sin6_family = AF_INET6;
+#ifdef __FreeBSD__
+	peer.sin6_len = sizeof(peer);
+#endif
 	peer.sin6_port	   = htons(PORT);
-	peer.sin6_scope_id = if_nametoindex("eth0");
+	peer.sin6_scope_id = if_nametoindex(ENDPOINT_IFACE);
 	mac_to_link_local(peer_mac, &peer.sin6_addr);
 	set_recv_timeout(fd, RECV_POLL_MS);
 	result_fd = result_open();
@@ -175,7 +181,7 @@ static int run_rx(void) {
 	int is_started = 0;
 	int index;
 
-	if (bring_interface_up("eth0") < 0) {
+	if (bring_interface_up(ENDPOINT_IFACE) < 0) {
 		failf("RX config failed: %s", strerror(errno));
 		return 1;
 	}
@@ -189,9 +195,12 @@ static int run_rx(void) {
 		return 1;
 	}
 	memset(&peer, 0, sizeof(peer));
-	peer.sin6_family   = AF_INET6;
+	peer.sin6_family = AF_INET6;
+#ifdef __FreeBSD__
+	peer.sin6_len = sizeof(peer);
+#endif
 	peer.sin6_port	   = htons(PORT);
-	peer.sin6_scope_id = if_nametoindex("eth0");
+	peer.sin6_scope_id = if_nametoindex(ENDPOINT_IFACE);
 	mac_to_link_local(peer_mac, &peer.sin6_addr);
 	set_recv_timeout(fd, RECV_POLL_MS);
 	result_fd = result_open();
@@ -219,6 +228,9 @@ static int run_rx(void) {
 			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
 				continue;
 			}
+			if (errno == ECONNREFUSED) {
+				continue;
+			}
 			failf("RX recv failed: %s", strerror(errno));
 			free(buffer);
 			close(fd);
@@ -231,7 +243,8 @@ static int run_rx(void) {
 			continue;
 		}
 		is_started = 1;
-		if (count == 0 || offset + (unsigned long long)count > transfer_total_bytes()) {
+		if (count == 0 ||
+			offset + (unsigned long long)count > transfer_total_bytes()) {
 			failf("RX length invalid at %llu", offset);
 			free(buffer);
 			close(fd);
@@ -240,10 +253,7 @@ static int run_rx(void) {
 		result_write(result_fd, offset, buffer, (size_t)count);
 		verify = verify_payload(buffer, offset, (size_t)count);
 		if (verify >= 0) {
-			failf(
-				"RX verify failed at %llu",
-				offset + (unsigned long long)verify
-			);
+			failf("RX verify failed at %llu", offset + (unsigned long long)verify);
 			free(buffer);
 			close(fd);
 			return 1;

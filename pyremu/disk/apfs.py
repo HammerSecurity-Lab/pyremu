@@ -17,6 +17,7 @@ import struct
 
 import pyfsapfs
 
+from pyremu.basic_types import FlagTable, IntValues, StrValues
 from pyremu.basic_types.exceptions import DiskFormatError
 from pyremu.disk.base import DiskRegion, DiskSummary
 from pyremu.utils.math import is_power_of_two_in
@@ -33,14 +34,14 @@ MAX_BLOCK_SIZE = 65536
 MAX_FILE_SYSTEMS = 100
 FILE_SYSTEM_OID_OFFSET = 0xB8
 
-COMPAT_FEATURES: tuple[tuple[int, str], ...] = (
+COMPAT_FEATURES: FlagTable = (
     (0x1, "defrag"),
     (0x2, "lcfd"),
 )
 
-COMPAT_RO_FEATURES: tuple[tuple[int, str], ...] = ()
+COMPAT_RO_FEATURES: FlagTable = ()
 
-INCOMPAT_FEATURES: tuple[tuple[int, str], ...] = (
+INCOMPAT_FEATURES: FlagTable = (
     (0x1, "version1"),
     (0x2, "version2"),
     (0x100, "fusion"),
@@ -65,8 +66,8 @@ class ApfsContainerSuperblock:
     object_map_oid: int
     reaper_oid: int
     max_file_systems: int
-    file_system_oids: tuple[int, ...]
-    volume_names: tuple[str, ...]
+    file_system_oids: IntValues
+    volume_names: StrValues
 
     def summary(self) -> DiskSummary:
         regions = [DiskRegion("容器超级块", SUPERBLOCK_OFFSET, self.block_size)]
@@ -209,7 +210,7 @@ def _parse_superblock(raw: bytes) -> ApfsContainerSuperblock:
     )
 
 
-def _read_volume_names(path: str | Path) -> tuple[str, ...]:
+def _read_volume_names(path: str | Path) -> StrValues:
     """经 pyfsapfs 读取各卷的卷名."""
     container = pyfsapfs.container()
     try:

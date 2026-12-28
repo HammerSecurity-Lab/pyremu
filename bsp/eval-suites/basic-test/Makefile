@@ -25,6 +25,17 @@ PAYLOADS = stress_payload hello_payload multi_payload blocking_payload
 BINS     = $(addprefix $(OUT_DIR)/, $(PROGRAMS))
 PAY_BINS = $(addprefix $(OUT_DIR)/, $(PAYLOADS))
 
+# 回归测例按编译期的内存池容量判定 stress_ng 3G 的预期结果;
+# 读取生成配置, 不依赖运行期对空闲分区的探测.
+REPO_ROOT := $(abspath $(EVAL_ROOT)/../..)
+CONFIGS_GEN := $(REPO_ROOT)/pyremu/configs_gen.py
+ENCLAVE_POOL_SIZE_BYTES := $(shell sed -n \
+	's/^[[:space:]]*(0x[0-9A-Fa-f]*, \(0x[0-9A-Fa-f]*\), "pool", "pool"),.*/\1/p' \
+	$(CONFIGS_GEN) | head -n 1)
+ifeq ($(strip $(ENCLAVE_POOL_SIZE_BYTES)),)
+$(error 无法从 $(CONFIGS_GEN) 的 RESERVED_MEM 读取 pool 区间, 请先执行 make __configs-gen)
+endif
+
 # 签名工具与私钥. 清单由独立的 manifest 目标生成: 它需要 cargo, 而宿主程序与载荷
 # 本身不需要, 故不并入 all. 部署时由 local-build.sh 在 cargo 可用时调用该目标.
 CARGO     ?= cargo
@@ -38,11 +49,12 @@ MULTI_MANIFEST = $(OUT_DIR)/tee_multi_payload.manifest
 MANIFEST_ITEMS = $(OUT_DIR)/hello_payload $(OUT_DIR)/multi_payload \
                  $(OUT_DIR)/multi_payload
 
-# 批次飞地的默认清单: 同一份 multi_payload 重复 3、10、100、256 与 1000 次.
-# 256 项在成员数上限以内但超出池容量, 验证按分区数拒绝; 1000 项超出成员数上限.
-# 载荷阶段生成随机清单时, 各档会被改写为从 fn_apps 选中项循环取用的清单与
-# 项名列表.
-BATCH_MANIFESTS = $(foreach n,3 10 100 256 1000,$(OUT_DIR)/tee_batch_enclaves_$(n).manifest)
+# 批次飞地的默认清单: 同一份 multi_payload 重复 3、10、100、256、500 与
+# 1000 次. 基础类型成员每项占两个 2 MiB 分区, 500 项在池容量以内; 1000 项超出
+# 3.5 GiB 池的空闲分区数, 验证 540 按分区数原子拒绝; 256 项在成员数上限以内.
+# 载荷阶段生成随机清单时, 各档会被改写为从 fn_apps 选中项循环取用的清单与项名
+# 列表.
+BATCH_MANIFESTS = $(foreach n,3 10 100 256 500 1000,$(OUT_DIR)/tee_batch_enclaves_$(n).manifest)
 
 # 阻塞载荷的清单: 批成员无人恢复, 这一项只能以整批失败并终止本成员结束.
 BLOCKING_MANIFEST = $(OUT_DIR)/tee_batch_enclaves_blocking.manifest
@@ -98,7 +110,8 @@ $(OUT_DIR)/tee_ecall_regress: host/tee_ecall_regress.c $(HOST_COMMON) \
                               $(EVAL_INCLUDE)/mod_loader.h \
                               $(EVAL_INCLUDE)/ext_mod_table.inc
 	@mkdir -p $(@D)
-	$(CROSS_CC) $(HOST_CFLAGS) -I$(EVAL_INCLUDE) \
+	$(CROSS_CC) $(HOST_CFLAGS) -DENCLAVE_POOL_SIZE_BYTES=$(ENCLAVE_POOL_SIZE_BYTES)ULL \
+		-I$(EVAL_INCLUDE) \
 		$< $(EVAL_INCLUDE)/host_util.c $(EVAL_INCLUDE)/tee_host.c \
 		$(EVAL_INCLUDE)/mod_loader.c -o $@
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import struct
 from typing import TYPE_CHECKING
 
+from pyremu.basic_types import IntPair
 from pyremu.crypto import secure_bytes
 from pyremu.utils.dev_tree.passes.pyremu.types import Initrd
 
@@ -30,7 +31,7 @@ class MemoryNodes:
         initrd: Initrd | None,
     ) -> None:
         """生成 /chosen: stdout-path、命令行、熵种子与 initrd 范围."""
-        if not (bootargs or initrd is not None):
+        if not (bootargs or initrd is not None or console_uart is not None):
             return
         writer = self._writer
         writer.begin_node("chosen")
@@ -59,7 +60,7 @@ class MemoryNodes:
         writer.property_reg(self._cfg.ram_base, self._cfg.ram_size)
         writer.end_node()
 
-    def reserved_memory(self, ranges: list[tuple[int, int]]) -> None:
+    def reserved_memory(self, ranges: list[IntPair]) -> None:
         """/reserved-memory: 以 no-map 属性从 Linux 中移除物理区域."""
         if not ranges:
             return

@@ -107,7 +107,6 @@ SECTIONS {
 
 	. = ALIGN(0x1000);
 
-	/* start address of memory pool */
-	. = ALIGN(0x200000);
+	/* start address of memory pool: aligned to a page, inside the data partition */
 	_end = .;
 }

@@ -96,7 +96,10 @@ pub unsafe extern "C" fn trap_dispatch(
 
 	// 用户态 不可恢复的同步异常: 终止该进程, 退出码取 128+sig
 	if is_from_user {
-		proc::exit_process(proc::current_slot(), 128 + user_fault_signal(scause));
+		proc::exit_process_by_signal(
+			proc::current_slot(),
+			user_fault_signal(scause),
+		);
 		// 进程层已登记切换目标;
 		// 无其它可运行线程时终止飞地且不返回
 		if thread::switch_pending() {
@@ -146,7 +149,10 @@ pub fn get_trap_reason(cause: u64) -> &'static str {
 		0x2 => "illegal instruction",
 		0x3 => "breakpoint",
 		0x4 => "load address misaligned",
+		0x5 => "load access fault",
 		0x6 => "store/amo address misaligned",
+		0x7 => "store/amo access fault",
+		0x8 => "ecall from U-mode",
 		0x9 => "ecall from S-mode",
 		0xb => "ecall from M-mode",
 		0xc => "instruction page fault",

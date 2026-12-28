@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pyremu.basic_types import IntPair
 from pyremu.platform import PlatformConfig
 
 if TYPE_CHECKING:
@@ -17,16 +18,19 @@ if TYPE_CHECKING:
         GPIO,
         I2C,
         SPI,
-        VirtIOBlock,
         VirtIONet,
     )
     from pyremu.peripheral.power_ctrl import PowerCtrl
     from pyremu.peripheral.watchdog import HartWatchdog
     from pyremu.platform import MmioSlot
     from pyremu.utils.dev_tree.dtb.writer import DtbWriter
-    from pyremu.utils.dev_tree.passes.pyremu.peripheral.uart import (
-        UartPort,
-    )
+    from pyremu.utils.dev_tree.passes.pyremu.peripheral.uart import UartPort
+
+    UartPorts = tuple[UartPort, ...]
+    VirtioBlkRanges = tuple[IntPair, ...]
+    VirtioNetSlot = tuple[MmioSlot, VirtIONet]
+    VirtioNetSlots = tuple[VirtioNetSlot, ...]
+    MmioSlots = tuple[MmioSlot, ...]
 
 
 @dataclass
@@ -49,19 +53,19 @@ class Initrd:
 class DefaultDtbDev:
     """构建设备树时使用的设备实例集合; 未给出的成员对应的节点省略."""
 
-    uarts: tuple[UartPort, ...] = ()
+    uarts: UartPorts = ()
     spi: SPI | None = None
     i2c_gen: I2C | None = None
     gpio: GPIO | None = None
-    virtio_blk: VirtIOBlock | None = None
-    virtio_nets: tuple[tuple[MmioSlot, VirtIONet], ...] = ()
+    virtio_blks: VirtioBlkRanges = ()
+    virtio_nets: VirtioNetSlots = ()
     watchdog: HartWatchdog | None = None
     crng: CRNG | None = None
     power_ctrl: PowerCtrl | None = None
     plic: PLIC | None = None
     imsic: IMSIC | None = None
     aplic_s: APLIC | None = None
-    model_devices: tuple[MmioSlot, ...] = ()
+    model_devices: MmioSlots = ()
 
 
 @dataclass(slots=True)

@@ -1,8 +1,8 @@
 /* tee_host.h - 飞地设备 ioctl 的公共包装.
  *
- * 成功返回值取决于调用: create/shutdown/suspend/get_mem/get_id 返回 0,
- * enter/resume 返回飞地交还宿主时的运行状态枚举. 失败一律返回 -errno,
- * 与 host_ioctl 的语义一致.
+ * 成功返回值取决于调用: create/shutdown/suspend/get_available_mem/get_enclave_id
+ * 返回 0; enter/resume 返回飞地交还宿主时的运行状态枚举, 退出码写入入参结构的
+ * exit_code 字段. 失败一律返回 -errno, 与 host_ioctl 的语义一致.
  */
 #ifndef TEE_HOST_H
 #define TEE_HOST_H
@@ -18,12 +18,12 @@ long host_tee_create(
 
 long host_tee_enter(
 	int fd,
-	const struct tee_enclave_run_args *args
+	struct tee_run_args *args
 );
 
 long host_tee_resume(
 	int fd,
-	const struct tee_enclave_run_args *args
+	struct tee_run_args *args
 );
 
 long host_tee_shutdown(

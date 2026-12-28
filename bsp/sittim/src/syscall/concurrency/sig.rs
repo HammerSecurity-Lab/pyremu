@@ -57,9 +57,10 @@ pub const SIGNAL_EXIT_OFFSET: u64 = 128;
 //   432  ucontext 区 (256 字节), 保持为零
 //   688  尾部填充, 使帧长为 704 字节
 //
-// 本运行时不为 rt_sigreturn 提供 vDSO 符号。处理函数的返回地址指向固定的只读
-// 可执行桩页 [`TRAMPOLINE_VA`], 该页保存 `li a7, 139; ecall` 两条指令; 用户栈
-// 不可执行, 这两条指令不能放在栈上的信号帧里。
+// 本运行时不为 rt_sigreturn 提供 vDSO 符号。处理函数的返回地址指向固定虚拟地址
+// [`RT_SIGRETURN_ENTRY_VA`] 处的用户态入口页；该页位于共享代码段末页，保存
+// `addi a7, x0, 139` 与 `ecall` 两条指令，用于执行 rt_sigreturn 系统调用恢复被
+// 信号中断的现场。用户栈不可执行，这两条指令不能放在栈上的信号帧里。
 //
 // ucontext 区只用于满足 SA_SIGINFO 处理函数的第三个参数: 本运行时不构造完整的
 // ucontext_t, 现场恢复走帧内的 sepc/sstatus/屏蔽集合三栏, 故该区保持为零。
@@ -72,8 +73,9 @@ const FRAME_SIGINFO_OFF: u64 = 304;
 const FRAME_UCONTEXT_OFF: u64 = 432;
 const FRAME_SIZE: u64 = 704;
 
-/// 信号返回桩地址, 见 [`crate::consts::TRAMPOLINE_VA`]。
-pub use crate::consts::TRAMPOLINE_VA;
+/// 信号处理函数返回时执行的 rt_sigreturn 用户态入口页地址, 见
+/// [`crate::consts::RT_SIGRETURN_ENTRY_VA`].
+pub use crate::consts::RT_SIGRETURN_ENTRY_VA;
 
 /// siginfo 区长度与 ucontext 区长度。
 const SIGINFO_SIZE: u64 = 128;
@@ -363,8 +365,9 @@ pub fn build_frame(
 	gprs.regs[A0] = sig as u64;
 	gprs.regs[A1] = frame + FRAME_SIGINFO_OFF;
 	gprs.regs[A2] = frame + FRAME_UCONTEXT_OFF;
-	// 处理函数返回时经固定的只读可执行桩回到内核; 用户栈不可执行。
-	gprs.regs[RA] = TRAMPOLINE_VA;
+	// 处理函数返回时跳转到 rt_sigreturn 用户态入口页, 恢复被中断的现场;
+	// 用户栈不可执行.
+	gprs.regs[RA] = RT_SIGRETURN_ENTRY_VA;
 
 	handler
 }

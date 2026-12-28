@@ -1,12 +1,13 @@
 use crate::consts::exit_reason;
 use crate::consts::riscv_mode;
 use crate::ffi::FfiExtIrqCtx;
-use crate::interrupt::{
-	clint::sync_msip, clint::sync_mtip, ext_line, imsic_topei_peek,
-};
+use crate::interrupt::clint::{sync_msip, sync_mtip};
+use crate::interrupt::ext_line;
+use crate::interrupt::imsic::imsic_topei_peek;
+use crate::interrupt::IrqCtx;
 use crate::mem::translate::mark_tlb_dirty_if_stale;
 use crate::peripheral::bus::BusCtx;
-use crate::shared::{IrqCtx, ModuleState, StopInfo};
+use crate::smp::{ModuleState, StopInfo};
 use crate::state::HartState;
 use std::sync::atomic::Ordering;
 
@@ -17,12 +18,12 @@ use std::sync::atomic::Ordering;
 #[inline]
 pub(crate) fn wfi_sync_and_check(
 	state: &mut HartState,
-	clint: &IrqCtx,
+	irq: &IrqCtx,
 	ext_irq: *mut FfiExtIrqCtx,
 	bus: &BusCtx,
 ) -> (bool, bool) {
-	sync_mtip(state, clint);
-	sync_msip(state, clint);
+	sync_mtip(state, irq);
+	sync_msip(state, irq);
 	// 外部线路的归属与两位的写入集中在 interrupt::ext_line. 传统 PLIC 模式下
 	// 以其仲裁结果整体覆盖两位; ext_irq.pending 只对无人接管的线路置位, 并在
 	// PLIC 已清位时不再产生无法投递的挂起位.
@@ -39,28 +40,31 @@ pub(crate) fn wfi_sync_and_check(
 	// 使 mip 位置位后没有来源清除; 直接查询文件是否仍有挂起中断, 并以客机设置的
 	// MEIE/SEIE 作为使能条件. 硬件不会替客机修改 mie.
 	let mfile_pending =
-		state.imsic_m.present != 0 && imsic_topei_peek(&state.imsic_m).0 != 0;
+		state.imsic.m.present != 0 && imsic_topei_peek(&state.imsic.m).0 != 0;
 	let sfile_pending =
-		state.imsic_s.present != 0 && imsic_topei_peek(&state.imsic_s).0 != 0;
-	let mut wake_mask = state.mie;
-	if state.imsic_m.present != 0 {
+		state.imsic.s.present != 0 && imsic_topei_peek(&state.imsic.s).0 != 0;
+	let mut wake_mask = crate::interrupt::wake_mask_bits(state);
+	let mtime = (unsafe { &*irq.timer.mtime }).load(Ordering::Relaxed);
+	let all_pending = crate::interrupt::pending_bits(state, mtime);
+	if state.imsic.m.present != 0 {
 		wake_mask &= !(1 << 11); // MEIP 排除, 由 IMSIC 承担
 	}
-	if state.imsic_s.present != 0 {
+	if state.imsic.s.present != 0 {
 		wake_mask &= !(1 << 9); // SEIP 排除, 由 IMSIC 承担
 	}
 
 	// M 模式的唤醒判定排除已委派的中断, 即 SEI、SSI、STI: 这些中断在 M 模式保持挂起,
 	// M 模式陷态处理函数也不处理它们, 为其醒来只会在 WFI 与跳过之间反复, hart 降到
 	// S 模式后才投递. 未委派的机器级中断 MEI、MSI、MTI 一律唤醒.
-	let level_pending = if state.mode == riscv_mode::M {
-		(state.mip_value() & wake_mask & !state.mideleg) != 0
+	let level_pending = if state.exec.mode == riscv_mode::M {
+		(all_pending & wake_mask & !state.mideleg) != 0
 	} else {
-		(state.mip_value() & wake_mask) != 0
+		(all_pending & wake_mask) != 0
 	};
 	let m_delegated =
-		state.mode == riscv_mode::M && (state.mideleg & (1 << 11)) != 0;
-	let s_delegated = state.mode == riscv_mode::M && (state.mideleg & (1 << 9)) != 0;
+		state.exec.mode == riscv_mode::M && (state.mideleg & (1 << 11)) != 0;
+	let s_delegated =
+		state.exec.mode == riscv_mode::M && (state.mideleg & (1 << 9)) != 0;
 	let imsic_pending =
 		(mfile_pending && (state.mie & (1 << 11)) != 0 && !m_delegated)
 			|| (sfile_pending && (state.mie & (1 << 9)) != 0 && !s_delegated);
@@ -79,35 +83,34 @@ pub(crate) fn wfi_sync_and_check(
 pub(crate) fn wfi_check_all_idle(
 	state: &mut HartState,
 	hart_id: usize,
-	clint: &IrqCtx,
+	irq: &IrqCtx,
 	module: &ModuleState,
 	msip_pending: bool,
 ) -> Option<bool> {
 	// 其余 hart 的 CLINT MSIP 边沿尚未被消费时不得以 WFI_WAIT 结束本轮:
 	// 边沿存放在本轮的共享槽位中, 批次结束后即丢弃. 唤醒目标 hart 后继续等待,
 	// 由它在下一次循环顶部把边沿并入 mip.
-	let states = clint.harts.hart_states.get();
-	for hid in 0..clint.harts.harts_num as usize {
+	let states = irq.harts.hart_states.get();
+	for hid in 0..irq.harts.harts_num as usize {
 		if hid == hart_id {
 			continue;
 		}
-		let slot = clint.msip_pending_slot(hid);
+		let slot = irq.msip_pending_slot(hid);
 		if slot.is_null() || (unsafe { &*slot }).load(Ordering::Acquire) == 0 {
 			continue;
 		}
-		if !states.is_null() && (unsafe { &*states.add(hid) }).halted != 0 {
+		if !states.is_null() && (unsafe { &*states.add(hid) }).exec.halted != 0 {
 			continue;
 		}
-		crate::shared::kick_hart(hid);
+		crate::smp::wake::kick_hart(hid);
 		return None;
 	}
 
-	let cur_mtime = (unsafe { &*clint.timer.mtime }).load(Ordering::Relaxed);
+	let cur_mtime = (unsafe { &*irq.timer.mtime }).load(Ordering::Relaxed);
 	let mut earliest: u64 = u64::MAX;
 
-	for hid in 0..clint.harts.harts_num as usize {
-		let cmp =
-			(unsafe { &*clint.timer.mtimecmp.add(hid) }).load(Ordering::Relaxed);
+	for hid in 0..irq.harts.harts_num as usize {
+		let cmp = (unsafe { &*irq.timer.mtimecmp.add(hid) }).load(Ordering::Relaxed);
 		if cmp > 0 && cmp > cur_mtime && cmp < earliest {
 			earliest = cmp;
 		}
@@ -115,12 +118,20 @@ pub(crate) fn wfi_check_all_idle(
 
 	// 同时扫描 stimecmp 的截止时刻; stimecmp 由 SSTC 管理, 与 mtimecmp 相互独立,
 	// 两个来源都需检查.
-	let hart_states_ptr = clint.harts.hart_states.get();
+	let hart_states_ptr = irq.harts.hart_states.get();
 	if !hart_states_ptr.is_null() {
-		for hid in 0..clint.harts.harts_num as usize {
+		for hid in 0..irq.harts.harts_num as usize {
 			let st = unsafe { &*hart_states_ptr.add(hid) };
-			if st.stimecmp > 0 && st.stimecmp > cur_mtime && st.stimecmp < earliest {
-				earliest = st.stimecmp;
+			if st.timer.stimecmp > 0
+				&& st.timer.stimecmp > cur_mtime
+				&& st.timer.stimecmp < earliest
+			{
+				earliest = st.timer.stimecmp;
+			}
+			if let Some(target) = crate::interrupt::virtual_timer_target(st) {
+				if target > cur_mtime && target < earliest {
+					earliest = target;
+				}
 			}
 		}
 	}
@@ -133,7 +144,7 @@ pub(crate) fn wfi_check_all_idle(
 	}
 
 	if earliest != u64::MAX {
-		if clint.timer.timebase_hz == 0 {
+		if irq.timer.timebase_hz == 0 {
 			// 时钟源不可推进, 引擎内无法等到截止时刻, 交回 Python 侧等待.
 			module.request_stop(StopInfo {
 				reason: exit_reason::WFI_WAIT,
@@ -151,9 +162,8 @@ pub(crate) fn wfi_check_all_idle(
 	}
 
 	let mut any_hart_msip = false;
-	for hid in 0..clint.harts.harts_num as usize {
-		if ((unsafe { (*clint.harts.msip.add(hid)).load(Ordering::Relaxed) }) & 1)
-			!= 0
+	for hid in 0..irq.harts.harts_num as usize {
+		if ((unsafe { (*irq.harts.msip.add(hid)).load(Ordering::Relaxed) }) & 1) != 0
 		{
 			any_hart_msip = true;
 			break;
@@ -162,13 +172,13 @@ pub(crate) fn wfi_check_all_idle(
 	if any_hart_msip {
 		return None; // 其他 hart 的唤醒正在进行, 继续自旋
 	}
-	sync_msip(state, clint);
+	sync_msip(state, irq);
 	if (state.mip.load(Ordering::Acquire) & (1 << 3)) != 0 {
-		state.waiting = 0;
-		state.wfi_woken = 1;
+		state.exec.waiting = 0;
+		state.exec.wfi_woken = 1;
 		return Some(true); // 退出 WFI 后投递陷态
 	}
-	if clint.timer.timebase_hz != 0 {
+	if irq.timer.timebase_hz != 0 {
 		// 时钟源可推进, 且没有已装定的截止时刻: 在 eventfd 上等待设备中断、
 		// 跨 hart 唤醒或停止请求, 不退出加速执行.
 		return None;
@@ -187,7 +197,7 @@ pub(crate) fn wfi_check_all_idle(
 pub(crate) fn wfi_spin(
 	state: &mut HartState,
 	hart_id: usize,
-	clint: &IrqCtx,
+	irq: &IrqCtx,
 	module: &ModuleState,
 	stop_flag: *const u8,
 	ext_irq: *mut FfiExtIrqCtx,
@@ -195,7 +205,7 @@ pub(crate) fn wfi_spin(
 ) -> bool {
 	module.wfi_flags[hart_id].store(1, Ordering::Release);
 	module.wfi_count.fetch_add(1, Ordering::Release);
-	crate::shared::kick_clock();
+	crate::smp::wake::kick_clock();
 
 	// 本 hart 在 eventfd 上等待, 由设备中断、定时器到期、跨 hart 唤醒与停止请求
 	// 唤醒; 唤醒只是重新检查中断状态, 不影响中断本身.
@@ -219,10 +229,10 @@ pub(crate) fn wfi_spin(
 			return false;
 		}
 		// 同步中断并检查唤醒
-		let (woke, msip_pending) = wfi_sync_and_check(state, clint, ext_irq, bus);
+		let (woke, msip_pending) = wfi_sync_and_check(state, irq, ext_irq, bus);
 		if woke {
-			state.waiting = 0;
-			state.wfi_woken = 1;
+			state.exec.waiting = 0;
+			state.exec.wfi_woken = 1;
 			break;
 		}
 
@@ -230,26 +240,26 @@ pub(crate) fn wfi_spin(
 		if module.stop_flag.load(Ordering::Acquire)
 			|| (!stop_flag.is_null() && (unsafe { *stop_flag != 0 }))
 		{
-			sync_msip(state, clint);
+			sync_msip(state, irq);
 			module.wfi_flags[hart_id].store(0, Ordering::Release);
 			module.wfi_count.fetch_sub(1, Ordering::Release);
 			return false;
 		}
 
 		if module.all_in_wfi() {
-			match wfi_check_all_idle(state, hart_id, clint, module, msip_pending) {
+			match wfi_check_all_idle(state, hart_id, irq, module, msip_pending) {
 				Some(true) => break,
 				Some(false) => return false,
 				None => {}
 			}
 		}
-		crate::shared::wait_wake(hart_id);
+		crate::smp::wake::wait_wake(hart_id);
 	}
 
 	module.wfi_flags[hart_id].store(0, Ordering::Release);
 	module.wfi_count.fetch_sub(1, Ordering::Release);
 	// 通知时钟线程结束空闲区间, 空闲期间按宿主时间推进 mtime.
-	crate::shared::kick_clock();
+	crate::smp::wake::kick_clock();
 	true
 }
 
@@ -268,7 +278,7 @@ pub(crate) fn handle_wfi_state(
 	stop_flag: *const u8,
 	ext_irq: *mut FfiExtIrqCtx,
 ) -> WfiAction {
-	if state.waiting == 0 {
+	if state.exec.waiting == 0 {
 		return WfiAction::Next;
 	}
 	// Python 侧有待处理的工作, 如 virtio 的 QueueNotify, 则退出本轮.
@@ -306,9 +316,9 @@ pub(crate) fn handle_wfi_state(
 mod tests {
 	use super::*;
 	use crate::ffi::{FfiExtIrqCtx, FfiPlicCtx};
-	use crate::interrupt::{imsic_topei_claim_iid, IID_M_IPI, IID_S_IPI};
+	use crate::interrupt::imsic::{imsic_topei_claim_iid, IID_M_IPI, IID_S_IPI};
 	use crate::peripheral::DevCtx;
-	use crate::shared::SharedDevCtx;
+	use crate::smp::SharedDevCtx;
 	use std::cell::Cell;
 	use std::sync::atomic::{AtomicU64, AtomicU8};
 	use std::sync::mpsc;
@@ -316,12 +326,12 @@ mod tests {
 	use std::time::Duration;
 
 	/// 构造不登记任何设备的设备表.
-	fn empty_bus<'a>(clint: &'a IrqCtx) -> BusCtx<'a> {
-		bus_with(clint, std::ptr::null_mut())
+	fn empty_bus<'a>(irq: &'a IrqCtx) -> BusCtx<'a> {
+		bus_with(irq, std::ptr::null_mut())
 	}
 
 	/// 构造只登记 PLIC 的设备表.
-	fn bus_with<'a>(clint: &'a IrqCtx, plic: *mut FfiPlicCtx) -> BusCtx<'a> {
+	fn bus_with<'a>(irq: &'a IrqCtx, plic: *mut FfiPlicCtx) -> BusCtx<'a> {
 		let entries = [crate::ffi::FfiDeviceEntry {
 			ctx: plic as *mut core::ffi::c_void,
 			base: 0,
@@ -338,7 +348,7 @@ mod tests {
 				addrs: std::ptr::null(),
 				num: 0,
 			},
-			clint,
+			irq,
 			&dev,
 		)
 	}
@@ -350,7 +360,7 @@ mod tests {
 	fn wfi_check_all_idle_ignores_edge_counter_bits() {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::M;
+		state.exec.mode = riscv_mode::M;
 		state.pc = 0x1000;
 		state.mip.store(0, Ordering::Release);
 		state.mie = 0;
@@ -358,15 +368,15 @@ mod tests {
 		let mtime = AtomicU64::new(0);
 		let mtimecmp = AtomicU64::new(0);
 		let msip = AtomicU8::new(0b110); // 电平位为 0, 边沿计数为 3
-		let clint = IrqCtx {
-			timer: crate::shared::TimerCtx {
+		let irq = IrqCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0x2000000,
 				mtime: &mtime as *const AtomicU64,
 				mtime_frac: std::ptr::null(),
 				mtimecmp: &mtimecmp as *const AtomicU64,
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip: &msip as *const AtomicU8,
 				harts_num: 1,
 				msip_pending: Cell::new(std::ptr::null()),
@@ -386,7 +396,7 @@ mod tests {
 
 		// 本 hart 无挂起的 MSIP, 也无定时器截止时刻, 但 MSIP 字节的边沿计数非零.
 		// 判定只检查电平位, 故返回 Some(false).
-		let result = wfi_check_all_idle(&mut state, 0, &clint, &module, false);
+		let result = wfi_check_all_idle(&mut state, 0, &irq, &module, false);
 		assert_eq!(
 			result,
 			Some(false),
@@ -399,10 +409,10 @@ mod tests {
 	#[test]
 	fn wfi_spin_exits_on_stop_with_wake_eventfd() {
 		// 本轮登记表生效期间不能有其它 run_harts 改写全局唤醒表.
-		let _run_guard = crate::concurrent::RUN_LOCK.lock().unwrap();
+		let _run_guard = crate::smp::RUN_LOCK.lock().unwrap();
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::M;
+		state.exec.mode = riscv_mode::M;
 		state.pc = 0x1000;
 		state.mip.store(0, Ordering::Release);
 		state.mie = 0;
@@ -410,15 +420,15 @@ mod tests {
 		let mtime = AtomicU64::new(0);
 		let mtimecmp = AtomicU64::new(0);
 		let msip = AtomicU8::new(0);
-		let clint = IrqCtx {
-			timer: crate::shared::TimerCtx {
+		let irq = IrqCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0x2000000,
 				mtime: &mtime as *const AtomicU64,
 				mtime_frac: std::ptr::null(),
 				mtimecmp: &mtimecmp as *const AtomicU64,
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip: &msip as *const AtomicU8,
 				harts_num: 1,
 				msip_pending: Cell::new(std::ptr::null()),
@@ -440,17 +450,17 @@ mod tests {
 		let fd = unsafe { libc::eventfd(0, 0) };
 		assert!(fd >= 0, "eventfd 创建失败");
 		let fds = [fd];
-		let table = crate::shared::publish_wake_table(fds.as_ptr(), 1);
+		let table = crate::smp::wake::publish_wake_table(fds.as_ptr(), 1);
 		let module2 = Arc::clone(&module);
 		let (tx, rx) = mpsc::channel();
 
 		let handle = std::thread::spawn(move || {
 			let s = &mut state;
-			let bus = empty_bus(&clint);
+			let bus = empty_bus(&irq);
 			let result = wfi_spin(
 				s,
 				0,
-				&clint,
+				&irq,
 				&module2,
 				std::ptr::null(),
 				std::ptr::null_mut(),
@@ -467,7 +477,7 @@ mod tests {
 		});
 		let result = rx.recv_timeout(Duration::from_millis(500));
 		handle.join().unwrap();
-		crate::shared::unpublish_wake_table(table);
+		unsafe { Box::from_raw(table) }.unpublish();
 		unsafe { libc::close(fd) };
 
 		match result {
@@ -486,14 +496,14 @@ mod tests {
 	fn make_state_aia_no_mfile_delivery() -> (HartState, IrqCtx) {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::M;
+		state.exec.mode = riscv_mode::M;
 		state.pc = 0x1000;
 		state.mip.store(0, Ordering::Release);
 		state.mie = 0;
-		state.imsic_m.present = 1;
-		state.imsic_m.eidelivery = 0;
-		state.imsic_s.present = 1;
-		state.imsic_s.eidelivery = 0;
+		state.imsic.m.present = 1;
+		state.imsic.m.eidelivery = 0;
+		state.imsic.s.present = 1;
+		state.imsic.s.eidelivery = 0;
 		(state, make_clint_ctx())
 	}
 
@@ -505,14 +515,14 @@ mod tests {
 		let mtimecmp: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
 		let msip: &'static AtomicU8 = Box::leak(Box::new(AtomicU8::new(0)));
 		IrqCtx {
-			timer: crate::shared::TimerCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0x2000000,
 				mtime: mtime as *const AtomicU64,
 				mtime_frac: std::ptr::null(),
 				mtimecmp: mtimecmp as *const AtomicU64,
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip: msip as *const AtomicU8,
 				harts_num: 1,
 				msip_pending: Cell::new(std::ptr::null()),
@@ -526,7 +536,7 @@ mod tests {
 	/// 结束本轮: 边沿存放在本轮的共享槽位中, 批次结束后即丢弃.
 	#[test]
 	fn wfi_check_all_idle_waits_for_pending_msip_edge() {
-		use crate::shared::MSIP_PENDING_STRIDE;
+		use crate::interrupt::MSIP_PENDING_STRIDE;
 
 		let mtime = AtomicU64::new(0);
 		let mtimecmp = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -538,15 +548,15 @@ mod tests {
 			[unsafe { std::mem::zeroed() }, unsafe { std::mem::zeroed() }];
 		states[0].mhartid = 0;
 		states[1].mhartid = 1;
-		let clint = IrqCtx {
-			timer: crate::shared::TimerCtx {
+		let irq = IrqCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0x2000000,
 				mtime: &mtime as *const AtomicU64,
 				mtime_frac: std::ptr::null(),
 				mtimecmp: mtimecmp.as_ptr(),
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip: msip.as_ptr(),
 				harts_num: 2,
 				msip_pending: Cell::new(slots.as_ptr()),
@@ -568,7 +578,7 @@ mod tests {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
 		assert_eq!(
-			wfi_check_all_idle(&mut state, 0, &clint, &module, false),
+			wfi_check_all_idle(&mut state, 0, &irq, &module, false),
 			None,
 			"目标 hart 有未消费的 MSIP 边沿时必须继续等待, 不得结束本轮"
 		);
@@ -580,16 +590,16 @@ mod tests {
 
 	#[test]
 	fn wfi_meip_not_stale_after_mfile_ipi_claim_without_eidelivery() {
-		let (mut state, clint) = make_state_aia_no_mfile_delivery();
+		let (mut state, irq) = make_state_aia_no_mfile_delivery();
 		// M 文件中有一个挂起的软件中断, IID 为 3; 客机已使能 MEIE.
-		state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+		state.imsic.m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
 		state.mie = 1 << 11;
 
 		let (woke_before, _) = wfi_sync_and_check(
 			&mut state,
-			&clint,
+			&irq,
 			std::ptr::null_mut(),
-			&empty_bus(&clint),
+			&empty_bus(&irq),
 		);
 		assert!(
 			woke_before,
@@ -597,14 +607,14 @@ mod tests {
 		);
 
 		// 受调试程序读取 mtopei 响应该中断, IMSIC 的 eip 对应位随之清除
-		imsic_topei_claim_iid(&mut state.imsic_m, IID_M_IPI);
+		imsic_topei_claim_iid(&mut state.imsic.m, IID_M_IPI);
 
 		// 响应之后 IMSIC 已无挂起的中断, WFI 应当能够进入等待.
 		let (woke_after, _) = wfi_sync_and_check(
 			&mut state,
-			&clint,
+			&irq,
 			std::ptr::null_mut(),
-			&empty_bus(&clint),
+			&empty_bus(&irq),
 		);
 		assert!(
 			!woke_after,
@@ -617,16 +627,16 @@ mod tests {
 	/// 也不得替客机修改 mie.
 	#[test]
 	fn wfi_imsic_pending_does_not_wake_without_enable() {
-		let (mut state, clint) = make_state_aia_no_mfile_delivery();
-		state.imsic_m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
-		state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+		let (mut state, irq) = make_state_aia_no_mfile_delivery();
+		state.imsic.m.eip[0].store(1 << IID_M_IPI, Ordering::Relaxed);
+		state.imsic.s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
 		state.mie = 0;
 
 		let (woke, _) = wfi_sync_and_check(
 			&mut state,
-			&clint,
+			&irq,
 			std::ptr::null_mut(),
-			&empty_bus(&clint),
+			&empty_bus(&irq),
 		);
 		assert!(!woke, "未使能 MEIE/SEIE 时 IMSIC 挂起不得唤醒 WFI");
 		assert_eq!(state.mie, 0, "硬件不得替客机修改 mie");
@@ -635,15 +645,15 @@ mod tests {
 	/// S 文件有挂起 IPI 且客机使能 SEIE 时必须唤醒 WFI.
 	#[test]
 	fn wfi_sfile_ipi_wakes_with_seie() {
-		let (mut state, clint) = make_state_aia_no_mfile_delivery();
-		state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+		let (mut state, irq) = make_state_aia_no_mfile_delivery();
+		state.imsic.s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
 		state.mie = 1 << 9;
 
 		let (woke, _) = wfi_sync_and_check(
 			&mut state,
-			&clint,
+			&irq,
 			std::ptr::null_mut(),
-			&empty_bus(&clint),
+			&empty_bus(&irq),
 		);
 		assert!(woke, "S 文件挂起 IPI 且 SEIE 使能时必须唤醒");
 	}
@@ -651,16 +661,16 @@ mod tests {
 	/// M 模式下已委派到 S 的 IMSIC 挂起不得唤醒 WFI.
 	#[test]
 	fn wfi_mmode_ignores_delegated_imsic_pending() {
-		let (mut state, clint) = make_state_aia_no_mfile_delivery();
-		state.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
+		let (mut state, irq) = make_state_aia_no_mfile_delivery();
+		state.imsic.s.eip[0].store(1 << IID_S_IPI, Ordering::Relaxed);
 		state.mie = 1 << 9;
 		state.mideleg = 1 << 9;
 
 		let (woke, _) = wfi_sync_and_check(
 			&mut state,
-			&clint,
+			&irq,
 			std::ptr::null_mut(),
-			&empty_bus(&clint),
+			&empty_bus(&irq),
 		);
 		assert!(!woke, "M 模式下委派的 SEI 不得唤醒 WFI");
 	}
@@ -672,15 +682,15 @@ mod tests {
 		let mtime = AtomicU64::new(0);
 		let mtimecmp = AtomicU64::new(u64::MAX);
 		let msip = AtomicU8::new(0);
-		let clint = IrqCtx {
-			timer: crate::shared::TimerCtx {
+		let irq = IrqCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0x0200_0000,
 				mtime: &mtime as *const AtomicU64,
 				mtime_frac: std::ptr::null(),
 				mtimecmp: &mtimecmp as *const AtomicU64,
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip: &msip as *const AtomicU8,
 				harts_num: 1,
 				msip_pending: Cell::new(std::ptr::null()),
@@ -691,7 +701,7 @@ mod tests {
 
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::S;
+		state.exec.mode = riscv_mode::S;
 		state.mie = 1 << 9; // SEIE
 		state.mip.store(0, Ordering::Release);
 
@@ -716,10 +726,10 @@ mod tests {
 		ext.pending = 1;
 		let ext_ptr = &mut ext as *mut FfiExtIrqCtx;
 		let plic_ptr = &plic as *const FfiPlicCtx as *mut FfiPlicCtx;
-		let bus = bus_with(&clint, plic_ptr);
+		let bus = bus_with(&irq, plic_ptr);
 
 		// PLIC 没有挂起点且没有使能: 设备标志不得唤醒.
-		let (woke, _) = wfi_sync_and_check(&mut state, &clint, ext_ptr, &bus);
+		let (woke, _) = wfi_sync_and_check(&mut state, &irq, ext_ptr, &bus);
 		assert!(!woke, "PLIC 无挂起源时设备标志不得唤醒 WFI");
 		assert_eq!(state.mip.load(Ordering::Acquire) & (1 << 9), 0);
 
@@ -727,14 +737,14 @@ mod tests {
 		pending[3] = 1;
 		priority[3] = 1;
 		enable[1] = 1 << 3;
-		let (woke, _) = wfi_sync_and_check(&mut state, &clint, ext_ptr, &bus);
+		let (woke, _) = wfi_sync_and_check(&mut state, &irq, ext_ptr, &bus);
 		assert!(woke, "PLIC 给出可投递的源时必须唤醒");
 		assert_ne!(state.mip.load(Ordering::Acquire) & (1 << 9), 0);
 
 		// 没有 PLIC 时, 设备标志本身仍是唤醒来源.
 		state.mip.store(0, Ordering::Release);
 		let (woke, _) =
-			wfi_sync_and_check(&mut state, &clint, ext_ptr, &empty_bus(&clint));
+			wfi_sync_and_check(&mut state, &irq, ext_ptr, &empty_bus(&irq));
 		assert!(woke, "没有 PLIC 时设备标志必须唤醒");
 	}
 
@@ -744,15 +754,15 @@ mod tests {
 		let mtime = AtomicU64::new(0);
 		let mtimecmp = AtomicU64::new(u64::MAX);
 		let msip = AtomicU8::new(0);
-		let clint = IrqCtx {
-			timer: crate::shared::TimerCtx {
+		let irq = IrqCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0x0200_0000,
 				mtime: &mtime as *const AtomicU64,
 				mtime_frac: std::ptr::null(),
 				mtimecmp: &mtimecmp as *const AtomicU64,
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip: &msip as *const AtomicU8,
 				harts_num: 1,
 				msip_pending: Cell::new(std::ptr::null()),
@@ -763,19 +773,19 @@ mod tests {
 
 		let mut state: HartState = unsafe { std::mem::zeroed() };
 		state.mhartid = 0;
-		state.mode = riscv_mode::S;
+		state.exec.mode = riscv_mode::S;
 		state.mie = (1 << 9) | (1 << 11);
 		state.mip.store(0, Ordering::Release);
-		state.imsic_m.present = 1;
-		state.imsic_m.eidelivery = 1;
-		state.imsic_s.present = 1;
-		state.imsic_s.eidelivery = 1;
+		state.imsic.m.present = 1;
+		state.imsic.m.eidelivery = 1;
+		state.imsic.s.present = 1;
+		state.imsic.s.eidelivery = 1;
 		let mut ext: FfiExtIrqCtx = unsafe { std::mem::zeroed() };
 		ext.pending = 1;
 		let ext_ptr = &mut ext as *mut FfiExtIrqCtx;
 
 		let (woke, _) =
-			wfi_sync_and_check(&mut state, &clint, ext_ptr, &empty_bus(&clint));
+			wfi_sync_and_check(&mut state, &irq, ext_ptr, &empty_bus(&irq));
 		assert!(!woke, "IMSIC 负责投递且无挂起 MSI 时设备标志不得唤醒");
 		assert_eq!(
 			state.mip.load(Ordering::Acquire) & ((1 << 9) | (1 << 11)),
@@ -783,9 +793,9 @@ mod tests {
 		);
 
 		// M 文件的 eidelivery 为 0, MEIP 无人负责: 设备标志必须唤醒并置位 MEIP.
-		state.imsic_m.eidelivery = 0;
+		state.imsic.m.eidelivery = 0;
 		let (woke, _) =
-			wfi_sync_and_check(&mut state, &clint, ext_ptr, &empty_bus(&clint));
+			wfi_sync_and_check(&mut state, &irq, ext_ptr, &empty_bus(&irq));
 		assert!(woke, "有线路无人负责时设备标志必须唤醒");
 		assert_ne!(state.mip.load(Ordering::Acquire) & (1 << 11), 0);
 	}

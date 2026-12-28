@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import base64
 
+from pyremu.basic_types import StrValues
 from pyremu.crypto import sha256_hex
-from pyremu.proto_diff.compare import StrictComparator
-from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.trace import TraceEvent, TraceNormalizer
+from pyremu.proto_diff.differential.compare import StrictComparator
+from pyremu.proto_diff.event_log import FrameRecord, FrameRecords
+from pyremu.proto_diff.types import (
+    TraceEvent,
+    TraceNormalizer,
+)
 from pyremu.utils.cast import cast_int, cast_str
 
 
@@ -45,7 +49,7 @@ class RecordFieldNormalizer(TraceNormalizer):
         protocol: str,
         kind: str,
         key: str,
-        fields: tuple[str, ...],
+        fields: StrValues,
     ) -> None:
         self.protocol = protocol
         self.kind = kind
@@ -54,7 +58,7 @@ class RecordFieldNormalizer(TraceNormalizer):
 
     def normalize(
         self,
-        records: tuple[FrameRecord, ...],
+        records: FrameRecords,
     ) -> list[TraceEvent]:
         return [
             TraceEvent(

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.compare import Comparator
-from pyremu.proto_diff.packet import FrameParser
 from pyremu.proto_diff.protocols.rfid.normalizer import (
     RfidComparator,
     RfidNormalizer,
 )
 from pyremu.proto_diff.protocols.rfid.parser import RfidParser
-from pyremu.proto_diff.trace import TraceNormalizer
+from pyremu.proto_diff.types import Comparator, FrameParser, TraceNormalizers
 
 __all__ = [
     "RfidComparator",
@@ -25,7 +23,7 @@ def default_frame_parser() -> FrameParser:
     return RfidParser()
 
 
-def default_normalizers() -> tuple[TraceNormalizer, ...]:
+def default_normalizers() -> TraceNormalizers:
     return (RfidNormalizer(),)
 
 

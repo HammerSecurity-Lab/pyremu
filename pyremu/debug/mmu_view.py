@@ -9,6 +9,7 @@ MmuViewOps: PMP/SATP/页表遍历显示.
 
 from rich.table import Table
 
+from pyremu.basic_types import IntPair, StrTriple, StrValues
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.memory.consts import (
     PMP_A_MASK,
@@ -36,6 +37,9 @@ _PMP_MODE_NAMES = {
     PMP_A_NA4: "NA4",
     PMP_A_NAPOT: "NAPOT",
 }
+
+
+PmpEntryRow = tuple[StrValues, bool]
 
 
 class MmuViewOps(SharedAttrs):
@@ -94,7 +98,7 @@ class MmuViewOps(SharedAttrs):
         if active_count == 0:
             self._console.print("  [dim]所有条目均未激活 (OFF)[/]")
 
-    def _pmp_entry_row(self, h, i: int) -> tuple[tuple[str, ...], bool]:
+    def _pmp_entry_row(self, h, i: int) -> PmpEntryRow:
         """算出第 i 个 PMP 条目的表格单元格; 第二个返回值表示该条目是否激活."""
         cfg_reg_idx = (i // 8) * 2
         reg_name = f"pmpcfg{cfg_reg_idx}"
@@ -120,7 +124,7 @@ class MmuViewOps(SharedAttrs):
         return cells, a_mode != PMP_A_OFF
 
     @staticmethod
-    def _pmp_range(h, i: int, a_mode: int, addr_field: int) -> tuple[int, int]:
+    def _pmp_range(h, i: int, a_mode: int, addr_field: int) -> IntPair:
         """按匹配模式算出条目的起始地址与长度; 模式为 OFF 时两者都是 0."""
         if a_mode == PMP_A_TOR:
             prev = mask64(
@@ -142,7 +146,7 @@ class MmuViewOps(SharedAttrs):
         a_mode: int,
         base: int,
         size: int,
-    ) -> tuple[str, str, str]:
+    ) -> StrTriple:
         """按匹配模式与长度给出起始地址、结束地址与长度三列."""
         if a_mode == PMP_A_OFF:
             return "-", "-", "-"

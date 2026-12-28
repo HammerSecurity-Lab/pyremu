@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 from pyremu.peripheral.power_ctrl import PowerRequest
 
+HartStatuses = tuple["HartStatus", ...]
+
 
 @dataclass(frozen=True)
 class HartStatus:
@@ -48,7 +50,7 @@ class HartStatus:
 class StatusSnapshot:
     """全部 hart 的状态与关机/复位请求."""
 
-    harts: tuple[HartStatus, ...]
+    harts: HartStatuses
     power_request: PowerRequest | None
 
 

@@ -24,7 +24,7 @@ class EndpointOutputState:
 
     def __init__(self, role: str, total_bytes: int) -> None:
         self.role = role
-        self._marker = _complete_marker(role, total_bytes)
+        self._marker = f"{role.upper()} bytes={total_bytes}"
         self.ready_event = threading.Event()
         self.complete_event = threading.Event()
         self._crash: CrashInfo | None = None
@@ -43,11 +43,12 @@ class EndpointOutputState:
 
     @staticmethod
     def _is_crash_candidate(text: str) -> bool:
-        if any(marker in text for marker in CRASH_MARKERS):
+        lowered = text.lower()
+        if any(marker in lowered for marker in CRASH_MARKERS):
             return True
-        if text.lstrip().startswith("sbi_trap_error"):
+        if lowered.lstrip().startswith("sbi_trap_error"):
             return True
-        return "Call Trace:" in text
+        return "call trace:" in lowered
 
     def refresh_crash(self) -> None:
         info = parse_crash("".join(self._output_lines))
@@ -99,7 +100,13 @@ class EndpointProcess:
         log_path: Path,
         total_bytes: int,
     ) -> EndpointProcess:
-        process = _spawn(command)
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+            cwd=REPO_ROOT,
+        )
         return cls(role, process, process.stdout, log_path, total_bytes)
 
     @classmethod
@@ -122,8 +129,14 @@ class EndpointProcess:
                 self._output.feed_line(text)
         self._stream.close()
         self._output.refresh_crash()
-        _wait_process(self._process, None)
+        self._wait_process()
         self._exited.set()
+
+    def _wait_process(self) -> None:
+        if isinstance(self._process, subprocess.Popen):
+            self._process.wait()
+        else:
+            self._process.join()
 
     def wait_ready(self, timeout_s: float) -> bool:
         return self._wait_marker(self._output.ready_event, timeout_s)
@@ -140,7 +153,7 @@ class EndpointProcess:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            marker.wait(min(remaining, 0.05))
+            marker.wait(min(remaining, 0.005))
         return True
 
     def wait_exit(self, timeout_s: float) -> bool:
@@ -148,7 +161,9 @@ class EndpointProcess:
 
     @property
     def returncode(self) -> int | None:
-        return _returncode(self._process)
+        if isinstance(self._process, subprocess.Popen):
+            return self._process.returncode
+        return self._process.exitcode
 
     @property
     def is_ready(self) -> bool:
@@ -166,54 +181,19 @@ class EndpointProcess:
     def crash_info(self) -> CrashInfo | None:
         return self._output.crash_info
 
+    @property
+    def timings(self) -> dict[str, float]:
+        return {}
+
     def stop(self) -> None:
-        if _is_running(self._process):
+        if self._is_running():
             self._process.terminate()
             self._reader.join(timeout=STOP_TIMEOUT_S)
             if self._reader.is_alive():
                 self._process.kill()
         self._reader.join(timeout=STOP_TIMEOUT_S)
 
-
-def _complete_marker(role: str, total_bytes: int) -> str:
-    if role == "tx":
-        return f"TX bytes={total_bytes}"
-    return f"RX bytes={total_bytes} verify=ok"
-
-
-def _spawn(command: list[str]) -> subprocess.Popen:
-    return subprocess.Popen(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        bufsize=0,
-        cwd=REPO_ROOT,
-    )
-
-
-def _is_running(
-    process: subprocess.Popen | multiprocessing.Process,
-) -> bool:
-    if isinstance(process, subprocess.Popen):
-        return process.poll() is None
-    return process.is_alive()
-
-
-def _wait_process(
-    process: subprocess.Popen | multiprocessing.Process,
-    timeout: float | None,
-) -> None:
-    if isinstance(process, subprocess.Popen):
-        process.wait(timeout=timeout)
-        return
-    process.join(timeout)
-    if timeout is not None and process.is_alive():
-        raise subprocess.TimeoutExpired(process, timeout)
-
-
-def _returncode(
-    process: subprocess.Popen | multiprocessing.Process,
-) -> int | None:
-    if isinstance(process, subprocess.Popen):
-        return process.returncode
-    return process.exitcode
+    def _is_running(self) -> bool:
+        if isinstance(self._process, subprocess.Popen):
+            return self._process.poll() is None
+        return self._process.is_alive()

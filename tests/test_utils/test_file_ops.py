@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from pyremu.utils.file_ops import (
+    copy_file_prefix,
     file_digest,
     get_abs_filename_arr_from_dir,
     get_file_flags,
@@ -91,6 +92,29 @@ def test_file_digest_hashes_contents(tmp_path: Path) -> None:
 
     assert file_digest(target) == file_digest(target)
     assert file_digest(target, "md5") != file_digest(target)
+
+
+def test_copy_file_prefix_copies_limited_bytes(tmp_path: Path) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"0123456789")
+    destination = tmp_path / "nested" / "target.bin"
+
+    copy_file_prefix(source, destination, 4)
+    assert destination.read_bytes() == b"0123"
+
+    copy_file_prefix(source, destination, 20)
+    assert destination.read_bytes() == b"0123456789"
+
+
+def test_copy_file_prefix_truncates_same_file(tmp_path: Path) -> None:
+    target = tmp_path / "result.bin"
+    target.write_bytes(b"0123456789")
+
+    copy_file_prefix(target, target, 3)
+    assert target.read_bytes() == b"012"
+
+    copy_file_prefix(target, target, 8)
+    assert target.read_bytes() == b"012"
 
 
 class TestGetFileFlags:

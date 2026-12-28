@@ -109,7 +109,8 @@ CLINT_MTIMECMP_OFFSET = 0x4000
 CLINT_MTIME_OFFSET = 0xBFF8
 
 # 中断优先级到 mip 位掩码的映射, 按优先级从高到低排列.
-CLINT_INT_PRIORITY: list[tuple[int, IntSource]] = [
+PriorityEntry = tuple[int, IntSource]
+CLINT_INT_PRIORITY: list[PriorityEntry] = [
     (1 << 11, IntSource.MEI),
     (1 << 3, IntSource.MSI),
     (1 << 7, IntSource.MTI),

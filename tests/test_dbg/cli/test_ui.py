@@ -171,13 +171,13 @@ class TestDispatch:
     def test_step_dispatches(self):
         dbg = make_test_dbg(prog_cnt=TEST_PROG_PA)
         assert dbg._dispatch(["s"]) is True
-        assert dbg._instr_count > 0
+        assert dbg.instr_count > 0
 
     def test_step_with_count(self):
         dbg = make_test_dbg(prog_cnt=TEST_PROG_PA, is_code_loaded=False)
         dbg._emu.load_code(TEST_PROG_PA, b"\x13\x00\x00\x00" * 3)
         assert dbg._dispatch(["step", "3"]) is True
-        assert dbg._instr_count == 3
+        assert dbg.instr_count == 3
 
     def test_continue_dispatches(self):
         # ram_base=0 使 0x1000 落在 RAM 内 (native 与纯 Python 取指路径一致);
@@ -324,7 +324,7 @@ class TestDebuggerIntegration:
 
         dbg.cmd_step(3)
         assert dbg.hart.pc == TEST_PROG_PA + 0xC  # 3 × 4 = 12
-        assert dbg._instr_count == 3
+        assert dbg.instr_count == 3
 
     def test_rollback_after_step(self):
         """step + rollback 恢复 PC.

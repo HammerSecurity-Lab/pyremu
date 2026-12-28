@@ -31,6 +31,7 @@ from pyremu.interrupt.consts import (
 )
 from pyremu.interrupt.controller import (
     INT_SOURCE_MIP_MASK,
+    InterruptCheck,
     InterruptController,
     IntSource,
 )
@@ -82,9 +83,7 @@ class CLINT(InterruptController, Device):
         # 全局 MTIME: 64-bit
         self._mtime = 0
 
-    def check_interrupt(
-        self, hart_id: int
-    ) -> tuple[bool, int, IntSource | None]:
+    def check_interrupt(self, hart_id: int) -> InterruptCheck:
         """检查 hart 的中断挂起状态.
 
         返回 (has_pending, mip_value, highest_source).

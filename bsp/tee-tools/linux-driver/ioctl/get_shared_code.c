@@ -11,8 +11,8 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_get_shared_code(unsigned long arg) {
 	struct sbiret ret;

@@ -13,12 +13,14 @@ from pyremu.basic_types.exceptions import TraceFormatError
 from pyremu.trace.record import BlockTraceRecord
 from pyremu.utils.export import export_memory
 
+BlockTraceRecords = tuple[BlockTraceRecord, ...]
+
 
 @dataclass(frozen=True, slots=True)
 class BlockTraceData:
     """一份完整的基本块执行轨迹."""
 
-    records: tuple[BlockTraceRecord, ...]
+    records: BlockTraceRecords
     dropped: int = 0
     address_range: AddrRange = field(default_factory=AddrRange)
 

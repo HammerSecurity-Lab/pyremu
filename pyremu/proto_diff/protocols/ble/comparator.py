@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.compare import Comparator, Mismatch
-from pyremu.proto_diff.trace import TraceEvent
+from pyremu.basic_types import ObjectPair, ObjectTriple
+from pyremu.proto_diff.differential.compare import Mismatch
+from pyremu.proto_diff.types import Comparator, TraceEvents
+
+SignalingEntry = ObjectPair
+SignalingSignature = tuple[SignalingEntry, ...]
+DataEntry = ObjectTriple
+DataSignature = tuple[DataEntry, ...]
 
 
 class L2capComparator(Comparator):
@@ -14,59 +20,62 @@ class L2capComparator(Comparator):
     def compare(
         self,
         direction: str,
-        expected: tuple[TraceEvent, ...],
-        actual: tuple[TraceEvent, ...],
+        expected: TraceEvents,
+        actual: TraceEvents,
     ) -> list[Mismatch]:
         mismatches: list[Mismatch] = []
         mismatches.extend(
-            _compare_value(
+            self._compare_value(
                 "l2cap.signaling",
                 direction,
-                _signaling_signature(expected),
-                _signaling_signature(actual),
+                self._signaling_signature(expected),
+                self._signaling_signature(actual),
             )
         )
         mismatches.extend(
-            _compare_value(
+            self._compare_value(
                 "l2cap.data",
                 direction,
-                _data_signature(expected),
-                _data_signature(actual),
+                self._data_signature(expected),
+                self._data_signature(actual),
             )
         )
         return mismatches
 
+    @staticmethod
+    def _compare_value(
+        rule: str,
+        direction: str,
+        expected: object,
+        actual: object,
+    ) -> list[Mismatch]:
+        if expected == actual:
+            return []
+        return [Mismatch(rule, direction, 0, expected, actual)]
 
-def _compare_value(
-    rule: str,
-    direction: str,
-    expected: object,
-    actual: object,
-) -> list[Mismatch]:
-    if expected == actual:
-        return []
-    return [Mismatch(rule, direction, 0, expected, actual)]
-
-
-def _signaling_signature(
-    events: tuple[TraceEvent, ...],
-) -> tuple[tuple[object, object], ...]:
-    return tuple(
-        (event.field("code"), event.field("ident"))
-        for event in events
-        if event.kind == "signaling"
-    )
-
-
-def _data_signature(
-    events: tuple[TraceEvent, ...],
-) -> tuple[tuple[object, object, object], ...]:
-    return tuple(
-        (
-            event.field("cid"),
-            event.length,
-            event.field("payload_sha256"),
+    @staticmethod
+    def _signaling_signature(
+        events: TraceEvents,
+    ) -> SignalingSignature:
+        return tuple(
+            (event.field("code"), event.field("ident"))
+            for event in events
+            if event.kind == "signaling"
         )
-        for event in events
-        if event.kind == "data"
-    )
+
+    @staticmethod
+    def _data_signature(
+        events: TraceEvents,
+    ) -> DataSignature:
+        return tuple(
+            (
+                event.field("cid"),
+                event.length,
+                event.field("payload_sha256"),
+            )
+            for event in events
+            if event.kind == "data"
+        )
+
+
+__all__ = ["L2capComparator"]

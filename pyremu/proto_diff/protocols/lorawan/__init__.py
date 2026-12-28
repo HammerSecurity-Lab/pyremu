@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.compare import Comparator
-from pyremu.proto_diff.packet import FrameParser
 from pyremu.proto_diff.protocols.lorawan.normalizer import (
     LorawanComparator,
     LorawanNormalizer,
 )
 from pyremu.proto_diff.protocols.lorawan.parser import LorawanParser
-from pyremu.proto_diff.trace import TraceNormalizer
+from pyremu.proto_diff.types import Comparator, FrameParser, TraceNormalizers
 
 __all__ = [
     "LorawanComparator",
@@ -25,7 +23,7 @@ def default_frame_parser() -> FrameParser:
     return LorawanParser()
 
 
-def default_normalizers() -> tuple[TraceNormalizer, ...]:
+def default_normalizers() -> TraceNormalizers:
     return (LorawanNormalizer(),)
 
 

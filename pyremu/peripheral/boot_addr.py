@@ -17,7 +17,12 @@ from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
     BOOT_ADDR_ENTRY_BYTES,
 )
-from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.primitives import (
+    Register,
+    RegisterField,
+    RegisterFields,
+    Registers,
+)
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.mask import mask08, mask64
 
@@ -114,7 +119,7 @@ class BootAddrModel(PeripheralModel):
     ) -> None:
         self.harts_num = harts_num
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         return tuple(
             Register(
                 name=f"hart{hart_id}",
@@ -125,7 +130,7 @@ class BootAddrModel(PeripheralModel):
             for hart_id in range(self.harts_num)
         )
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         return tuple(
             RegisterField(
                 name=f"hart{hart_id}_entry",

@@ -36,8 +36,8 @@ phony += FORCE
 # 依赖固件产物的规则以本目标为首个前提: 源码目录缺失或缺少任一组件时报告原因并终止.
 # 各项取值在命令执行时展开, 故 bsp_dir 等变量的定义顺序不影响检查结果.
 fw-src-check:
-	$(if $(wildcard $(FW_SRC_DIR)),,$(error 固件源码目录 "$(FW_SRC_DIR)" 不存在, 以 FW_SRC_DIR=<目录> 指定))
-	$(if $(fw_src_missing),$(error 固件源码目录 "$(FW_SRC_DIR)" 缺少编译组件: $(fw_src_missing_name)))
+	$(if $(wildcard $(fw_src_dir)),,$(error 固件源码目录 "$(fw_src_dir)" 不存在, 以 fw_src_dir=<目录> 指定))
+	$(if $(fw_src_missing),$(error 固件源码目录 "$(fw_src_dir)" 缺少编译组件: $(fw_src_missing_name)))
 	@:
 phony += fw-src-check
 

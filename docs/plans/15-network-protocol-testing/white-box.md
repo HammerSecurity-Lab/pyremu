@@ -98,6 +98,9 @@ DWARF 与固定偏移, 或退回内核模块。
 
 ## FreeBSD
 
+- `bsp/build-freebsd.sh` 已能生成可由 U-Boot EFI 引导的 FreeBSD 磁盘镜像,
+  `bsp/trig_proto` 提供 FreeBSD 端点; 接入 DTrace 或 netgraph 前仍需保留调试
+  符号的测试内核与协议适配层.
 - 内核测试模块与 ATF 测试可以编译进内核或用 `make buildkernel` 的测试配置;
   用 `DEBUG=-g` 保留结构体与符号信息;
 - `epair(4)` 或 `if_vmove` 构造虚拟接口, `dummynet` 或 `pf` 提供延迟、丢包与

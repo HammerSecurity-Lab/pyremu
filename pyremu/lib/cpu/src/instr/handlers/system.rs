@@ -2,25 +2,31 @@
 
 use super::*;
 use crate::interrupt::clint::{clint_write_msip, ClintCtx};
+use crate::interrupt::imsic::{imsic_eip_set, IID_S_IPI};
+use crate::interrupt::{HartTable, IrqCtx, TimerCtx};
+use crate::mem::translate::tlb_flush_mdid;
+use crate::smp::wake::kick_clock;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, AtomicU8};
 
 //  系统指令处理
 
 #[inline]
 fn try_sbi_time_set_timer(state: &mut HartState, clint: &ClintCtx) -> Option<u64> {
-	if read_gpr(state, 17) != sbi_eid::TIME
-		|| read_gpr(state, 16) != sbi_fid_time::SET_TIMER
+	if state.read_gpr(17) != sbi_eid::TIME
+		|| state.read_gpr(16) != sbi_fid_time::SET_TIMER
 	{
 		return None;
 	}
-	let stime_val = read_gpr(state, 10); // a0
+	let stime_val = state.read_gpr(10); // a0
 	let hid = state.mhartid as usize;
 	if hid < (clint.harts_num as usize) {
 		unsafe {
 			*clint.mtimecmp.add(hid) = stime_val;
 		}
 	}
-	state.stimecmp = stime_val;
-	crate::shared::kick_clock();
+	state.timer.stimecmp = stime_val;
+	kick_clock();
 	state.gprs[10] = 0; // SBI_SUCCESS
 	Some(4)
 }
@@ -32,13 +38,13 @@ fn try_sbi_ipi_send_ipi(
 	result: &mut InstrToBeExec,
 	clint: &ClintCtx,
 ) -> Option<u64> {
-	if read_gpr(state, 17) != sbi_eid::IPI
-		|| read_gpr(state, 16) != sbi_fid_ipi::SEND_IPI
+	if state.read_gpr(17) != sbi_eid::IPI
+		|| state.read_gpr(16) != sbi_fid_ipi::SEND_IPI
 	{
 		return None;
 	}
-	let hart_mask = read_gpr(state, 10); // a0
-	let mask_base = read_gpr(state, 11); // a1
+	let hart_mask = state.read_gpr(10); // a0
+	let mask_base = state.read_gpr(11); // a1
 	if mask_base != 0 {
 		// mask_base 不为 0 时交回 Python 处理。
 		result.exit_reason = exit_reason::ECALL;
@@ -56,12 +62,12 @@ fn try_sbi_ipi_send_ipi(
 		// CLINT 的 MSIP 在该模式下不参与投递.
 		if !clint.states.is_null() {
 			let ts = unsafe { &*clint.states.add(target) };
-			if ts.imsic_m.present != 0 {
-				crate::interrupt::imsic_eip_set(
+			if ts.imsic.m.present != 0 {
+				imsic_eip_set(
 					clint.states as *const HartState,
 					target,
 					0x0000,
-					crate::interrupt::IID_S_IPI,
+					IID_S_IPI,
 				);
 				continue;
 			}
@@ -84,8 +90,8 @@ fn handle_ecall_inline(
 	instr_group: &mut InstrToBeExec,
 	clint: &ClintCtx,
 ) -> u64 {
-	if state.mode != riscv_mode::S {
-		let ecall_cause = match state.mode {
+	if state.exec.mode != riscv_mode::S {
+		let ecall_cause = match state.exec.mode {
 			riscv_mode::U => mcause_val(exc_code::ECALL_UMODE, false),
 			_ => mcause_val(exc_code::ECALL_MMODE, false),
 		};
@@ -120,27 +126,22 @@ fn dispatch_privileged(
 	match func12 {
 		0 => handle_ecall_inline(state, instr, instr_group, clint),
 		1 => {
-			// 调试器服务关闭: 与 Python 引擎的 trap_ebreak 一致, 分发断点异常。
-			if !CFG_HAS_SEMIHOSTING {
-				let ebreak_pc = state.pc;
-				deliver_trap(
-					state,
-					mcause_val(exc_code::BREAKPOINT, false),
-					ebreak_pc,
-				);
-				return 0;
+			// 半主机序列直接处理; 其余 ebreak 投递断点异常, 与 Python 引擎
+			// trap_ebreak 的判定一致.
+			if CFG_HAS_SEMIHOSTING {
+				if let Some(advance) = try_semihosting(state, ctx, state.pc) {
+					return advance;
+				}
 			}
-			// 调试器序列直接处理, 其余情况按 NOP 处理: 没有连接外部调试器。
-			if let Some(advance) = try_semihosting(state, ctx, state.pc) {
-				return advance;
-			}
-			4
+			let ebreak_pc = state.pc;
+			deliver_trap(state, mcause_val(exc_code::BREAKPOINT, false), ebreak_pc);
+			0
 		}
 		0x302 => {
 			// MRET
 			let mpp = (state.mstatus >> 11) & 0x3;
 			let mpie = (state.mstatus >> 7) & 1;
-			state.mode = match mpp {
+			state.exec.mode = match mpp {
 				0 => riscv_mode::U,
 				1 => riscv_mode::S,
 				3 => riscv_mode::M,
@@ -154,24 +155,25 @@ fn dispatch_privileged(
 			state.mstatus |= 1 << 7; // MPIE 置 1
 			state.mstatus &= !(0b11 << 11); // MPP 置 0, 表示 U 模式
 								   // 返回特权级低于 M 时清除 MPRV (RISC-V 特权规范 3.3.2 节)
-			if state.mode != riscv_mode::M {
+			if state.exec.mode != riscv_mode::M {
 				state.mstatus &= !(1 << 17);
 			}
 			state.pc = state.mepc;
-			state.waiting = 0;
+			state.exec.waiting = 0;
 			0
 		}
 		0x102 => {
 			// SRET: 检查特权级; mstatus.TSR=1 时 S 模式执行触发 IllInstr
-			if state.mode < riscv_mode::S
-				|| (state.mode == riscv_mode::S && ((state.mstatus >> 22) & 1) != 0)
+			if state.exec.mode < riscv_mode::S
+				|| (state.exec.mode == riscv_mode::S
+					&& ((state.mstatus >> 22) & 1) != 0)
 			{
 				deliver_illegal_instruction(state, instr as u64);
 				return 0;
 			}
 			let spp = (state.mstatus >> 8) & 1;
 			let spie = (state.mstatus >> 5) & 1;
-			state.mode = if spp == 0 {
+			state.exec.mode = if spp == 0 {
 				riscv_mode::U
 			} else {
 				riscv_mode::S
@@ -186,29 +188,29 @@ fn dispatch_privileged(
 							   // 返回特权级低于 M 时清除 MPRV (RISC-V 特权规范 3.3.2 节)
 			state.mstatus &= !(1 << 17);
 			state.pc = state.sepc;
-			state.waiting = 0;
+			state.exec.waiting = 0;
 			0
 		}
 		0x105 => {
 			// WFI: 等待中断。没有待处理中断时, 循环顶部的检查以
 			// WFI_WAIT 结束本 hart 的执行轮次。
 			let tw = (state.mstatus >> 21) & 1;
-			if tw != 0 && state.mode != riscv_mode::M {
+			if tw != 0 && state.exec.mode != riscv_mode::M {
 				deliver_illegal_instruction(state, instr as u64);
 				return 0;
 			}
 			// wfi_woken 非 0 表示刚被中断从 WFI 唤醒。MRET 返回到 WFI 之后
 			// 的 while 循环, 此时把 WFI 视为 NOP 并推进 PC, 使该轮询循环
 			// 重新判定循环条件。
-			if state.wfi_woken != 0 {
-				state.wfi_woken = 0;
+			if state.exec.wfi_woken != 0 {
+				state.exec.wfi_woken = 0;
 				return 4; // 按 NOP 处理, PC 推进至下一条指令
 			}
 			let pending = state.mip_value() & state.mie;
 			if pending != 0 {
 				return 4;
 			} // 已有待处理中断, 按 NOP 处理
-			state.waiting = 1;
+			state.exec.waiting = 1;
 			4 // 推进 PC 越过 WFI; 等待在循环顶部处理
 		}
 		// SFENCE.VMA: funct7 位于位域 [31:25], 取值 0b0001001, rs2 位于位域 [24:20]。
@@ -218,29 +220,28 @@ fn dispatch_privileged(
 		// 也在此处理, 不产生 IllInstr 陷态。
 		f if (f >> 5) == 0x09 => {
 			// SFENCE.VMA: S 模式在 mstatus.TVM=1 时触发 IllInstr
-			if state.mode == riscv_mode::S && ((state.mstatus >> 20) & 1) != 0 {
+			if state.exec.mode == riscv_mode::S && ((state.mstatus >> 20) & 1) != 0 {
 				deliver_illegal_instruction(state, instr as u64);
 				return 0;
 			}
 			// 刷新全部 TLB 条目, 即 itlb 与 dtlb。
 			// 按 ASID 与 VA 过滤尚未实现, 当前执行全量刷新。
-			for e in state.itlb.iter_mut() {
+			for e in state.tlb.itlb.iter_mut() {
 				e.valid = 0;
 			}
-			for e in state.dtlb.iter_mut() {
+			for e in state.tlb.dtlb.iter_mut() {
 				e.valid = 0;
 			}
 			4
 		}
 		0x5a0 => {
-			for e in state.itlb.iter_mut() {
-				if e.mdid == state.mdid {
-					e.valid = 0;
-				}
-			}
-			for e in state.dtlb.iter_mut() {
-				if e.mdid == state.mdid {
-					e.valid = 0;
+			let mdid = state.exec.mdid;
+			tlb_flush_mdid(&mut state.tlb.itlb, mdid);
+			tlb_flush_mdid(&mut state.tlb.dtlb, mdid);
+			if !ctx.tlb_flush_cnt.is_null() {
+				unsafe {
+					(*ctx.tlb_flush_cnt)
+						.fetch_add(1, std::sync::atomic::Ordering::Release);
 				}
 			}
 			4
@@ -276,20 +277,20 @@ pub fn handle_system(
 			//     0b111: CSRRCI
 			// 为 CsrContext 构造临时的 IrqCtx, 使计时器中断标识
 			// 能够更新 mtimecmp; u64 与 AtomicU64 的内存布局在 x86_64 上相同。
-			let conc_clint = crate::shared::IrqCtx {
-				timer: crate::shared::TimerCtx {
+			let conc_clint = IrqCtx {
+				timer: TimerCtx {
 					base: clint.base,
-					mtime: clint.mtime as *const std::sync::atomic::AtomicU64,
+					mtime: clint.mtime as *const AtomicU64,
 					mtime_frac: std::ptr::null(),
-					mtimecmp: clint.mtimecmp as *const std::sync::atomic::AtomicU64,
+					mtimecmp: clint.mtimecmp as *const AtomicU64,
 					timebase_hz: 0,
 				},
-				harts: crate::shared::HartTable {
-					msip: clint.msip as *const std::sync::atomic::AtomicU8,
+				harts: HartTable {
+					msip: clint.msip as *const AtomicU8,
 					harts_num: clint.harts_num,
-					msip_pending: std::cell::Cell::new(std::ptr::null()),
-					hart_threads: std::cell::Cell::new(std::ptr::null()),
-					hart_states: std::cell::Cell::new(std::ptr::null()),
+					msip_pending: Cell::new(std::ptr::null()),
+					hart_threads: Cell::new(std::ptr::null()),
+					hart_states: Cell::new(std::ptr::null()),
 				},
 			};
 			let mut csr_ctx =
@@ -369,7 +370,7 @@ mod tests {
 	fn sbi_ipi_aia_sets_imsic_mfile() {
 		let mut states = [sender_state(), unsafe { std::mem::zeroed() }];
 		states[1].mhartid = 1;
-		states[1].imsic_m.present = 1;
+		states[1].imsic.m.present = 1;
 		let mut msip = [0u8; 2];
 		let clint = ipi_ctx(&mut msip, &mut states);
 		let mut result: InstrToBeExec = unsafe { std::mem::zeroed() };
@@ -377,7 +378,7 @@ mod tests {
 		let advance = try_sbi_ipi_send_ipi(&mut states[0], 0, &mut result, &clint);
 		assert_eq!(advance, Some(4));
 		assert_eq!(
-			states[1].imsic_m.eip[0].load(Ordering::Acquire) & (1 << 1),
+			states[1].imsic.m.eip[0].load(Ordering::Acquire) & (1 << 1),
 			1 << 1,
 			"目标 M 文件必须置位 IPI identity 1"
 		);

@@ -41,7 +41,12 @@ from pyremu.nexus import (
     instr,
     mem,
 )
-from pyremu.nexus.config import DevAddrRange, DeviceRunConfig
+from pyremu.nexus.config import (
+    DevAddrRange,
+    DevAddrRanges,
+    DeviceRunConfig,
+    VirtIOInfos,
+)
 from pyremu.nexus.engine import (
     HartRunConfig,
     kick_harts,
@@ -68,6 +73,7 @@ from pyremu.nexus.instr.decode import decode_compressed, decode_fields
 from pyremu.nexus.instr.fpu import fp_exec_fma, fp_exec_op
 from pyremu.nexus.interrupt import (
     ClintInfo,
+    ImsicFfiOps,
     InterruptRunConfig,
     PlicInfo,
 )
@@ -105,6 +111,7 @@ __all__ = [
     "decode_fields",
     "DecodedFields",
     "DevAddrRange",
+    "DevAddrRanges",
     "DeviceRunConfig",
     "HartRunConfig",
     "InterruptRunConfig",
@@ -123,6 +130,7 @@ __all__ = [
     "fpu",
     "HartFfiOps",
     "HartState",
+    "ImsicFfiOps",
     "HookContextBuilder",
     "instr",
     "InstrToBeExec",
@@ -156,6 +164,7 @@ __all__ = [
     "TlbFlushCounter",
     "UartInfo",
     "VirtIOInfo",
+    "VirtIOInfos",
     "VirtQueueInfo",
 ]
 

@@ -27,10 +27,23 @@
 #include "tee_host.h"
 
 #define HOST_MDID		  0
-#define MAX_ENCLAVE_SLOTS 257
+#define MAX_ENCLAVE_SLOTS 2048
 
 #define ENCLAVE_PARTITION_SIZE (2ULL << 20)
 #define ENCLAVE_PAGE_SIZE	   4096ULL
+/* 与固件 enclave_types.h 的执行环境尾部和管理器数据保留区一致. */
+#define ENCLAVE_UMODE_STACK_SIZE	   (1ULL << 20)
+#define ENCLAVE_PAYLOAD_TAIL_SIZE	   (ENCLAVE_UMODE_STACK_SIZE + ENCLAVE_PAGE_SIZE)
+#define ENCLAVE_MAN_DATA_RESERVED_SIZE (0x20000ULL)
+
+#ifndef ENCLAVE_POOL_SIZE_BYTES
+#error "tee_ecall_regress 编译须由 Makefile 传入 ENCLAVE_POOL_SIZE_BYTES"
+#endif
+
+/* 内存池容量取自编译期配置 RESERVED_MEM 的 pool 区间; 池内前两个分区为共享
+ * 代码段与辅助管理区, 不参与分配. */
+#define ENCLAVE_POOL_TOTAL_PARTS (ENCLAVE_POOL_SIZE_BYTES / ENCLAVE_PARTITION_SIZE)
+#define ENCLAVE_POOL_RESERVED_PARTS 2ULL
 
 #define MAX_PAYLOADS 64
 #define PATH_MAX_LEN 512
@@ -92,17 +105,23 @@ static const char *run_state_name(int rc) {
 
 static long do_resume(
 	uint64_t enclave_id,
-	uint64_t token
+	uint64_t token,
+	uint64_t *out_exit_code
 ) {
-	/* TEE_IOC_RESUME 为 _IOW, 驱动经 copy_from_user 读取 struct
-	 * tee_enclave_run_args, 内含目标飞地编号、管理令牌与本次最长执行秒数. */
-	struct tee_enclave_run_args args = {
+	/* TEE_IOC_RESUME 为 _IOWR, 驱动经 copy_from_user 读取 struct
+	 * tee_run_args, 并在 exit_code 字段回写载荷退出码. */
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = token,
 		.max_seconds = 0,
+		.exit_code	 = 0,
 	};
+	long rc = host_tee_resume(fd, &args);
 
-	return host_tee_resume(fd, &args);
+	if (rc >= 0 && out_exit_code != NULL) {
+		*out_exit_code = args.exit_code;
+	}
+	return rc;
 }
 
 /* 创建飞地: 载荷与执行参数在此时提交, *enclave_id 接收新编号.
@@ -144,7 +163,7 @@ static long do_get_mem(struct tee_mem_info *info) {
 	return host_tee_get_mem(fd, info);
 }
 
-static long do_enter(const struct tee_enclave_run_args *args) {
+static long do_enter(struct tee_run_args *args) {
 	return host_tee_enter(fd, args);
 }
 
@@ -152,7 +171,7 @@ static long do_enter(const struct tee_enclave_run_args *args) {
  * 调用方仅在返回 TEE_RUN_EXITED 时判定载荷正常跑完.
 */
 static long run_till_norm_done(
-	const struct tee_enclave_run_args *args,
+	struct tee_run_args *args,
 	uint64_t enclave_id
 ) {
 	long rc = do_enter(args);
@@ -164,7 +183,7 @@ static long run_till_norm_done(
 			mod_loader_serve(fd, &g_modules, enclave_id, args->token);
 		}
 		//复用 ENTER 时使用过的同一令牌.
-		rc = do_resume(enclave_id, args->token);
+		rc = do_resume(enclave_id, args->token, &args->exit_code);
 	}
 	return rc;
 }
@@ -233,7 +252,7 @@ static int scan_payloads(
 
 /* suspend-from-host: 宿主以不存在的编号调用 SUSPEND 应被拒绝. */
 static void test_suspend_from_host(void) {
-	struct tee_enclave_token_args args = {
+	struct tee_token_args args = {
 		.enclave_id = 0,
 		.token		= 0,
 	};
@@ -257,15 +276,15 @@ static void test_first_create_boot(void) {
  */
 static void test_resume_validation(void) {
 	// 测试1
-	regress_log("resume-hostmdid", do_resume(HOST_MDID, 0) != 0);
+	regress_log("resume-hostmdid", do_resume(HOST_MDID, 0, NULL) != 0);
 	// 测试2
-	regress_log("resume-out-of-range", do_resume(MAX_ENCLAVE_SLOTS, 0) != 0);
+	regress_log("resume-out-of-range", do_resume(MAX_ENCLAVE_SLOTS, 0, NULL) != 0);
 	// 测试2-增强
 	srand(0x20221222);
 	int all_rejected = 1;
 	for (int i = 0; i < 64; i++) {
 		uint64_t goal = MAX_ENCLAVE_SLOTS + (rand() & 0x7FFF);
-		if (do_resume(goal, 0) == 0) {
+		if (do_resume(goal, 0, NULL) == 0) {
 			all_rejected = 0;
 			break;
 		}
@@ -280,7 +299,7 @@ static void test_resume_validation(void) {
 			all_not_found = 0;
 			break;
 		}
-		if (do_resume(recycled_id, 0) == 0) {
+		if (do_resume(recycled_id, 0, NULL) == 0) {
 			all_not_found = 0;
 			break;
 		}
@@ -385,12 +404,15 @@ static void test_token_validation(
 	}
 
 	regress_log("token-shutdown-rejected", do_shutdown(id, wrong_token) == -EACCES);
-	regress_log("token-resume-rejected", do_resume(id, wrong_token) == -EACCES);
+	regress_log(
+		"token-resume-rejected", do_resume(id, wrong_token, NULL) == -EACCES
+	);
 
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = id,
 		.token		 = wrong_token,
 		.max_seconds = 0,
+		.exit_code	 = 0,
 	};
 	regress_log("token-enter-rejected", do_enter(&args) == -EACCES);
 	free(bytes);
@@ -420,15 +442,16 @@ static void exec_payload_expect(
 		return;
 	}
 
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = 0,
 		.max_seconds = 0,
+		.exit_code	 = 0,
 	};
 
 	long rc = run_till_norm_done(&args, enclave_id);
 
-	/* 低 32 位运行状态与高 32 位退出码. */
+	/* 运行状态由 ioctl 返回值给出, 退出码在 args.exit_code. */
 	int run_state;
 	const char *term;
 	char term_buf[64];
@@ -441,23 +464,23 @@ static void exec_payload_expect(
 		if (run_state == TEE_RUN_EXITED_ERR) {
 			snprintf(
 				term_buf, sizeof(term_buf), "exited-err code=%llu",
-				(unsigned long long)TEE_EXIT_CODE(rc)
+				(unsigned long long)args.exit_code
 			);
 			term = term_buf;
 		}
 	}
 
-	if (run_state == TEE_RUN_SUSPENDED) {
+	if (rc < 0 || run_state == TEE_RUN_SUSPENDED) {
 		do_shutdown(enclave_id, 0);
 	}
 
 	char label[PATH_MAX_LEN];
 	int ok;
 
-	// 预期失败的用例以“载荷已运行且未正常退出”为通过条件, 用于 OOM 等受控
-	// 失败. 调用期失败 (rc < 0) 不在此列.
+	// 预期失败的用例以“载荷自行以非 0 退出码终止”为通过条件, 用于 OOM 等
+	// 受控失败. 调用期失败 (rc < 0) 与非 0 退出码均须显式检查.
 	if (expect_fail) {
-		ok = (rc >= 0 && run_state != TEE_RUN_EXITED);
+		ok = (rc >= 0 && run_state == TEE_RUN_EXITED_ERR && args.exit_code != 0);
 	} else {
 		ok = (run_state == TEE_RUN_EXITED);
 	}
@@ -489,10 +512,11 @@ static void exec_payload_bytes(
 		regress_log(label_prefix, 0);
 		return;
 	}
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = 0,
 		.max_seconds = 0,
+		.exit_code	 = 0,
 	};
 
 	long rc = run_till_norm_done(&args, enclave_id);
@@ -509,13 +533,13 @@ static void exec_payload_bytes(
 		if (run_state == TEE_RUN_EXITED_ERR) {
 			snprintf(
 				term_buf, sizeof(term_buf), "exited-err code=%llu",
-				(unsigned long long)TEE_EXIT_CODE(rc)
+				(unsigned long long)args.exit_code
 			);
 			term = term_buf;
 		}
 	}
 
-	if (run_state == TEE_RUN_SUSPENDED) {
+	if (rc < 0 || run_state == TEE_RUN_SUSPENDED) {
 		do_shutdown(enclave_id, 0);
 	}
 
@@ -594,19 +618,50 @@ static void test_malloc_churn(const char *path) {
 	exec_payload(path, "malloc_churn-p2", 6, argv_par2);
 }
 
+/* 把 stress_ng 的 --vm-bytes 写法换算为字节数, 支持 K/M/G 后缀. */
+static uint64_t stress_vm_bytes(const char *text) {
+	char *end	   = NULL;
+	uint64_t value = strtoull(text, &end, 10);
+
+	if (end != NULL && end != text) {
+		switch (*end) {
+		case 'K':
+		case 'k':
+			value <<= 10;
+			break;
+		case 'M':
+		case 'm':
+			value <<= 20;
+			break;
+		case 'G':
+		case 'g':
+			value <<= 30;
+			break;
+		default:
+			break;
+		}
+	}
+	return value;
+}
+
+/* 档位的映射分区数超过编译期内存池可用分区数时, 预期以资源耗尽失败.
+ * 管理器与被授予的数据分区另占分区, 测试应避开与池容量的紧邻边界. */
+static int stress_tier_expect_fail(const char *vm_bytes) {
+	uint64_t bytes	= stress_vm_bytes(vm_bytes);
+	uint64_t blocks = (bytes + ENCLAVE_PARTITION_SIZE - 1) / ENCLAVE_PARTITION_SIZE;
+	uint64_t usable = ENCLAVE_POOL_TOTAL_PARTS - ENCLAVE_POOL_RESERVED_PARTS;
+
+	return blocks > usable;
+}
+
 static const struct {
 	const char *vm_bytes;
 	const char *timeout;
 	const char *label;
-	int expect_fail;
 } STRESS_VM_TIERS[] = {
-	{"256M", "3s", "stress_ng 256M", 0},
-	{"512M", "3s", "stress_ng 512M", 0},
-	/* 超出飞地可用内存 (约 2.20 GiB) 的档位: 预期 mmap 失败并以非 0 退出, 作为
-	 * OOM 路径的受控失败用例, 排在最后且不参与正常退出判定. 1G 与 2G 都小于
-	 * 可用内存, 会正常退出, 不能再当作预期失败的档位. */
-	{"3G", "1s", "stress_ng 3G (expect OOM)", 1},
-	{"4G", "1s", "stress_ng 4G (expect OOM)", 1},
+	{"256M", "3s", "stress_ng 256M"},
+	{"512M", "3s", "stress_ng 512M"},
+	{"3G", "1s", "stress_ng 3G"},
 };
 
 /* 逐个载荷加载并判定终止形态. */
@@ -636,14 +691,24 @@ static void test_load_payload(const char *path) {
 	 * ("unrecognised option" 与 "no stress workers invoked"). 此处按内存档位
 	 * 逐档驱动, 入参形态与 bsp/eval-suites/fn_apps/Makefile 的 check 目标一致.
 	 *
-	 * 正常档位加 --vm-keep: 运行时的 munmap 只解除页表映射, 物理分区随飞地
+	 * 可容纳档位加 --vm-keep: 运行时的 munmap 只解除页表映射, 物理分区随飞地
 	 * 终止一并回收, 反复 mmap/munmap 会在数轮之内占满内存池. 保持映射后每轮
-	 * 只重复触碰同一段缓冲区. OOM 档位不加, 依靠反复分配耗尽内存池. */
+	 * 只重复触碰同一段缓冲区. 超出池容量的档位不加 --vm-keep, 依靠反复分配
+	 * 耗尽内存池. */
 	if (strcmp(base_name, "stress_ng") == 0) {
 		for (t = 0; t < sizeof(STRESS_VM_TIERS) / sizeof(STRESS_VM_TIERS[0]); t++) {
 			char *argv_stress[9];
+			char label[PATH_MAX_LEN];
 			int stress_argc = 0;
+			int expect_fail = stress_tier_expect_fail(STRESS_VM_TIERS[t].vm_bytes);
 
+			if (expect_fail) {
+				snprintf(
+					label, sizeof(label), "%s (expect OOM)", STRESS_VM_TIERS[t].label
+				);
+			} else {
+				snprintf(label, sizeof(label), "%s", STRESS_VM_TIERS[t].label);
+			}
 			argv_stress[stress_argc++] = "stress_ng";
 			argv_stress[stress_argc++] = "--vm";
 			argv_stress[stress_argc++] = "1";
@@ -653,13 +718,10 @@ static void test_load_payload(const char *path) {
 			argv_stress[stress_argc++] = (char *)STRESS_VM_TIERS[t].timeout;
 			/* OOM 之后不再派生子进程, 使失败在本次运行内收敛. */
 			argv_stress[stress_argc++] = "--oomable";
-			if (!STRESS_VM_TIERS[t].expect_fail) {
+			if (!expect_fail) {
 				argv_stress[stress_argc++] = "--vm-keep";
 			}
-			exec_payload_expect(
-				path, STRESS_VM_TIERS[t].label, stress_argc, argv_stress,
-				STRESS_VM_TIERS[t].expect_fail
-			);
+			exec_payload_expect(path, label, stress_argc, argv_stress, expect_fail);
 		}
 		return;
 	}
@@ -697,9 +759,34 @@ static uint64_t round_up(
 	return (value + size - 1) / size * size;
 }
 
-static uint64_t enter_partitions(uint64_t payload_size) {
-	uint64_t total_span = round_up(payload_size, ENCLAVE_PAGE_SIZE);
-	return round_up(total_span, ENCLAVE_PARTITION_SIZE) / ENCLAVE_PARTITION_SIZE + 1;
+/* CREATE 为载荷暂存另行授予的分区数.
+ *
+ * 基础布局下, 载荷放得进数据分区预留区之后、argv 页之前的空间时不另占分区;
+ * 放不下时另授 ceil(载荷字节数 / 2 MiB) 个数据类分区. 管理器代码分区与数据
+ * 分区由 man_parts 给出; 当前配置中代码分区为 1 个. */
+static uint64_t enter_partitions(
+	uint64_t payload_size,
+	uint64_t man_parts
+) {
+	uint64_t data_span;
+	uint64_t capacity;
+	uint64_t inline_bytes;
+
+	if (payload_size == 0 || man_parts <= 1) {
+		return 0;
+	}
+	data_span	 = (man_parts - 1) * ENCLAVE_PARTITION_SIZE;
+	inline_bytes = round_up(
+		ENCLAVE_MAN_DATA_RESERVED_SIZE + ENCLAVE_PAYLOAD_TAIL_SIZE, ENCLAVE_PAGE_SIZE
+	);
+	capacity = data_span > inline_bytes ? data_span - inline_bytes : 0;
+	if (payload_size <= capacity) {
+		return 0;
+	}
+	return round_up(
+			   round_up(payload_size, ENCLAVE_PAGE_SIZE), ENCLAVE_PARTITION_SIZE
+		   ) /
+		   ENCLAVE_PARTITION_SIZE;
 }
 
 /* 实测 CREATE 为管理器分区占用的数量: 以零载荷创建并比对前后的空闲分区.
@@ -799,15 +886,15 @@ static void test_mem_pool(
 			break;
 		}
 
-		uint64_t need		= enter_partitions((uint64_t)size);
+		uint64_t need		= enter_partitions((uint64_t)size, man_parts);
 		uint64_t total_need = need + man_parts;
 		struct tee_mem_info cur;
 		long got	   = do_get_mem(&cur);
 		long create_rc = do_create(0, payload, size, 0, NULL, &id);
 		if (create_rc != 0) {
 			// 池耗尽时 CREATE 返回 -ENOMEM; 拒绝次数反映池满之后的 CREATE 规模.
-			// 管理器分区与载荷分区都必须落在同一段连续空闲区间内, 故以
-			// max_contiguous 判定是否存在足够空间, 而不是只看空闲分区总数.
+			// 管理器分区段须落在同一段连续空闲区间内, 载荷暂存另需连续分区;
+			// 以 max_contiguous 判定是否存在足够空间, 而不是只看空闲分区总数.
 			if (got == 0 &&
 				create_rc == -ENOMEM &&
 				cur.max_contiguous >= total_need) {
@@ -833,10 +920,11 @@ static void test_mem_pool(
 		consec_fail = 0;
 
 		// ENTER 使飞地运行填充载荷, 并保持在线占用分区.
-		struct tee_enclave_run_args args = {
+		struct tee_run_args args = {
 			.enclave_id	 = id,
 			.token		 = 0,
 			.max_seconds = 0,
+			.exit_code	 = 0,
 		};
 		long enter_rc = do_enter(&args);
 
@@ -844,7 +932,7 @@ static void test_mem_pool(
 			if (!is_fill_err_exit) {
 				fprintf(
 					stderr, "fill payload '%s' exited with error code=%llu\n", path,
-					(unsigned long long)TEE_EXIT_CODE(enter_rc)
+					(unsigned long long)args.exit_code
 				);
 			}
 			is_fill_err_exit = 1;

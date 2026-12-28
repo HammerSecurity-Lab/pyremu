@@ -23,7 +23,7 @@ attest 模块验签通过的令牌”为前提, 这一前提尚未落地.
 
 ## 现状与限制
 
-- ABI: `struct tee_create_args.token` 与 `struct tee_enclave_token_args.token`
+- ABI: `struct tee_create_args.token` 与 `struct tee_token_args.token`
   均为 64 位; SBI 一次至多传 6 个 64 位参数, 32 字节令牌不能直接放进寄存器.
 - 固件: `mgmt_token` 为 u64, 比较在槽位锁内完成.
 - 工具: 全部传 0, 固件无法据此区分调用者.

@@ -12,6 +12,7 @@ from typing import Any, TYPE_CHECKING
 import yaml
 
 from pyremu import configs_gen
+from pyremu.basic_types import IntPair
 from pyremu.check_configs import (
     AddrSpaceKind,
     check_limits,
@@ -34,6 +35,10 @@ from pyremu.utils.cast import cast_int, cast_str
 
 if TYPE_CHECKING:
     from pyremu.utils.dev_tree.passes.walk_dts import ChipDt
+
+ReservedMemoryRange = IntPair
+ReservedMemoryRanges = list[ReservedMemoryRange]
+DevAddrSpaces = tuple[DevAddrSpace, ...]
 
 
 @dataclass(slots=True)
@@ -69,19 +74,24 @@ class PlatformConfig:
 
     # DTB /reserved-memory no-map 区域列表.
     # 默认值经 mk/memory-defs.mk 生成 pyremu/configs_gen.py 注入.
-    reserved_memory_ranges: list[tuple[int, int]] | None = None
+    reserved_memory_ranges: ReservedMemoryRanges | None = None
     periph: PeripheralConfig = field(default_factory=PeripheralConfig)
 
     @staticmethod
-    def default_reserved_memory_ranges() -> list[tuple[int, int]]:
+    def default_reserved_memory_ranges() -> ReservedMemoryRanges:
         """平台默认保留的固件映像区与飞地内存池."""
         return [
-            (
-                configs_gen.FW_RESERVED_MEM_BASE,
-                configs_gen.FW_RESERVED_MEM_SIZE,
-            ),
-            (configs_gen.RESERVED_MEM_BASE, configs_gen.RESERVED_MEM_SIZE),
+            (base, size)
+            for base, size, _name, _purpose in configs_gen.RESERVED_MEM
         ]
+
+    @staticmethod
+    def default_firmware_reserved_range() -> ReservedMemoryRange:
+        """返回平台默认的固件保留区基址与字节数."""
+        for base, size, _name, purpose in configs_gen.RESERVED_MEM:
+            if purpose == "firmware":
+                return base, size
+        raise ValueError("RESERVED_MEM 未声明 firmware 保留区")
 
     def __post_init__(self) -> None:
         """编译期 AIA 开关: PYREMU_AIA=1 时强制启用 IMSIC+APLIC.
@@ -141,7 +151,7 @@ class PlatformConfig:
             harts_num=self.harts_num,
         )
 
-    def addr_spaces(self) -> tuple[DevAddrSpace, ...]:
+    def addr_spaces(self) -> DevAddrSpaces:
         """返回当前配置的完整设备地址空间集合, 按基址升序排列."""
         spaces: list[DevAddrSpace] = [
             DevAddrSpace(
@@ -169,6 +179,34 @@ class PlatformConfig:
             space = spec.addr_space(self)
             if space is not None:
                 spaces.append(space)
+        for index, item in enumerate(self.periph.extra_uarts, start=1):
+            if not item.base:
+                continue
+            name = item.name or f"uart{index}"
+            spaces.append(
+                DevAddrSpace(
+                    name=name,
+                    kind=AddrSpaceKind.PLATFORM_MMIO,
+                    base_addr=item.base,
+                    size=0x1000,
+                    owner="uart",
+                    attrs=DevAddrAttrs(),
+                )
+            )
+        for index, item in enumerate(self.periph.extra_virtio_blks, start=1):
+            if not item.base:
+                continue
+            name = item.name or f"virtio_blk{index}"
+            spaces.append(
+                DevAddrSpace(
+                    name=name,
+                    kind=AddrSpaceKind.PLATFORM_MMIO,
+                    base_addr=item.base,
+                    size=0x200,
+                    owner="virtio_blk",
+                    attrs=DevAddrAttrs(),
+                )
+            )
         spaces.extend(
             self._slot_addr_space(slot)
             for slot in self.periph.slots
@@ -311,7 +349,7 @@ class PlatformConfig:
         )
         if not isinstance(raw_ranges, (list, tuple)):
             raise ValueError("reserved_memory_ranges 须为序列")
-        reserved_ranges: list[tuple[int, int]] = []
+        reserved_ranges: ReservedMemoryRanges = []
         for entry in raw_ranges:
             if not isinstance(entry, (list, tuple)) or len(entry) != 2:
                 raise ValueError("reserved_memory_ranges 的每项须为二元组")

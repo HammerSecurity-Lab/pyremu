@@ -1,8 +1,9 @@
 #!/usr/bin/env sh
 # 构建脚本共用的编译工具链检查.
 #
-# 由 bsp/build-*.sh 以 `. bsp/toolchain.sh` 引入; 调用方按所选工具链调用
-# 对应的检查函数. 本文件只做检查, 不修改调用方的编译参数.
+# 由 bsp/build-*.sh 与 bsp/setup-rootfs/debootstrap/local-build.sh 以
+# `. bsp/toolchain.sh` 引入; 调用方按所选工具链调用对应的检查函数.
+# 本文件只做检查, 不修改调用方的编译参数.
 
 CUSTOM_LLVM_BIN="${CUSTOM_LLVM_BIN:-/opt/custom-llvm/bin}"
 
@@ -22,6 +23,15 @@ require_cross_prefix() {
 	local prefix="$1"
 	command -v "${prefix}gcc" >/dev/null 2>&1 ||
 		die "缺少 ${prefix}gcc; 用 CROSS_COMPILE 指定工具链前缀"
+}
+
+compiler_matches_version() {
+	local compiler="$1" version="$2"
+	if ! command -v "${compiler}" >/dev/null 2>&1 &&
+		[ ! -x "${compiler}" ]; then
+		return 1
+	fi
+	[ "$("${compiler}" --version 2>/dev/null | head -n 1)" = "${version}" ]
 }
 
 check_llvm_bindir() {

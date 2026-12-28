@@ -11,20 +11,31 @@ from dataclasses import asdict
 
 from pyremu.peripheral.model.primitives import (
     Event,
+    Events,
     MemoryField,
+    MemoryFields,
     MemoryFieldState,
+    MemoryFieldStates,
     Register,
     RegisterField,
     RegisterFieldMap,
+    RegisterFieldMaps,
+    RegisterFields,
     RegisterFieldState,
+    Registers,
     Switch,
+    Switches,
     Update,
+    Updates,
 )
 from pyremu.utils.file_ops import (
     ACCESS_MODES,
     ACCESS_READ_ONLY,
     ACCESS_WRITE_ONLY,
 )
+
+ModelItem = Register | RegisterField | Switch | Update | Event | MemoryField
+ModelItems = tuple[ModelItem, ...]
 
 
 class ModelValidationError(ValueError):
@@ -41,35 +52,35 @@ class PeripheralModel:
     name = ""
     description = ""
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         """返回模型定义的寄存器."""
         return ()
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         """返回模型定义的寄存器位域."""
         return ()
 
-    def field_maps(self) -> tuple[RegisterFieldMap, ...]:
+    def field_maps(self) -> RegisterFieldMaps:
         """返回模型定义的字段取值映射."""
         return ()
 
-    def switches(self) -> tuple[Switch, ...]:
+    def switches(self) -> Switches:
         """返回模型定义的开关."""
         return ()
 
-    def updates(self) -> tuple[Update, ...]:
+    def updates(self) -> Updates:
         """返回模型定义的更新规则."""
         return ()
 
-    def events(self) -> tuple[Event, ...]:
+    def events(self) -> Events:
         """返回模型定义的事件."""
         return ()
 
-    def memory_fields(self) -> tuple[MemoryField, ...]:
+    def memory_fields(self) -> MemoryFields:
         """返回模型定义的内存字段."""
         return ()
 
-    def memory_field_states(self) -> tuple[MemoryFieldState, ...]:
+    def memory_field_states(self) -> MemoryFieldStates:
         """返回模型定义的内存字段状态."""
         return ()
 
@@ -172,10 +183,7 @@ class ModelValidator:
 
     def _collect_unique(
         self,
-        items: tuple[
-            Register | RegisterField | Switch | Update | Event | MemoryField,
-            ...,
-        ],
+        items: ModelItems,
         kind: str,
     ) -> None:
         seen: set[str] = set()
@@ -197,7 +205,7 @@ class ModelValidator:
 
     def _validate_registers(
         self,
-        registers: tuple[Register, ...],
+        registers: Registers,
     ) -> None:
         self._collect_unique(tuple(registers), "寄存器")
         for register in registers:
@@ -256,7 +264,7 @@ class ModelValidator:
 
     def _check_field_spans(
         self,
-        fields: tuple[RegisterField, ...],
+        fields: RegisterFields,
     ) -> None:
         for register in self._registers.values():
             owned = sorted(
@@ -296,7 +304,7 @@ class ModelValidator:
 
     def _validate_fields(
         self,
-        fields: tuple[RegisterField, ...],
+        fields: RegisterFields,
     ) -> None:
         self._collect_unique(tuple(fields), "字段")
         for field in fields:
@@ -331,7 +339,7 @@ class ModelValidator:
 
     def _validate_field_maps(
         self,
-        field_maps: tuple[RegisterFieldMap, ...],
+        field_maps: RegisterFieldMaps,
     ) -> None:
         seen_fields: set[str] = set()
         for field_map in field_maps:
@@ -385,7 +393,7 @@ class ModelValidator:
 
     def _validate_switches(
         self,
-        switches: tuple[Switch, ...],
+        switches: Switches,
     ) -> None:
         self._collect_unique(tuple(switches), "开关")
         for switch in switches:
@@ -395,7 +403,7 @@ class ModelValidator:
 
     def _validate_updates(
         self,
-        updates: tuple[Update, ...],
+        updates: Updates,
     ) -> None:
         self._collect_unique(tuple(updates), "更新规则")
         for update in updates:
@@ -416,7 +424,7 @@ class ModelValidator:
 
     def _validate_events(
         self,
-        events: tuple[Event, ...],
+        events: Events,
     ) -> None:
         self._collect_unique(tuple(events), "事件")
         for event in events:
@@ -430,8 +438,8 @@ class ModelValidator:
 
     def _validate_memory_fields(
         self,
-        memory_fields: tuple[MemoryField, ...],
-        memory_states: tuple[MemoryFieldState, ...],
+        memory_fields: MemoryFields,
+        memory_states: MemoryFieldStates,
     ) -> None:
         self._collect_unique(tuple(memory_fields), "内存字段")
         for memory_field in memory_fields:

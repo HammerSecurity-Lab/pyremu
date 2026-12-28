@@ -2,6 +2,7 @@
 
 from enum import Enum
 
+from pyremu.basic_types import IntPair
 from pyremu.disasm.regname import gpr_name
 from pyremu.utils.mask import sext, sext12
 
@@ -235,7 +236,7 @@ def parse_compressed(instr: int) -> bool:
     return (instr & 0x3) != 3
 
 
-def decode_c_sdsp(half: int) -> tuple[int, int] | None:
+def decode_c_sdsp(half: int) -> IntPair | None:
     """If *half* is ``c.sdsp rs2, uimm(sp)``, return ``(rs2, uimm)``; else None.
 
     C.SDSP encoding (C2 quadrant, RV64 only):
@@ -256,7 +257,7 @@ def decode_c_sdsp(half: int) -> tuple[int, int] | None:
     return rs2, uimm
 
 
-def decode_sd_sp(instr: int) -> tuple[int, int] | None:
+def decode_sd_sp(instr: int) -> IntPair | None:
     """If *instr* is ``sd rs2, imm(sp)``, return ``(rs2, imm)``; else None.
 
     S-type encoding:

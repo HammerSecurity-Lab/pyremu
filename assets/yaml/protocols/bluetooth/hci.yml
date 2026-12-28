@@ -5,6 +5,10 @@ container: [hci]
 min_size: 1
 fields:
   - {name: packet_type, size: 1}
+  - {name: opcode, size: 2, when: "packet_type == 1"}
+  - {name: parameter_length, size: 1, when: "packet_type == 1"}
+  - {name: event_code, size: 1, when: "packet_type == 4"}
+  - {name: event_length, size: 1, when: "packet_type == 4"}
   - name: handle_flags
     size: 2
     internal: true
@@ -14,9 +18,26 @@ fields:
       - {name: pb, bits: 2, key: pb}
       - {name: bc, bits: 2, key: bc}
   - {name: data_length, size: 2, when: "packet_type == 2"}
+computed:
+  - {name: body_offset, value: "cursor"}
+  - {name: body_length, value: "max(frame_length - cursor, 0)"}
+  - name: payload_offset
+    value: "cursor"
+    when: "packet_type == 2"
+  - name: payload_length
+    value: "min(data_length, max(frame_length - cursor, 0))"
+    when: "packet_type == 2"
 next:
   field: packet_type
   map:
     2: l2cap
 derived:
-  - {field: data_length, value: "max(frame_length - start - 5, 0)"}
+  - field: parameter_length
+    value: "max(frame_length - start - 4, 0)"
+    when: "packet_type == 1"
+  - field: event_length
+    value: "max(frame_length - start - 3, 0)"
+    when: "packet_type == 4"
+  - field: data_length
+    value: "max(frame_length - start - 5, 0)"
+    when: "packet_type == 2"

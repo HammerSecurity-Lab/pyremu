@@ -30,6 +30,15 @@ class TxOps:
         with self._tx_drain_lock:
             self._drain_tx_logs_locked()
 
+    def wait_tx_log_drained(self, timeout: float) -> bool:
+        """等待日志消费者追平当前写入位置."""
+        target = self._tx.wr.value
+        with self._tx_drain_lock:
+            return self._tx_drain_lock.wait_for(
+                lambda: self._tx_log_rd == target,
+                timeout,
+            )
+
     def _drain_tx_logs_locked(self) -> None:
         """drain_tx_logs 的锁内实现."""
         if self._uart is None:
@@ -45,10 +54,11 @@ class TxOps:
         uart = self._uart
         for _ in range(pending):
             hid, byte = self._tx.entry(rd)
-            uart.consume_tx_byte(hid, byte)
+            uart.consume_tx_byte(hid, byte, flush=False)
             rd = mask32(rd + 1)
         self._tx_log_rd = rd
         uart.flush_tx_pending()
+        self._tx_drain_lock.notify_all()
 
     def start_tx_archive_thread(self) -> None:
         """启动发送归档线程: 事件驱动地把发送缓冲区写入 hart 日志."""
@@ -93,6 +103,7 @@ class TxOps:
             if ready:
                 self._drain_notify_fd(notify_fd)
             self.drain_tx_logs()
+            self._refresh_terminal_size()
 
     def start_tx_drain_thread(self) -> None:
         """启动发送排空线程: 阻塞等待通知后把发送条目交给 UART."""

@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from pyremu.proto_diff.endpoint import Endpoint
+from pyremu.basic_types import BytesValues
 from pyremu.proto_diff.protocols.ble.tunnel import (
     build_frame,
-    ETH_HEADER_LEN,
-    HCI_TUNNEL_ETHERTYPE,
+    tunnel_payload,
+)
+from pyremu.proto_diff.types import (
+    Endpoint,
 )
 from pyremu.sock.net_link import NetLink
-from pyremu.utils.type_aux.byte_seq import read_be16
 
 
 @dataclass(frozen=True)
@@ -20,7 +21,7 @@ class TunnelEndpointConfig:
 
     src_mac: bytes
     dst_mac: bytes
-    send_packets: tuple[bytes, ...] = ()
+    send_packets: BytesValues = ()
     expect: int = 0
     timeout_s: float = 2.0
     echo_acl: bool = False
@@ -59,12 +60,3 @@ class TunnelEndpoint(Endpoint):
                     src_mac=frame[0:6],
                 )
             )
-
-
-def tunnel_payload(frame: bytes) -> bytes | None:
-    """从隧道帧取出 HCI 报文; 非隧道帧返回 ``None``."""
-    if len(frame) < ETH_HEADER_LEN:
-        return None
-    if read_be16(frame, 12) != HCI_TUNNEL_ETHERTYPE:
-        return None
-    return frame[ETH_HEADER_LEN:]

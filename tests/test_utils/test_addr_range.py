@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
-from pyremu.basic_types import AddrRange
+import pytest
+
+from pyremu.basic_types import AddrRange, AddrRangeSet
 
 
 def test_contains_ranges_accepts_all_ranges_inside() -> None:
@@ -38,3 +40,41 @@ def test_find_free_base_aligns_and_skips_occupied_ranges() -> None:
     assert target.find_free_base(0x800, placed, 0x2800) == 0x1800
     assert target.find_free_base(0x800, placed, 0x1800) is None
     assert target.find_free_base(0x1000, placed, 0x3000) is None
+
+
+def test_addr_range_set_merges_and_sorts() -> None:
+    ranges = AddrRangeSet(
+        [
+            AddrRange(0x3000, 0x100),
+            AddrRange(0x1000, 0x100),
+            AddrRange(0x1100, 0x100),
+            AddrRange(0x1200, 0x100),
+            AddrRange(0, 0),
+        ]
+    )
+    assert [(item.base_addr, item.size) for item in ranges] == [
+        (0x1000, 0x300),
+        (0x3000, 0x100),
+    ]
+    assert len(ranges) == 2
+    assert ranges.size == 0x400
+
+
+@pytest.mark.parametrize(
+    ("addr", "expected"),
+    [
+        (0x0FFF, False),
+        (0x1000, True),
+        (0x12FF, True),
+        (0x1300, False),
+        (0x30FF, True),
+        (0x3100, False),
+    ],
+)
+def test_addr_range_set_contains_boundaries(
+    addr: int,
+    expected: bool,
+) -> None:
+    ranges = AddrRangeSet([AddrRange(0x1000, 0x300), AddrRange(0x3000, 0x100)])
+    assert ranges.contains(addr) is expected
+    assert (addr in ranges) is expected

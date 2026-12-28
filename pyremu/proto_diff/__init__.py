@@ -6,21 +6,25 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.compare import compare, DiffReport, Mismatch
+from pyremu.proto_diff.differential.compare import compare, DiffReport, Mismatch
 from pyremu.proto_diff.event_log import (
     EventLog,
     EventLogWriter,
     FrameRecord,
-    Patch,
     read_log,
 )
-from pyremu.proto_diff.frame_link import FrameLink, FrameSchedule
-from pyremu.proto_diff.frame_link.semantics import (
+from pyremu.proto_diff.link import FrameLink, FrameSchedule
+from pyremu.proto_diff.ops import (
+    Patch,
+)
+from pyremu.proto_diff.semantics import (
     FeedbackKind,
     SemanticFeedback,
     SemanticTraceNormalizer,
 )
-from pyremu.proto_diff.trace import normalize, ProtocolTrace
+from pyremu.proto_diff.types import (
+    ProtocolTrace,
+)
 
 __all__ = [
     "DiffReport",
@@ -33,6 +37,9 @@ __all__ = [
     "Mismatch",
     "Patch",
     "ProtocolTrace",
+    "ResponseFlow",
+    "ResponseFlowReport",
+    "ResponseStep",
     "SemanticFeedback",
     "SemanticTraceNormalizer",
     "compare",

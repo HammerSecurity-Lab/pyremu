@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from pyremu.basic_types import IntPair, IntTriple
 from pyremu.memory.consts import (
     PAGE_SHIFT,
     PAGE_SIZE,
@@ -26,6 +27,11 @@ from pyremu.utils.mask import mask64
 # 缺 A/D 时的处置: 入参为页表项地址、页表项原值与是否写访问, 返回生效的页表项
 # 原值; 返回 None 表示本次访问按缺页处理, 页表项保持不变.
 AdUpdate = Callable[[int, int, bool], int | None]
+LeafEntry = IntPair
+LeafTranslation = tuple[bool, int, int, int]
+WalkResult = tuple[bool, int, int, int]
+TranslationResult = tuple[bool, int, int]
+PteRead = IntTriple
 
 
 @dataclass(frozen=True)
@@ -129,9 +135,9 @@ class Sv39Walker:
         gpa_pte: int,
         pte_addr: int,
         raw: int,
-        leaf: tuple[int, int],
+        leaf: LeafEntry,
         page_size: int,
-    ) -> tuple:
+    ) -> LeafTranslation:
         """叶子页表项的 A/D 处置与翻译结果; A/D 要求不满足时给出失败."""
         effective = self._apply_ad(gpa_pte, pte_addr, raw)
         if effective is None:
@@ -167,7 +173,7 @@ class Sv39Walker:
         """提取 PTE 的权限标志位 (R|W|X|U)."""
         return pte.raw & (PTE_R | PTE_W | PTE_X | PTE_U)
 
-    def _leaf_fields(self, raw: int) -> tuple[int, int] | None:
+    def _leaf_fields(self, raw: int) -> LeafEntry | None:
         """取叶子页表项的 (PPN, 权限位); 不是合法叶子项时返回 None."""
         if self._pte_reserved_violated(raw):
             return None
@@ -183,7 +189,7 @@ class Sv39Walker:
         pte = PTE.from_int(raw)
         return pte.ppn if pte.v and not (pte.r or pte.w or pte.x) else None
 
-    def _level1_leaf(self, raw: int, va: int) -> tuple[int, int] | None:
+    def _level1_leaf(self, raw: int, va: int) -> LeafEntry | None:
         """返回根页表中 1 GiB 叶子项的 (PPN, 权限位); 非叶子项时返回 None.
 
         1 GiB 超级页要求 PPN[1:0] 为 0, 否则该页表项无效.
@@ -194,7 +200,7 @@ class Sv39Walker:
         ppn = (got[0] & 0xFFFF_FFFF_FFFC_0000) | ((va >> 12) & 0x3FFFF)
         return ppn, got[1]
 
-    def _level2_leaf(self, raw: int, va: int) -> tuple[int, int] | None:
+    def _level2_leaf(self, raw: int, va: int) -> LeafEntry | None:
         """返回二级页表中 2 MiB 叶子项的 (PPN, 权限位); 非叶子项时返回 None.
 
         2 MiB 超级页要求 PPN[0] 为 0, 否则该页表项无效.
@@ -214,13 +220,13 @@ class Sv39Walker:
         self,
         table_addr: int,
         index: int,
-    ) -> tuple[int, int, int]:
+    ) -> PteRead:
         """读取一级页表中的页表项, 返回 (页表项地址, 物理地址, 原始值)."""
         gpa_pte = table_addr + index * 8
         pte_addr = self._translate_pte_addr(gpa_pte)
         return gpa_pte, pte_addr, self._read_pte(pte_addr)
 
-    def walk(self, root_ppn: int, va: int) -> tuple:
+    def walk(self, root_ppn: int, va: int) -> WalkResult:
         """Sv39 三级页表遍历.
 
         Args:
@@ -267,7 +273,7 @@ class Sv39Walker:
             return False, 0, 0, 0
         return self._leaf_translation(gpa_pte, pte_addr, raw, leaf, PAGE_SIZE)
 
-    def translate(self, va: int, satp_val: int) -> tuple:
+    def translate(self, va: int, satp_val: int) -> TranslationResult:
         """根据 satp 配置把虚拟地址翻译为物理地址.
 
         当前仅支持 Bare (直接等同物理地址) 和 Sv39.
@@ -301,7 +307,7 @@ def sv39_walk(
     mem_read_phy: Callable[[int, int], bytes],
     mem_write_phy: Callable[[int, bytes], None] | None = None,
     access: PageWalkAccess = PageWalkAccess(),
-) -> tuple:
+) -> WalkResult:
     """执行一次 Sv39 页表遍历; 参数同 Sv39Walker.walk."""
     return Sv39Walker(
         mem_read_phy,
@@ -316,7 +322,7 @@ def translate_va(
     mem_read_phy: Callable[[int, int], bytes],
     mem_write_phy: Callable[[int, bytes], None] | None = None,
     access: PageWalkAccess = PageWalkAccess(),
-) -> tuple:
+) -> TranslationResult:
     """按 satp 配置翻译虚拟地址; 参数同 Sv39Walker.translate."""
     return Sv39Walker(
         mem_read_phy,

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""tools.run.perf_profile 的调用栈解析、火焰图与测量汇总."""
+"""tools.profile.perf 的调用栈解析、火焰图与测量汇总."""
 
 from collections import Counter
 import xml.etree.ElementTree as ET
 
-from tools.run import perf_profile
+from tools.profile import perf
 
 SCRIPT = """\
 python 100/101 1.0: 10 cpu-clock:
@@ -21,13 +21,13 @@ python 100/100 1.1: 10 cpu-clock:
 NS = "{http://www.w3.org/2000/svg}"
 
 
-def _samples(text: str) -> list[perf_profile.Sample]:
-    return list(perf_profile.iter_samples(text.splitlines(keepends=True)))
+def _samples(text: str) -> list[perf.Sample]:
+    return list(perf.iter_samples(text.splitlines(keepends=True)))
 
 
 def test_child_thread_stack_starts_at_thread_entry() -> None:
     """子线程栈底附加的 clone3 帧被移除, 根为 start_thread."""
-    summary = perf_profile.summarize(_samples(SCRIPT))
+    summary = perf.summarize(_samples(SCRIPT))
     roots = {stack.split(";")[0] for stack in summary.folded}
     assert roots == {"start_thread", "_start"}
     assert summary.total == 2
@@ -37,7 +37,7 @@ def test_child_thread_stack_starts_at_thread_entry() -> None:
 
 def test_frame_symbol_strips_offset_and_path() -> None:
     """帧文本去掉地址偏移与目录, 只保留符号与文件名."""
-    assert perf_profile.frame_symbol("foo+0x1a (/tmp/libx.so)") == (
+    assert perf.frame_symbol("foo+0x1a (/tmp/libx.so)") == (
         "foo",
         "libx.so",
     )
@@ -45,9 +45,9 @@ def test_frame_symbol_strips_offset_and_path() -> None:
 
 def test_render_svg_writes_frames_and_title(tmp_path) -> None:
     """火焰图包含每个节点的矩形与样本数标题."""
-    summary = perf_profile.summarize(_samples(SCRIPT))
+    summary = perf.summarize(_samples(SCRIPT))
     out = tmp_path / "fg.svg"
-    perf_profile.render_svg(out, summary.folded, "标题")
+    perf.render_svg(out, summary.folded, "标题")
     root = ET.parse(out).getroot()
     titles = [t.text or "" for t in root.iter(NS + "title")]
     assert any("hart_worker" in t for t in titles)
@@ -65,10 +65,8 @@ class _FakeEmulator:
 def test_measure_reports_guest_throughput_without_sampling(tmp_path) -> None:
     """不采样时仍给出时长、进程 CPU 与指令吞吐, 并写出 summary.txt."""
     emu = _FakeEmulator()
-    config = perf_profile.ProfileConfig(
-        out_dir=tmp_path, sample=False, label="启动"
-    )
-    with perf_profile.measure(emu, config) as m:
+    config = perf.ProfileConfig(out_dir=tmp_path, sample=False, label="启动")
+    with perf.measure(emu, config) as m:
         emu.total_instructions = 2_000_000
     text = m.report()
     assert "测量: 启动" in text
@@ -80,9 +78,7 @@ def test_measure_reports_guest_throughput_without_sampling(tmp_path) -> None:
 def test_report_inside_block_returns_current_throughput() -> None:
     """在 with 块内调用 report() 即给出截至当时的统计."""
     emu = _FakeEmulator()
-    with perf_profile.measure(
-        emu, perf_profile.ProfileConfig(sample=False, out_dir=None)
-    ) as m:
+    with perf.measure(emu, perf.ProfileConfig(sample=False, out_dir=None)) as m:
         emu.total_instructions = 1_000_000
         assert "指令 1,000,000 条" in m.report()
     assert "指令 1,000,000 条" in m.report()
@@ -90,8 +86,8 @@ def test_report_inside_block_returns_current_throughput() -> None:
 
 def test_measure_without_emulator_omits_throughput() -> None:
     """没有 Emulator 时只统计宿主进程."""
-    with perf_profile.measure(
-        None, perf_profile.ProfileConfig(sample=False, out_dir=None)
+    with perf.measure(
+        None, perf.ProfileConfig(sample=False, out_dir=None)
     ) as m:
         pass
     text = m.report()
@@ -101,22 +97,22 @@ def test_measure_without_emulator_omits_throughput() -> None:
 
 def test_format_report_lists_threads_and_symbols() -> None:
     """汇总按测量区间换算占用百分比与每秒指令数."""
-    summary = perf_profile.Summary()
+    summary = perf.Summary()
     summary.total = 2
     summary.tid_leaf[7] = Counter({"execute_batch": 1})
     summary.leaf_dso["libdecode.so"] = 2
     summary.leaf_symbol["execute_batch"] = 2
-    m = perf_profile.Measurement(
+    m = perf.Measurement(
         label="",
         wall=2.0,
         user=1.0,
         sys_cpu=1.0,
         instrs=4_000_000,
-        threads=[perf_profile.ThreadUsage(tid=7, name="python", cpu=2.0)],
+        threads=[perf.ThreadUsage(tid=7, name="python", cpu=2.0)],
         summary=summary,
         top=5,
     )
-    text = perf_profile.format_report(m)
+    text = perf.format_report(m)
     assert "100.0% 的 hart 占用" in text
     assert "2,000,000 条/秒" in text
     assert "tid=7" in text

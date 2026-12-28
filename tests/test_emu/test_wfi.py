@@ -11,7 +11,7 @@ import time
 import pytest
 
 from pyremu.emu import wfi
-from pyremu.emulator import Emulator
+from pyremu.emulator import Emulator, TimeoutError
 from pyremu.peripheral.consts import UART_IRQ
 from pyremu.peripheral.uart import UART
 from pyremu.termio import TerminalHooks, TerminalIO
@@ -82,16 +82,12 @@ class TestWfiIdleSleep:
         hart._waiting = True
         emu.interrupts.clint.set_mtimecmp(0, 0)
 
-        def _late_set():
-            time.sleep(0.05)
-            emu._wake_event.set()
-
-        th = threading.Thread(target=_late_set, daemon=True)
-        th.start()
+        timer = threading.Timer(0.05, emu._wake_event.set)
+        timer.start()
         start = time.monotonic()
         emu._wfi_sleep_if_idle([hart], 1)
         elapsed = time.monotonic() - start
-        th.join()
+        timer.join()
         assert elapsed < 0.15, (
             f"睡眠中到达的事件应即时唤醒, 实际 {elapsed:.3f}s"
         )
@@ -139,6 +135,35 @@ class TestWfiIdleSleep:
         emu._exec.timeout_deadline = 0.0
 
         assert emu._wfi_wait_bound_sec([emu.harts[0]]) is None
+
+    def test_run_timeout_advances_mtime_while_wfi_with_future_timer(self):
+        """回归: 运行超时在 WFI 空闲期间结束时, mtime 仍须计入已空闲的时间.
+
+        修复前加速执行引擎的时钟线程在检测到超时停止后直接返回, 未把
+        idle_base 以来的宿主流逝时间计入 mtime; Python 侧此时因超时截止
+        时刻已过而跳过空闲睡眠, 导致 mtime 停滞, 客机定时器永不触发.
+        """
+        emu = Emulator(
+            harts_num=1,
+            ram_base=0x80000000,
+            ram_size=0x10000,
+        )
+        assert emu._native.hart_states is not None
+        clint = emu.interrupts.clint
+        assert clint is not None
+        hart = emu.harts[0]
+        hart._waiting = True
+        # 未来 10 秒的定时器使引擎在自身时钟线程内等待, 不交回 Python 睡眠.
+        clint.set_mtimecmp(
+            0,
+            clint.get_mtime() + emu._cfg.timebase_freq * 10,
+        )
+        mtime_before = clint.get_mtime()
+        with pytest.raises(TimeoutError):
+            emu.run(timeout=0.05, yield_every=0)
+        assert clint.get_mtime() > mtime_before, (
+            "超时退出前 WFI 空闲时间必须计入 mtime"
+        )
 
     def test_native_finalize_idle_wait_skips_halted_harts(self, monkeypatch):
         """回归: 存在停机 hart 时, 存活 hart 全部等待仍须进入空闲睡眠.

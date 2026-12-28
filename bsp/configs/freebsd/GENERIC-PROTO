@@ -1,0 +1,13 @@
+# 协议测试端点使用的 FreeBSD/RISC-V 内核配置.
+#
+# 在 GENERIC 已启用的 INVARIANTS、WITNESS 与 MALLOC_DEBUG_MAXZONES 基础上,
+# 增加内存越界检测与网络缓冲区一致性检查. RISC-V 目前没有 KASAN 支持,
+# 因此使用 DEBUG_REDZONE 与 DIAGNOSTIC 作为替代.
+
+include GENERIC
+
+ident		GENERIC-PROTO
+
+options		DIAGNOSTIC
+options		DEBUG_REDZONE
+options		SOCKBUF_DEBUG

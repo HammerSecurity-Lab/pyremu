@@ -36,7 +36,6 @@ class _TestExecDbg(DbgTestBase, ExecutionOps):
 
     def __init__(self, emu, hart_id=0):
         super().__init__(emu, hart_id)
-        self._instr_count = 0
         self._snapshot = None
         self._mem_changes = []
         self._watch_ranges = []
@@ -56,7 +55,7 @@ class _TestExecDbg(DbgTestBase, ExecutionOps):
         pass
 
     def _enter_run_mode(self):
-        pass
+        return True
 
     def _enter_repl_mode(self):
         pass
@@ -84,6 +83,19 @@ def _make_edbg(harts_num=1, ram_size=0x10000):
     emu.config.reserved_memory_ranges = []
     emu.load_code(0x8000_0000, b"\x13\x00\x00\x00")  # NOP
     return _TestExecDbg(emu)
+
+
+def test_run_loop_aborts_when_run_mode_start_fails(monkeypatch):
+    """终端后端未启动时不得进入模拟执行循环."""
+    edbg = _make_edbg()
+    monkeypatch.setattr(edbg, "_enter_run_mode", lambda: False)
+    monkeypatch.setattr(
+        edbg._emu,
+        "run",
+        lambda **_kwargs: pytest.fail("终端启动失败后仍进入 run"),
+    )
+
+    edbg._run_loop(timeout=1.0)
 
 
 class TestSnapshot:
@@ -162,11 +174,25 @@ class TestRollback:
         edbg.hart.pc = 0x2000
         edbg.hart.gprs[10] = 0xBBBB
         edbg._snapshot = snap
-        edbg._instr_count = 5
+        edbg.hart._total_instrs = 5
         edbg.rollback()
         assert edbg.hart.pc == 0x1000
         assert edbg.hart.gprs[10] == 0xAAAA
-        assert edbg._instr_count == 4
+        assert edbg.hart._total_instrs == 0
+
+    def test_rollback_restores_instr_count_from_snapshot(self):
+        edbg = _make_edbg()
+        edbg.hart._total_instrs = 7
+        edbg.hart._instret_last_total = 7
+        snap = edbg._save_snapshot()
+        edbg.hart._total_instrs = 8
+        edbg.hart._instret_last_total = 8
+        edbg.hart._instret_suppress = True
+        edbg._snapshot = snap
+        edbg.rollback()
+        assert edbg.hart._total_instrs == 7
+        assert edbg.hart._instret_last_total == 7
+        assert edbg.hart._instret_suppress is False
 
     def test_rollback_reverts_memory_changes(self):
         edbg = _make_edbg()
@@ -176,7 +202,6 @@ class TestRollback:
         edbg._emu.bus.write_ram_direct(addr, new_val)
         edbg._mem_changes = [MemoryChange(addr=addr, old=old_val)]
         edbg._snapshot = edbg._save_snapshot()
-        edbg._instr_count = 10
         edbg.rollback()
         restored = edbg._emu.bus.try_read(addr, 8)
         assert restored == old_val
@@ -195,9 +220,9 @@ class TestStepOne:
     def test_step_one_increments_instr_count(self):
         edbg = _make_edbg()
         edbg.hart.pc = 0x8000_0000
-        before = edbg._instr_count
+        before = edbg.hart._total_instrs
         edbg.step_one()
-        assert edbg._instr_count == before + 1
+        assert edbg.hart._total_instrs == before + 1
 
     def test_step_one_halted_hart_skips(self):
         edbg = _make_edbg()
@@ -220,7 +245,7 @@ class TestStepOne:
         edbg.hart.pc = 0x8000_0000
         edbg.step_one()
         assert edbg.hart.pc == 0x8000_0000
-        assert edbg._instr_count == 0
+        assert edbg.hart._total_instrs == 0
         assert edbg._snapshot is None
 
     def test_step_one_instr_page_fault(self):
@@ -243,18 +268,18 @@ class TestStepOne:
 
     def test_step_increments_count(self):
         dbg = make_test_dbg(prog_cnt=TEST_PROG_PA)
-        assert dbg._instr_count == 0
+        assert dbg.instr_count == 0
         dbg.step_one()
-        assert dbg._instr_count == 1
+        assert dbg.instr_count == 1
         dbg.step_one()
-        assert dbg._instr_count == 2
+        assert dbg.instr_count == 2
 
     def test_halted_hart_skipped(self):
         dbg = make_test_dbg()
         dbg.hart._halted = True
-        count_before = dbg._instr_count
+        count_before = dbg.instr_count
         dbg.step_one()
-        assert dbg._instr_count == count_before  # 未执行
+        assert dbg.instr_count == count_before  # 未执行
 
     def test_ebreak_sets_mcause(self):
         """EBREAK 指令应触发陷态, 但不应导致 halted."""

@@ -11,6 +11,7 @@ import struct
 
 from rich.table import Table
 
+from pyremu.basic_types import IntPair, StrPair
 from pyremu.core.hart import RiscvMode
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.types import StackFrame, TrapEntry
@@ -18,10 +19,17 @@ from pyremu.decoder.mem_instr import decode_c_sdsp, decode_sd_sp
 from pyremu.utils.type_aux.string import dye_hexdump, hex_addr
 from pyremu.utils.wrapper import seize_val_err
 
+FrameLink = IntPair
+SaveOffsets = IntPair
+SaveOffsetTable = tuple[SaveOffsets, ...]
+BoundaryContext = StrPair
+TrapEntryContext = tuple[TrapEntry, int, RiscvMode]
+SavedRegisters = tuple[int | None, int | None, int | None]
+
 # 跨特权级 trap 上下文中 RA/FP 保存偏移的常见布局.
 # 当前指令级解析 (_parse_trap_save_offsets) 失败时,
 # 按优先级依次尝试这些 (ra_off, fp_off) 对.  0 表示该偏移未知/不需要.
-_FALLBACK_TRAP_OFFSETS: tuple[tuple[int, int], ...] = (
+_FALLBACK_TRAP_OFFSETS: SaveOffsetTable = (
     (0, 8),  # 紧凑型: sd x1,0(sp); sd x8,8(sp)
     (8, 64),  # Linux pt_regs: ra=PT_RA(8), s0=PT_S0(64)
     (0, 16),  # 稀疏型: sd x1,0(sp); sd x8,16(sp)
@@ -84,7 +92,7 @@ class StackWalkOps(SharedAttrs):
         _ = self._try_read_va(ra - 4, 4)
         return ra - 4
 
-    def _try_read_frame_link(self, fp: int) -> tuple[int, int] | None:
+    def _try_read_frame_link(self, fp: int) -> FrameLink | None:
         """读取 fp 指向的栈帧链接 (saved_ra, saved_fp); 越界则返回 None.
 
         RISC-V 标准栈帧布局: fp-8 存返回地址, fp-16 存调用者的 fp.
@@ -101,7 +109,7 @@ class StackWalkOps(SharedAttrs):
 
     def _parse_trap_save_offsets(
         self, tvec: int, max_instrs: int = 128
-    ) -> tuple[int, int] | None:
+    ) -> SaveOffsets | None:
         """从 trap 入口代码中提取 RA / FP 相对 trap 帧 SP 的保存偏移.
 
         扫描 *tvec* 起最多 *max_instrs* 条指令, 寻找形如
@@ -150,7 +158,7 @@ class StackWalkOps(SharedAttrs):
         self,
         trapped_pc: int,
         prev_name: str,
-    ) -> tuple[str, str]:
+    ) -> BoundaryContext:
         """解析跨特权级边界帧的 privilege mode."""
         if prev_name == "U" and trapped_pc >= (1 << 63):
             return ("S", "")
@@ -367,7 +375,7 @@ class StackWalkOps(SharedAttrs):
             nested_entry = TrapEntry(h.stvec_val, s_trapped_pc, s_prev_mode)
             self._add_prev_mode_frame(frames, nested_entry, visited, offsets)
 
-    def _trap_entry_context(self, h) -> tuple[TrapEntry, int, RiscvMode] | None:
+    def _trap_entry_context(self, h) -> TrapEntryContext | None:
         """取当前特权级 trap 入口的参数, 以及嵌套回溯所需的 S 侧现场.
 
         返回 (主 trap 入口, S 侧 trapped_pc, S 侧 prev_mode). 当前模式不在
@@ -422,7 +430,7 @@ class StackWalkOps(SharedAttrs):
         frames: list[StackFrame],
         entry: TrapEntry,
         visited: set[int],
-        offsets: tuple[int, int] | None = None,
+        offsets: SaveOffsets | None = None,
     ) -> None:
         """为指定 trap 上下文添加边界帧, 并尝试继续回溯低特权级 FP 链.
 
@@ -520,7 +528,7 @@ class StackWalkOps(SharedAttrs):
         trap_sp: int | None,
         ra_off: int,
         fp_off: int,
-    ) -> tuple[int | None, int | None, int | None]:
+    ) -> SavedRegisters:
         """读出 trap 帧保存的 (ra, fp, sp); 未找到 trap 帧时三者都是 None."""
         if trap_sp is None:
             return None, None, None
@@ -567,7 +575,7 @@ class StackWalkOps(SharedAttrs):
         frames: list[StackFrame],
         entry: TrapEntry,
         visited: set[int],
-        boundary: tuple[str, str],
+        boundary: BoundaryContext,
     ) -> None:
         """指令解析失败时, 尝试常见 trap 帧布局以恢复低特权级上下文.
 

@@ -45,20 +45,8 @@ fn halt_or_exit() -> ! {
 	}
 }
 
-/// 挂起并输出启动参数及失败原因
-pub fn fault_halt_boot(args: &crate::boot::BootArgs, end_pa: u64, msg: &str) -> ! {
-	println!(
-		"early-boot id={} base={:016x} code={:016x}+{:x} payload={:x} \
-		 end={:016x} parts={} feats={:016x}\n",
-		args.enclave_id,
-		args.image_base_pa,
-		args.code_pa,
-		args.code_len,
-		args.image_size,
-		end_pa,
-		args.partition_num,
-		args.features
-	);
+/// 启动期不可恢复故障的挂起入口.
+pub fn fault_halt_boot(_args: &crate::boot::BootArgs, _end_pa: u64, msg: &str) -> ! {
 	fault_halt(msg)
 }
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from pyremu.basic_types import BoolIntPair, IntPair
 from pyremu.basic_types.exceptions import DeployError, ElfFormatError
 from pyremu.debug.sym import elf_idx, model
 from pyremu.utils.mask import mask64
@@ -23,6 +24,8 @@ from pyremu.utils.parse_bin.elf import (
 )
 
 # 校验样本的最大字节数
+ValidationBase = tuple[int, int | None, int]
+
 SAMPLE_MAX_BYTES = 256
 # 校验样本的最小字节数
 SAMPLE_MIN_BYTES = 4
@@ -195,7 +198,7 @@ def _deploy_and_verify(
         sym_count=index.sym_count,
         is_verified=True,
         load_order=0,
-        verify_epoch=dbg._instr_count,
+        verify_epoch=dbg.instr_count,
         index=index,
         anchor_link=sample.anchor,
         sample_offset=sample.file_offset,
@@ -236,7 +239,7 @@ def _prepare_sample(
 def _coverage(
     elf: "ElfFile",
     index: "elf_idx.ElfSymbolIndex",
-) -> tuple[int, int] | None:
+) -> IntPair | None:
     alloc = [s for s in elf.sections if s.flags & SHF_ALLOC and s.size > 0]
     if alloc:
         start = min(s.addr for s in alloc)
@@ -292,7 +295,7 @@ def _resolve_bases(
     sample: _Sample,
     space: str | None,
     base: int | None,
-) -> tuple[int, int | None, int]:
+) -> ValidationBase:
     """确定物理基址、虚拟基址与校验样本的运行时物理地址."""
     span = sample.cover_end - sample.cover_start
     offset = sample.anchor - sample.cover_start
@@ -352,7 +355,7 @@ def _storage_text(bus, base: int, size: int) -> str:
     )
 
 
-def _compare_sample(dbg, sample: _Sample) -> tuple[bool, int]:
+def _compare_sample(dbg, sample: _Sample) -> BoolIntPair:
     """比较内存与文件中的样本, 返回 (是否一致, 首个不一致字节的偏移)."""
     bus = dbg._emu.bus
     if not bus.is_valid_addr(sample.runtime_pa):

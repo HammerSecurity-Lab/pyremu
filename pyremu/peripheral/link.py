@@ -48,7 +48,7 @@ class LinkClientBackend:
         self._deliver = weak_callback(deliver)
         self._direct_sink = weak_callback(direct_sink)
         self._device_ref: weakref.ref[FrameReceiver] | None = None
-        self._rx_lock = threading.Lock()
+        self._rx_lock = threading.Condition()
         self._rx_frames: deque[bytes] = deque()
         self._stop_event = threading.Event()
         self._rx_dropped = 0
@@ -87,6 +87,14 @@ class LinkClientBackend:
             else:
                 device.deliver_frame(frame)
         return len(frames)
+
+    def wait_pending(self, count: int, timeout: float) -> bool:
+        """等待已到达但尚未投递的帧数达到 count."""
+        with self._rx_lock:
+            return self._rx_lock.wait_for(
+                lambda: len(self._rx_frames) >= count,
+                timeout,
+            )
 
     @property
     def pending(self) -> int:
@@ -127,5 +135,6 @@ class LinkClientBackend:
                     self._rx_dropped += 1
                     continue
                 self._rx_frames.append(frame)
+                self._rx_lock.notify_all()
             if self._wake is not None:
                 self._wake()

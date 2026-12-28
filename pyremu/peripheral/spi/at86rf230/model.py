@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from pyremu.peripheral.consts import IrqSinkRoute
 from pyremu.peripheral.spi.at86rf230.consts import (
     CMD_FB,
     CMD_REG,
@@ -66,7 +67,7 @@ class At86rf230(SpiSlave):
         self,
         part_num: int = PART_AT86RF233,
         version: int = 1,
-        irq_sink: tuple[int, Callable[[int, bool], None]] | None = None,
+        irq_sink: IrqSinkRoute | None = None,
         transmit: Callable[[bytes], None] | None = None,
     ) -> None:
         self._regs = bytearray(0x40)
@@ -97,7 +98,7 @@ class At86rf230(SpiSlave):
 
     def set_irq_sink(
         self,
-        irq_sink: tuple[int, Callable[[int, bool], None]] | None,
+        irq_sink: IrqSinkRoute | None,
     ) -> None:
         """设置中断投递目标, 形如 (中断源编号, 投递函数)."""
         self._irq_sink = irq_sink

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -21,11 +20,11 @@ CONFIGS_PY = ROOT / "pyremu" / "configs_gen.py"
 CONFIGS_RS = NATIVE_DIR / "cpu" / "src" / "configs_gen.rs"
 DEFS_PY = NATIVE_DIR / "defs_gen.py"
 LIB_NAMES = ("libdecode.so", "libtermio.so")
+BUILD_SCRIPT = ROOT / "tools" / "gen" / "build_pyremu.sh"
 
 PURE_WHEEL = os.environ.get("PYREMU_PURE_WHEEL") == "1"
 CARGO_OFFLINE = os.environ.get("PYREMU_CARGO_OFFLINE") == "1"
 EXEC_TRACE = os.environ.get("PYREMU_EXEC_TRACE") == "1"
-ROOT_PYTHONPATH = {"PYTHONPATH": str(ROOT)}
 
 
 def _run(
@@ -41,8 +40,7 @@ def _run(
         subprocess.run(cmd, cwd=ROOT, check=True, env=env)
     except FileNotFoundError:
         raise SystemExit(
-            f"missing build tool {cmd[0]!r}: required to {purpose}; "
-            "install make and the Rust toolchain (cargo)"
+            f"missing build tool {cmd[0]!r}: required to {purpose}"
         ) from None
     except subprocess.CalledProcessError as exc:
         raise SystemExit(
@@ -76,22 +74,6 @@ def _mk_sources() -> list[Path]:
     ]
 
 
-def _cargo_build_cmd() -> list[str]:
-    cmd = [
-        "cargo",
-        "build",
-        "--release",
-        "--manifest-path",
-        str(NATIVE_DIR / "Cargo.toml"),
-        "--workspace",
-    ]
-    if CARGO_OFFLINE:
-        cmd.append("--offline")
-    if EXEC_TRACE:
-        cmd.extend(["--features", "trace"])
-    return cmd
-
-
 class PyremuBuildPy(build_py):
     def run(self) -> None:
         self._build_generated_sources()
@@ -103,17 +85,20 @@ class PyremuBuildPy(build_py):
         mk_sources = _mk_sources()
         rust_sources = _rust_sources()
         if _is_stale(CONFIGS_PY, mk_sources):
-            _run(["make", "__configs-gen"], "generate pyremu/configs_gen.py")
+            _run(
+                [str(BUILD_SCRIPT), "configs-py"],
+                "generate pyremu/configs_gen.py",
+            )
         if _is_stale(CONFIGS_RS, mk_sources):
             _run(
-                ["make", str(CONFIGS_RS.relative_to(ROOT))],
+                [str(BUILD_SCRIPT), "configs-rs"],
                 "generate Rust config constants",
             )
         if _is_stale(DEFS_PY, rust_sources + [CONFIGS_RS]):
             _run(
-                [sys.executable, str(NATIVE_DIR / "defs_aux.py")],
+                [str(BUILD_SCRIPT), "ffi-defs"],
                 "generate pyremu/lib/defs_gen.py",
-                ROOT_PYTHONPATH,
+                {"PYREMU_PYTHON": sys.executable},
             )
         if PURE_WHEEL:
             return
@@ -121,11 +106,12 @@ class PyremuBuildPy(build_py):
             _is_stale(NATIVE_DIR / name, rust_sources + [CONFIGS_RS])
             for name in LIB_NAMES
         ):
-            _run(_cargo_build_cmd(), "build native libraries")
-            for name in LIB_NAMES:
-                shutil.copy2(
-                    NATIVE_DIR / "target" / "release" / name, NATIVE_DIR
-                )
+            cmd = [str(BUILD_SCRIPT), "native-libs"]
+            if CARGO_OFFLINE:
+                cmd.append("--offline")
+            if EXEC_TRACE:
+                cmd.append("--trace")
+            _run(cmd, "build native libraries")
 
     def _drop_libs(self) -> None:
         build_native = Path(self.build_lib) / "pyremu" / "lib"

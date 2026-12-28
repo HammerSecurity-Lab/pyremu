@@ -6,8 +6,8 @@
  *
  * 每项装载为独立飞地. 清单之后可给出多个载荷, 第 i 个成员使用第 i 个载荷,
  * 成员数多于载荷数时按顺序循环使用. --repeat 指定成员数, 便于按 3、10、100、
- * 1000 的规模运行; --harts 指定参与调度的 hart 数, 主进程调用 544 等待整批完成,
- * 其余 hart 各由一个子进程调用 547 运行就绪成员.
+ * 500、1000 的规模运行; --harts 指定参与调度的 hart 数, 主进程调用 544 等待
+ * 整批完成, 其余 hart 各由一个子进程调用 547 运行就绪成员.
  *
  * --expect-reject 表示本次提交应被固件拒绝; 此时检查空闲分区与槽位未发生变化.
  * --expect-fail 表示整批应在至少一项被取消的情况下完成; 用于宿主可见让出与
@@ -240,7 +240,7 @@ static void read_usage(
 	struct tee_mem_info *mem,
 	struct tee_capacity *cap
 ) {
-	if (ioctl(fd, TEE_IOC_GET_MEM, mem) < 0) {
+	if (ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, mem) < 0) {
 		die("GET_MEM");
 	}
 	if (ioctl(fd, TEE_IOC_GET_CAPACITY, cap) < 0) {
@@ -254,7 +254,7 @@ static void run_worker(
 	struct shared_ctl *ctl
 ) {
 	while (!ctl->is_done) {
-		long rc = ioctl(fd, TEE_IOC_RUN, 0);
+		long rc = ioctl(fd, TEE_IOC_ENCLAVE_RUN, 0);
 		if (rc < 0) {
 			/* 547 只在就绪集合为空时返回 0, 出错时记录并退出. */
 			ctl->failed = 1;
@@ -305,7 +305,7 @@ static int report_reject_outcome(
 	struct tee_mem_info mem_after;
 	struct tee_capacity cap_after;
 
-	if (ioctl(fd, TEE_IOC_GET_MEM, &mem_after) == 0 &&
+	if (ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem_after) == 0 &&
 		ioctl(fd, TEE_IOC_GET_CAPACITY, &cap_after) == 0) {
 		is_ok = is_ok &&
 				(mem_after.free_total == mem_before->free_total) &&
@@ -314,11 +314,11 @@ static int report_reject_outcome(
 		is_ok = 0;
 	}
 	printf(
-		"[info] %s: begin %s (errno=%d), avail partitions %llu\n", label,
+		"[info] %s: begin %s (errno=%d: %s), avail partitions %llu\n", label,
 		rc < 0 ? "rejected" : "accepted", begin_errno,
+		begin_errno != 0 ? strerror(begin_errno) : "ok",
 		(unsigned long long)mem_after.free_total
 	);
-	/* 未建立批次, 不需要释放. */
 	host_report(label, is_ok);
 	printf("[info] %s completed: %s\n", label, is_ok ? "pass" : "fail");
 	return is_ok ? 0 : 1;
@@ -345,8 +345,8 @@ static int submit_members(
 		};
 
 		if (ioctl(fd, TEE_IOC_BATCH_ADD, &add) < 0) {
-			int add_errno						= errno;
-			struct tee_batch_token_args release = {.batch_id = batch_id};
+			int add_errno					 = errno;
+			struct tee_batch_id_args release = {.batch_id = batch_id};
 
 			ioctl(fd, TEE_IOC_BATCH_RELEASE, &release);
 			if (is_resource_errno(add_errno)) {
@@ -362,8 +362,8 @@ static int submit_members(
 		}
 	}
 
-	struct tee_batch_token_args commit = {.batch_id = batch_id};
-	int rc							   = ioctl(fd, TEE_IOC_BATCH_COMMIT, &commit);
+	struct tee_batch_id_args commit = {.batch_id = batch_id};
+	int rc							= ioctl(fd, TEE_IOC_BATCH_COMMIT, &commit);
 
 	if (rc < 0) {
 		int commit_errno = errno;
@@ -388,9 +388,9 @@ static int wait_batch_and_join(
 	pid_t *children,
 	int child_count
 ) {
-	struct tee_batch_token_args wait = {.batch_id = batch_id};
-	int rc							 = ioctl(fd, TEE_IOC_BATCH_WAIT, &wait);
-	int is_ok						 = (rc >= 0);
+	struct tee_batch_id_args wait = {.batch_id = batch_id};
+	int rc						  = ioctl(fd, TEE_IOC_BATCH_WAIT, &wait);
+	int is_ok					  = (rc >= 0);
 
 	ctl->is_done = 1;
 	for (int i = 0; i < child_count; i++) {
@@ -457,7 +457,7 @@ static int release_batch(
 	int fd,
 	uint64_t batch_id
 ) {
-	struct tee_batch_token_args release = {.batch_id = batch_id};
+	struct tee_batch_id_args release = {.batch_id = batch_id};
 
 	return ioctl(fd, TEE_IOC_BATCH_RELEASE, &release) >= 0;
 }
@@ -472,7 +472,7 @@ static int report_usage_reset(
 	struct tee_mem_info mem_after;
 	struct tee_capacity cap_after;
 
-	if (ioctl(fd, TEE_IOC_GET_MEM, &mem_after) < 0 ||
+	if (ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem_after) < 0 ||
 		ioctl(fd, TEE_IOC_GET_CAPACITY, &cap_after) < 0) {
 		return 0;
 	}
@@ -575,10 +575,20 @@ int main(
 		.flags		  = TEE_CREATE_FLAG_QUIET_CONSOLE,
 	};
 	int rc			= ioctl(fd, TEE_IOC_BATCH_BEGIN, &begin);
-	int begin_errno = errno;
+	int begin_errno = rc < 0 ? errno : 0;
 	int exit_code;
 
 	if (opts.is_reject_expected) {
+		if (rc >= 0) {
+			struct tee_batch_id_args release = {.batch_id = begin.batch_id};
+
+			if (ioctl(fd, TEE_IOC_BATCH_RELEASE, &release) < 0) {
+				printf(
+					"[info] %s: BATCH_RELEASE failed errno=%d: %s\n", label, errno,
+					strerror(errno)
+				);
+			}
+		}
 		exit_code = report_reject_outcome(
 			fd, rc, begin_errno, label, &mem_before, &cap_before
 		);

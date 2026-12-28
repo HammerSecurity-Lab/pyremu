@@ -9,7 +9,7 @@
 
 CLANG   ?= clang
 OBJCOPY ?= llvm-objcopy
-firmbin_dir ?= ../../build/firm-bin
+firmbin_dir ?= $(abspath ../../../build/firm-bin)
 RAM_BASE ?= 0x80000000
 
 # kei.sav.S require macro RAM_BASE for basic memory access.

@@ -6,8 +6,8 @@
 
 流程分两步, 路径均以本文件所在目录为基准:
 
-1. 对 cpu 与 termio 两个 crate 执行 ``cargo rustc --emit=llvm-ir``,
-   带 ``-C debuginfo=2`` 取得含 DI 元数据的 IR;
+1. 经 ``tools/gen/collect_ffi_ir.sh`` 对 cpu 与 termio 两个 crate 执行
+   ``cargo rustc --emit=llvm-ir``, 带 ``-C debuginfo=2`` 取得含 DI 元数据的 IR;
 2. 解析 IR, 写出 ``ffi_spec.json``, 再按其中的字段与函数签名生成
    ``defs_gen.py``.
 
@@ -24,29 +24,48 @@ import re
 import subprocess
 import tempfile
 
-from pyremu.utils.file_ops import write_if_changed
+from pyremu.basic_types import StrPair, StrValues
+from pyremu.utils.file_ops import write_generated
 
 NATIVE_DIR = Path(__file__).resolve().parent
+COLLECT_FFI_IR_SCRIPT = (
+    Path(__file__).resolve().parents[2] / "tools" / "gen" / "collect_ffi_ir.sh"
+)
 
 SPEC_PATH = NATIVE_DIR / "ffi_spec.json"
 DEFS_PATH = NATIVE_DIR / "defs_gen.py"
 
+CrateEntry = StrPair
+CrateEntries = dict[str, CrateEntry]
+CrateFeatureArgs = StrValues
+CrateFeatureMap = dict[str, CrateFeatureArgs]
+StructField = StrPair
+StructFields = list[StructField]
+NamedStruct = tuple[int, StructFields]
+StructInfo = tuple[str, int, StructFields]
+StructMap = dict[str, NamedStruct]
+FunctionSpecs = list[dict]
+FunctionMap = dict[str, FunctionSpecs]
+FunctionSearch = tuple[FunctionSpecs, StrValues]
+LibraryData = tuple[FunctionSpecs, StructMap]
+FunctionCollection = tuple[StructMap, FunctionMap]
+
 # 库名到 cargo 包名与 crate 根命名空间的映射.
 # crate 根命名空间用于区分本 crate 的结构体与内联进来的 std 类型.
-CRATES: dict[str, tuple[str, str]] = {
+CRATES: CrateEntries = {
     "cpu": ("pyremu-native", "decode"),
     "termio": ("pyremu-termio", "termio"),
 }
 
 # 需在收集 IR 时额外启用的 Cargo 特性; 保证可选结构体也进入 ctypes 定义.
-CRATE_FEATURES: dict[str, tuple[str, ...]] = {
-    "cpu": ("--features", "trace"),
+CRATE_FEATURES: CrateFeatureMap = {
+    "cpu": ("trace",),
 }
 
 # 设备上下文结构体: 引擎按设备登记项的类别解释上下文指针, 故它们不出现在任何
 # 导出函数签名或结构体字段中, 生成器无从按引用找到. Python 侧仍要按同一定义
 # 构造这些上下文, 在此显式登记.
-EXTRA_STRUCT_ROOTS: tuple[str, ...] = (
+EXTRA_STRUCT_ROOTS: StrValues = (
     "FfiUartCtx",
     "FfiSerialCtx",
     "FfiSpiCtx",
@@ -88,6 +107,14 @@ class Node:
         self.tag = tag
         self.params = params
         self.body = body
+
+    @property
+    def name(self) -> str:
+        return unquote(self.params.get("name", '""'))
+
+    @property
+    def list_refs(self) -> list[str]:
+        return re.findall(r"!\d+|null", self.body)
 
 
 def unquote(raw: str) -> str:
@@ -131,16 +158,6 @@ def parse_nodes(ir_text: str) -> dict[str, Node]:
     return nodes
 
 
-def node_name(node: Node) -> str:
-    """取节点的名字, 缺失时为空串."""
-    return unquote(node.params.get("name", '""'))
-
-
-def list_refs(node: Node) -> list[str]:
-    """取 ``!{...}`` 列表节点内的引用, 保持原有顺序."""
-    return re.findall(r"!\d+|null", node.body)
-
-
 def type_token(ref: str, nodes: dict[str, Node]) -> str:
     """把一处 DI 类型引用翻译为字段类型写法."""
     if ref == "null":
@@ -165,7 +182,7 @@ def type_token(ref: str, nodes: dict[str, Node]) -> str:
 
 def subrange_count(ref: str, nodes: dict[str, Node]) -> int:
     """取数组类型的元素个数."""
-    for sub_ref in list_refs(nodes[ref]):
+    for sub_ref in nodes[ref].list_refs:
         node = nodes[sub_ref]
         if node.tag == "!DISubrange":
             return int(node.params["count"])
@@ -175,7 +192,7 @@ def subrange_count(ref: str, nodes: dict[str, Node]) -> int:
 def struct_of(
     ref: str,
     nodes: dict[str, Node],
-) -> tuple[str, int, list[tuple[str, str]]] | None:
+) -> StructInfo | None:
     """解析一个结构体节点, 非结构体返回 None."""
     node = nodes[ref]
     if node.tag != "!DICompositeType":
@@ -185,7 +202,7 @@ def struct_of(
     name = unquote(node.params["name"])
     size = int(node.params["size"]) // 8
     fields = []
-    for element_ref in list_refs(nodes[node.params["elements"]]):
+    for element_ref in nodes[node.params["elements"]].list_refs:
         element = nodes[element_ref]
         if element.params.get("tag") != "DW_TAG_member":
             continue
@@ -201,7 +218,7 @@ def struct_of(
 def find_functions(
     ir_text: str,
     nodes: dict[str, Node],
-) -> tuple[list[dict], list[str]]:
+) -> FunctionSearch:
     """取 IR 中未改名的 define 符号对应的导出函数签名.
 
     返回值第二项是各函数返回类型与参数类型的 DI 引用, 供结构体收集使用.
@@ -215,7 +232,7 @@ def find_functions(
     for node in nodes.values():
         if node.tag != "!DISubprogram":
             continue
-        by_name.setdefault(node_name(node), []).append(node)
+        by_name.setdefault(node.name, []).append(node)
     functions = []
     roots: list[str] = []
     skipped = []
@@ -230,7 +247,7 @@ def find_functions(
             skipped.append(name)
             continue
         subroutine = nodes[found[0].params["type"]]
-        types = list_refs(nodes[subroutine.params["types"]])
+        types = nodes[subroutine.params["types"]].list_refs
         if not types:
             skipped.append(name)
             continue
@@ -264,7 +281,7 @@ def scope_root_name(ref: str, nodes: dict[str, Node]) -> str:
     while ref in nodes:
         node = nodes[ref]
         if node.tag == "!DINamespace":
-            name = node_name(node)
+            name = node.name
         ref = node.params.get("scope", "")
     return name
 
@@ -273,7 +290,7 @@ def referenced_structs(
     roots: list[str],
     nodes: dict[str, Node],
     crate_root: str,
-) -> dict[str, tuple[int, list[tuple[str, str]]]]:
+) -> StructMap:
     """收集函数签名直接或间接引用的结构体.
 
     指针指向的结构体只在属于本 crate 时收录: 其余指针一律按裸地址传递,
@@ -285,8 +302,8 @@ def referenced_structs(
             continue
         if node.params.get("tag") != "DW_TAG_structure_type":
             continue
-        index.setdefault(node_name(node), ref)
-    seen: dict[str, tuple[int, list[tuple[str, str]]]] = {}
+        index.setdefault(node.name, ref)
+    seen: StructMap = {}
     visited: set[str] = set()
 
     def visit_pointee(ref: str) -> None:
@@ -317,7 +334,7 @@ def referenced_structs(
             return
         name, size, fields = parsed
         seen[name] = (size, fields)
-        for element_ref in list_refs(nodes[node.params["elements"]]):
+        for element_ref in nodes[node.params["elements"]].list_refs:
             element = nodes[element_ref]
             if element.params.get("tag") == "DW_TAG_member":
                 visit(element.params["baseType"])
@@ -341,27 +358,18 @@ def referenced_structs(
     return seen
 
 
-def collect_library(
-    lib_name: str,
-) -> tuple[list[dict], dict[str, tuple[int, list[tuple[str, str]]]]]:
+def collect_library(lib_name: str) -> LibraryData:
     """为一个 crate 生成 IR 并提取函数与结构体."""
     package, crate_root = CRATES[lib_name]
     with tempfile.TemporaryDirectory(prefix="pyremu-ir-") as tmp:
         ir_path = Path(tmp) / f"{lib_name}.ll"
         subprocess.run(
             [
-                "cargo",
-                "rustc",
-                "-p",
+                str(COLLECT_FFI_IR_SCRIPT),
                 package,
+                str(ir_path),
                 *CRATE_FEATURES.get(lib_name, ()),
-                "--release",
-                "--",
-                f"--emit=llvm-ir={ir_path}",
-                "-C",
-                "debuginfo=2",
             ],
-            cwd=NATIVE_DIR,
             check=True,
         )
         ir_text = ir_path.read_text(encoding="utf-8")
@@ -370,10 +378,10 @@ def collect_library(
     return functions, referenced_structs(roots, nodes, crate_root)
 
 
-def collect_all() -> tuple[dict, dict[str, list[dict]]]:
+def collect_all() -> FunctionCollection:
     """汇总两个库的函数与结构体声明."""
-    structs: dict[str, tuple[int, list[tuple[str, str]]]] = {}
-    functions: dict[str, list[dict]] = {}
+    structs: StructMap = {}
+    functions: FunctionMap = {}
     for lib_name in CRATES:
         lib_functions, lib_structs = collect_library(lib_name)
         functions[lib_name] = lib_functions
@@ -385,9 +393,7 @@ def collect_all() -> tuple[dict, dict[str, list[dict]]]:
     return structs, functions
 
 
-def topological(
-    structs: dict[str, tuple[int, list[tuple[str, str]]]],
-) -> list[str]:
+def topological(structs: StructMap) -> list[str]:
     """按依赖顺序排列结构体, 被引用者在前."""
     order: list[str] = []
 
@@ -470,12 +476,6 @@ def render(spec: dict) -> str:
         lines.append("    ],")
     lines.append("}")
     return "\n".join(lines) + "\n"
-
-
-def write_generated(path: Path, text: str) -> None:
-    """生成物内容变化时写入并打印刷新提示."""
-    if write_if_changed(path, text):
-        print(f"refresh {path.name}")
 
 
 def main() -> None:

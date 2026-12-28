@@ -21,14 +21,9 @@ def _emit_node(ctx: BuildContext, base: int, irq: int) -> None:
 
 
 def emit_virtio_blk(ctx: BuildContext) -> None:
-    """virtio@: 虚拟块设备."""
-    if ctx.devices.virtio_blk is None:
-        return
-    _emit_node(
-        ctx,
-        ctx.cfg.periph.virtio_blk_base,
-        ctx.cfg.periph.virtio_blk_irq,
-    )
+    """virtio@: 全部虚拟块设备."""
+    for base, irq in ctx.devices.virtio_blks:
+        _emit_node(ctx, base, irq)
 
 
 def emit_virtio_nets(ctx: BuildContext) -> None:

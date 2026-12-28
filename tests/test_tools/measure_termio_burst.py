@@ -9,7 +9,9 @@
 512 MiB 会在启动前因保留区间越界而终止.
 """
 
+from contextlib import suppress
 import os
+from pathlib import Path
 import pty
 import select
 import signal
@@ -18,6 +20,9 @@ import subprocess
 import sys
 import time
 
+EMULATE_SCRIPT = (
+    Path(__file__).resolve().parents[2] / "tools" / "run" / "run_linux_shell.sh"
+)
 BOOT_TIMEOUT = 180.0
 BURST_CHARS = b"abcdefghij"
 PAUSE_SEC = 2.0
@@ -98,12 +103,10 @@ def burst(master: int) -> dict[str, float]:
 
 
 def _start_session(aia: bool):
-    args = ["make", "emu-linux-sh", "ram=3G"]
-    if aia:
-        args.insert(1, "PYREMU_AIA=1")
+    mode = "aia" if aia else "legacy"
     master, slave = pty.openpty()
     proc = subprocess.Popen(
-        args,
+        [str(EMULATE_SCRIPT), mode, "3G"],
         stdin=slave,
         stdout=slave,
         stderr=slave,
@@ -115,22 +118,18 @@ def _start_session(aia: bool):
 
 
 def _stop_session(master, proc) -> None:
-    try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-    except OSError:
-        pass
+    def send_signal_to_kill(sig_num: int):
+        with suppress(OSError):
+            os.killpg(os.getpgid(proc.pid), sig_num)
+
+    send_signal_to_kill(signal.SIGTERM)
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except OSError:
-            pass
+        send_signal_to_kill(signal.SIGKILL)
         proc.wait(timeout=5)
-    try:
+    with suppress(OSError):
         os.close(master)
-    except OSError:
-        pass
 
 
 def _boot_to_shell(master, result) -> bool:

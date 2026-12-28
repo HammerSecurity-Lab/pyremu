@@ -11,8 +11,7 @@
 //! - MXR: mstatus 的 bit 19, 为 1 时 X=1 且 R=0 的页可以被读取, 不影响
 //!   写入与取指.
 
-use crate::consts::riscv_mode;
-use crate::consts::{CFG_NO_TLB, TLB_ENTRIES};
+use crate::consts::{riscv_mode, CFG_H_EXT, CFG_NO_TLB, TLB_ENTRIES};
 use crate::instr::isa_ext::IsaExt;
 use crate::mem::access;
 use crate::mem::mmu::{pte_assemble_pa, pte_parse, sv39_decompose_va};
@@ -26,6 +25,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 mod ram;
 mod sv39;
 mod tlb;
+mod two_stage;
 
 pub use self::tlb::TlbEntry;
 
@@ -33,14 +33,12 @@ pub(crate) use self::sv39::ad_satisfied;
 #[cfg(test)]
 pub(crate) use self::sv39::{PTE_A, PTE_D, PTE_V};
 pub(crate) use self::sv39::{PTE_R, PTE_U, PTE_W, PTE_X};
+pub(crate) use self::two_stage::translate_two_stage;
 
-pub(crate) use self::ram::{
-	lr_check, lr_clear_all, lr_set, ram_offset, ram_read, ram_store_conditional,
-};
 pub use self::sv39::sv39_walk;
 pub use self::tlb::{
-	tlb_flush_all, tlb_flush_vpn, tlb_insert, tlb_lookup, tlb_mark_all_dirty,
-	TlbResult,
+	tlb_flush_all, tlb_flush_mdid, tlb_flush_vpn, tlb_insert, tlb_lookup,
+	tlb_mark_all_dirty, TlbResult,
 };
 
 #[cfg(test)]
@@ -78,14 +76,37 @@ pub enum TranslateFault {
 	AccessFault,
 }
 
+/// 单阶段与两阶段翻译共用的权限判定属性.
+#[derive(Clone, Copy)]
+pub(crate) struct PermCheck {
+	pub(crate) eff_mode: u8,
+	pub(crate) mstatus: u64,
+	pub(crate) rwx: u8,
+}
+
+impl PermCheck {
+	#[inline]
+	pub(crate) fn is_write(&self) -> bool {
+		has_write(self.rwx)
+	}
+
+	#[inline]
+	pub(crate) fn is_execute(&self) -> bool {
+		has_exec(self.rwx)
+	}
+
+	#[inline]
+	pub(crate) fn fault_code(&self) -> u64 {
+		fault_code(self.is_execute(), self.is_write())
+	}
+}
+
 /// 一次地址翻译的请求参数与判定上下文.
 pub(crate) struct TranslateRequest<'a> {
 	pub(crate) va: u64,
 	pub(crate) vpn: u64,
 	pub(crate) asid: u16,
-	pub(crate) eff_mode: u8,
-	pub(crate) mstatus: u64,
-	pub(crate) rwx: u8,
+	pub(crate) perm: PermCheck,
 	pub(crate) pmp: &'a PmpCtx,
 	pub(crate) tlb_flush_cnt: Option<&'a AtomicU64>,
 }
@@ -93,17 +114,17 @@ pub(crate) struct TranslateRequest<'a> {
 impl TranslateRequest<'_> {
 	#[inline]
 	fn is_write(&self) -> bool {
-		has_write(self.rwx)
+		self.perm.is_write()
 	}
 
 	#[inline]
 	fn is_execute(&self) -> bool {
-		has_exec(self.rwx)
+		self.perm.is_execute()
 	}
 
 	#[inline]
 	fn fault_code(&self) -> u64 {
-		fault_code(self.is_execute(), self.is_write())
+		self.perm.fault_code()
 	}
 }
 
@@ -175,10 +196,10 @@ pub(crate) fn pte_perm_needed(rwx: u8, is_mxr: bool) -> u64 {
 #[inline]
 fn record_tlb_access(state: &mut HartState, is_execute: bool, is_hit: bool) {
 	let counter = match (is_execute, is_hit) {
-		(true, true) => &mut state.itlb_hits,
-		(true, false) => &mut state.itlb_misses,
-		(false, true) => &mut state.dtlb_hits,
-		(false, false) => &mut state.dtlb_misses,
+		(true, true) => &mut state.tlb.itlb_hits,
+		(true, false) => &mut state.tlb.itlb_misses,
+		(false, true) => &mut state.tlb.dtlb_hits,
+		(false, false) => &mut state.tlb.dtlb_misses,
 	};
 	*counter = counter.wrapping_add(1);
 }
@@ -194,8 +215,8 @@ pub(crate) fn mark_tlb_dirty_if_stale(
 	if seen.load(Ordering::Relaxed) == current {
 		return;
 	}
-	tlb_mark_all_dirty(&mut state.itlb);
-	tlb_mark_all_dirty(&mut state.dtlb);
+	tlb_mark_all_dirty(&mut state.tlb.itlb);
+	tlb_mark_all_dirty(&mut state.tlb.dtlb);
 	seen.store(current, Ordering::Relaxed);
 }
 
@@ -216,9 +237,9 @@ fn tlb_probe_counted(
 	}
 	let is_execute = request.is_execute();
 	let tlb = if is_execute {
-		&mut state.itlb
+		&mut state.tlb.itlb
 	} else {
-		&mut state.dtlb
+		&mut state.tlb.dtlb
 	};
 	let probe = tlb_probe(tlb, request);
 	let is_hit = !matches!(probe, TlbProbeResult::Walk(_));
@@ -233,11 +254,14 @@ fn tlb_probe_counted(
 
 pub(crate) fn effective_mode(state: &HartState) -> Option<u8> {
 	// D 模式与 M 模式一样无需使用 MMU.
-	if state.mode == riscv_mode::D {
+	if state.exec.mode == riscv_mode::D {
 		return None;
 	}
-	if state.mode != riscv_mode::M {
-		return Some(state.mode);
+	if state.exec.mode == riscv_mode::H {
+		return Some(riscv_mode::S);
+	}
+	if state.exec.mode != riscv_mode::M {
+		return Some(state.exec.mode);
 	}
 	let mprv = (state.mstatus >> 17) & 1;
 	let mpp = (state.mstatus >> 11) & 3;
@@ -251,7 +275,7 @@ pub(crate) fn effective_mode(state: &HartState) -> Option<u8> {
 ///
 /// 访问被允许时返回 `true`.
 #[inline(always)]
-pub(crate) fn check_pte_perm(perm: u8, request: &TranslateRequest) -> bool {
+pub(crate) fn check_pte_perm(perm: u8, request: &PermCheck) -> bool {
 	let perm = perm as u64;
 	let pte_u = (perm & PTE_U) != 0;
 	let pte_r = (perm & PTE_R) != 0;
@@ -351,7 +375,7 @@ pub(crate) fn tlb_probe(
 				}
 			}
 			let e = &tlb[idx];
-			if !check_pte_perm(e.perm, request) {
+			if !check_pte_perm(e.perm, &request.perm) {
 				return TlbProbeResult::Fault(TranslateFault::PageFault(
 					request.fault_code(),
 				));
@@ -370,6 +394,33 @@ pub(crate) fn tlb_probe(
 
 //  地址翻译的主入口
 
+/// 虚拟模式下执行两阶段翻译.
+fn translate_virtual(
+	state: &mut HartState,
+	ctx: &WalkCtx,
+	pmp: &PmpCtx,
+	va: u64,
+	rwx: u8,
+) -> Result<TranslateResult, TranslateFault> {
+	let bare = TranslateResult {
+		pa: va & 0xFFFF_FFFF_FFFF_FFFF,
+		perm: 0xF,
+		level: 0,
+	};
+	if !CFG_H_EXT {
+		return Ok(bare);
+	}
+	let vs_mode = (state.h.vsatp >> 60) & 0xf;
+	let g_mode = (state.h.hgatp >> 60) & 0xf;
+	if vs_mode == 0 && g_mode == 0 {
+		return Ok(bare);
+	}
+	let Some(eff_mode) = effective_mode(state) else {
+		return Ok(bare);
+	};
+	translate_two_stage(state, ctx, pmp, va, rwx, eff_mode)
+}
+
 /// 把虚拟地址翻译为物理地址.
 ///
 /// `rwx` 给出本次访问请求的读权限、写权限与执行权限的位组合, 取值由 `rwx_read`、
@@ -384,8 +435,16 @@ pub fn translate_va(
 	rwx: u8,
 	pmp: &PmpCtx,
 ) -> Result<TranslateResult, TranslateFault> {
+	state.clear_translation_fault();
+	if state.is_virtual() {
+		return translate_virtual(state, ctx, pmp, va, rwx);
+	}
+
 	// ---- Bare 模式与 M 模式绕过 MMU ----
-	if state.mmu_mode != 8 {
+	if state.exec.mode == riscv_mode::D
+		|| (state.exec.mode == riscv_mode::M && effective_mode(state).is_none())
+		|| state.exec.mmu_mode != 8
+	{
 		return Ok(TranslateResult {
 			pa: va & 0xFFFF_FFFF_FFFF_FFFF,
 			perm: 0xF,
@@ -412,9 +471,11 @@ pub fn translate_va(
 		va,
 		vpn,
 		asid,
-		eff_mode,
-		mstatus: state.mstatus,
-		rwx,
+		perm: PermCheck {
+			eff_mode,
+			mstatus: state.mstatus,
+			rwx,
+		},
 		pmp,
 		tlb_flush_cnt: if ctx.tlb_flush_cnt.is_null() {
 			None
@@ -427,7 +488,7 @@ pub fn translate_va(
 		TlbProbeResult::Hit(result) => {
 			// 未声明 Svadu 时, 缓存下来的翻译也须按 A/D 复核: 读访问建立的
 			// 条目可能尚未置位 D 位, 写访问据此按缺页处理.
-			if !state.isa_exts.has(IsaExt::Svadu)
+			if !state.exec.isa_exts.has(IsaExt::Svadu)
 				&& !ad_satisfied(result.perm, request.is_write())
 			{
 				return Err(TranslateFault::PageFault(request.fault_code()));
@@ -462,13 +523,13 @@ fn translate_va_walk(
 		request.pmp,
 		state.satp,
 		request.va,
-		request.rwx,
+		request.perm.rwx,
 	)? {
 		Some(r) => r,
 		None => return Err(TranslateFault::PageFault(request.fault_code())),
 	};
 
-	if !check_pte_perm(result.perm, request) {
+	if !check_pte_perm(result.perm, &request.perm) {
 		return Err(TranslateFault::PageFault(request.fault_code()));
 	}
 
@@ -485,9 +546,9 @@ fn translate_va_walk(
 	// ---- 刷新计数未变且 TLB 已启用时写入 TLB ----
 	if is_flush_cnt_unchanged && !CFG_NO_TLB {
 		let tlb_mut = if is_execute {
-			&mut state.itlb
+			&mut state.tlb.itlb
 		} else {
-			&mut state.dtlb
+			&mut state.tlb.dtlb
 		};
 		tlb_insert(
 			tlb_mut,
@@ -496,7 +557,7 @@ fn translate_va_walk(
 			result.ppn_for_tlb(request.vpn),
 			result.perm,
 			result.level,
-			state.mdid,
+			state.exec.mdid,
 			request.asid,
 		);
 	}

@@ -30,12 +30,14 @@ import struct
 import threading
 import weakref
 
+from pyremu.basic_types import BoolIntPair
 from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
     DEFAULT_VIRTIO_NET0_MAC,
     ETHERNET_FRAME_MAX,
     ETHERNET_HEADER_SIZE,
     ETHERNET_MTU,
+    IrqSinkRoute,
     VIRTIO_MMIO_INT_VRING,
     VIRTIO_MMIO_QUEUE_NOTIFY,
     VIRTIO_MMIO_SIZE,
@@ -291,7 +293,7 @@ class VirtIONet(Device):
         mem_write: Callable[[int, bytes], None],
         mac: bytes = DEFAULT_VIRTIO_NET0_MAC,
         backend: NetBackend | None = None,
-        irq_sink: tuple[int, Callable[[int, bool], None]] | None = None,
+        irq_sink: IrqSinkRoute | None = None,
     ) -> None:
         """irq_sink 为 (中断源编号, 中断投递目标), 未给出时本设备不投递中断."""
         if len(mac) != 6:
@@ -492,7 +494,7 @@ class VirtIONet(Device):
         self,
         queue: VirtQueue,
         chain: list[VirtqDesc],
-    ) -> tuple[bool, int]:
+    ) -> BoolIntPair:
         """处理一个描述符链. 只有发送队列经此路径.
 
         Returns:
@@ -503,7 +505,7 @@ class VirtIONet(Device):
             return False, 0
         return self._handle_tx(chain)
 
-    def _handle_tx(self, chain: list[VirtqDesc]) -> tuple[bool, int]:
+    def _handle_tx(self, chain: list[VirtqDesc]) -> BoolIntPair:
         """取出一个待发帧并交给后端. 缓冲区布局为 virtio_net_hdr 后接以太帧.
 
         首部与帧可同处一个描述符, 也可分处相邻的若干描述符, 故先按链顺序拼出完整

@@ -8,7 +8,14 @@
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from pyremu.basic_types import IntPair, StrIntPair
 from pyremu.core.hart import RiscvMode
+from pyremu.utils.parse_bin.common import SymbolRange
+
+SymbolRanges = list[SymbolRange]
+BreakpointKey = StrIntPair
+BreakpointHits = set[BreakpointKey]
+WatchRanges = list[IntPair]
 
 
 @dataclass
@@ -21,6 +28,7 @@ class HartSnapshot:
     mode: int
     reservation_valid: bool
     reservation_addr: int
+    total_instrs: int = 0
 
 
 @dataclass

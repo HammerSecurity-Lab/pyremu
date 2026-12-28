@@ -15,6 +15,7 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
+from pyremu.basic_types import StrPair
 from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.sym import loader, model, registry
 from pyremu.debug.utils import parse_hex_addr
@@ -25,6 +26,8 @@ from pyremu.utils.file_ops import (
 )
 from pyremu.utils.type_aux.string import fmt_display_name
 from pyremu.utils.wrapper import raise_as
+
+AddrSpec = tuple[str | None, int | None]
 
 LOAD_USAGE = "用法: sym load <#n|文件名> [pa:<addr>|va:<addr>]"
 CHDIR_USAGE = "用法: sym chdir <绝对路径>; 省略参数时显示当前候选目录"
@@ -150,7 +153,7 @@ def sym_load(dbg, rest: str) -> None:
     dbg._console.print(f"[dim]模块序号 {seq}; 执行 sym detail 查看[/]")
 
 
-def _split_load_args(rest: str) -> tuple[str, str]:
+def _split_load_args(rest: str) -> StrPair:
     """拆出选择项与地址说明; 选择项为空时报告用法."""
     tokens = split_quoted(rest)
     if not tokens:
@@ -214,7 +217,7 @@ def _check_candidate(item: model.SymAvailItem) -> None:
         raise UsageError(f"文件不可读: {item.path}")
 
 
-def _parse_addr_spec(addr_text: str) -> tuple[str | None, int | None]:
+def _parse_addr_spec(addr_text: str) -> AddrSpec:
     """解析 pa:<addr> 或 va:<addr>; 省略时返回 (None, None)."""
     text = addr_text.strip()
     if not text:

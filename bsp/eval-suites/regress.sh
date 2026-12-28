@@ -229,8 +229,20 @@ run_batch_group() {
 say_info "Regress init starting"
 # This script is the kernel init, so nothing mounts /etc/fstab on its behalf;
 # without this /proc and /dev stay empty, and both counting the online harts and
-# creating the /dev/tee_enclave node fail.
-mount -a
+# creating the /dev/tee_enclave node fail. Mounting devtmpfs replaces /dev, so
+# create the /dev/pts mount point after it is mounted.
+mount_if_absent() {
+	if [ -r /proc/mounts ] && grep -qs " $3 " /proc/mounts; then
+		return 0
+	fi
+	mkdir -p "$3"
+	mount -t "$1" "$2" "$3"
+}
+mount_if_absent proc proc /proc
+mount_if_absent sysfs sysfs /sys
+mount_if_absent devtmpfs devtmpfs /dev
+mkdir -p /dev/pts
+mount_if_absent devpts devpts /dev/pts
 # The init script may run more than once in the same boot. Only load the driver
 # when neither its device node nor its sysfs entry exists, so a second run does
 # not report EEXIST.
@@ -362,7 +374,7 @@ fi
 
 if stage_enabled 4; then
 	# Stage 4: batch of enclaves — one submission creates one enclave per
-	# payload. Sizes 3, 10 and 100 run; 256 and 1000 exceed the pool and must be
+	# payload. Sizes 3, 10, 100 and 500 run; 1000 exceeds the pool and must be
 	# rejected atomically. Hart counts above the online count are skipped, so a
 	# 3-hart image does not report the 4-hart groups as functional failures.
 	BE=$BASIC_DIR/tee_batch_enclaves
@@ -379,7 +391,7 @@ if stage_enabled 4; then
 		run_batch_group 3 3 0
 		run_batch_group 10 10 0
 		run_batch_group 100 100 0
-		run_batch_group 256 256 1
+		run_batch_group 500 500 0
 		run_batch_group 1000 1000 1
 		BLOCKING_MANIFEST=$BASIC_DIR/tee_batch_enclaves_blocking.manifest
 		BLOCKING_PAYLOAD=$BASIC_DIR/blocking_payload

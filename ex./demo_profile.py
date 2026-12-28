@@ -11,9 +11,8 @@
     PYTHONPATH=. uv run python ex./demo_profile.py
 """
 
-from tools.perf_profile import measure, ProfileConfig
-
 from pyremu.debug.cli import build_debugger
+from tools.profile.perf import measure, ProfileConfig
 
 # 与调试器启动 Linux 到 zsh 相同的参数.
 DEBUGGER_ARGS = [
@@ -21,14 +20,14 @@ DEBUGGER_ARGS = [
     "--ram-size=3G",
     "--rom-base=0x40000000",
     "--rom-size=0x20000",
-    "--preload=build/firm-bin/kei.sav:0x40000000",
+    "--preload=build/tee/firm-bin/kei.sav:0x40000000",
     "--kernel=bsp/os/linux/arch/riscv/boot/Image",
     "--fdt-addr=-1",
     "--disk=bsp/setup-rootfs/debootstrap/riscv-sd.ext4",
     "--bootargs=earlycon=sbi console=ttySIF0 irqaffinity=0"
     " root=/dev/vda ro TERM=xterm-256color init=/bin/zsh",
     "--harts=3",
-    "build/elf/custom_opensbi_fw_jump.elf",
+    "build/tee/elf/custom_opensbi_fw_jump.elf",
 ]
 
 # 启动到 shell 提示符约需 20 秒; 该窗口覆盖完整启动过程.

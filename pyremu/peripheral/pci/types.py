@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from pyremu.basic_types import AddrRange
+from pyremu.basic_types import AddrRange, FieldPairs, IntValues
 from pyremu.peripheral.pci.consts import (
     MSIX_PBA_BITS_PER_UNIT,
     MSIX_TABLE_ENTRY_SIZE,
@@ -65,6 +65,9 @@ class PciBdf:
         return f"{self.bus:02x}:{self.device:02x}.{self.function}"
 
 
+PciBdfs = tuple[PciBdf, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class PciBarSpec:
     """一个 PCIe BAR 的尺寸与属性."""
@@ -108,7 +111,7 @@ class PciBarSpec:
             return mask
         return mask32(mask)
 
-    def writable_masks(self) -> tuple[int, ...]:
+    def writable_masks(self) -> IntValues:
         """按 BAR 寄存器索引给出每个 32 位寄存器的可写位掩码."""
         if not self.is_64bit:
             return (mask32(self.writable_mask()),)
@@ -144,6 +147,9 @@ class PciBarSpec:
             is_prefetchable=bool(raw.get("is_prefetchable", False)),
             is_io=bool(raw.get("is_io", False)),
         )
+
+
+PciBarSpecs = tuple[PciBarSpec, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,7 +314,7 @@ class PciSRIOVSpec:
 
     total_vfs: int
     vf_device_id: int
-    vf_bars: tuple[PciBarSpec, ...]
+    vf_bars: PciBarSpecs
     first_vf_offset: int = 1
     vf_stride: int = 1
 
@@ -365,9 +371,9 @@ class PciDeviceSpec:
     device_id: int
     class_code: int
     revision_id: int = 0
-    bars: tuple[PciBarSpec, ...] = ()
+    bars: PciBarSpecs = ()
     msix: PciMsiXSpec | None = None
-    options: tuple[tuple[str, object], ...] = ()
+    options: FieldPairs = ()
     sriov: PciSRIOVSpec | None = None
     bridge_window: PciBridgeWindow | None = None
 
@@ -416,7 +422,7 @@ class PciDeviceSpec:
                 raise ValueError("MSI-X 引用的 VF BAR 不存在")
             self._validate_msix_layout(sriov.vf_bars)
 
-    def _validate_msix_layout(self, bars: tuple[PciBarSpec, ...]) -> None:
+    def _validate_msix_layout(self, bars: PciBarSpecs) -> None:
         msix = self.msix
         assert msix is not None
         bar_size = next(bar.size for bar in bars if bar.index == msix.bar_index)

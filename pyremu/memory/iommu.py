@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from pyremu.basic_types import IntValues
 from pyremu.memory.mmu import (
     PageWalkAccess,
     sv39_two_stage_translate,
@@ -66,7 +67,7 @@ class Iommu:
         """按设备号查询设备上下文."""
         return self._contexts.get(device_id)
 
-    def device_ids(self) -> tuple[int, ...]:
+    def device_ids(self) -> IntValues:
         """按升序返回已绑定的设备号."""
         return tuple(sorted(self._contexts))
 

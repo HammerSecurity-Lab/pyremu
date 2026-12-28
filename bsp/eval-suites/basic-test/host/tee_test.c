@@ -53,7 +53,7 @@ static int do_create(struct tee_create_args *args) {
 	return (int)host_tee_create(fd, args);
 }
 
-static int do_enter(struct tee_enclave_run_args *args) {
+static int do_enter(struct tee_run_args *args) {
 	/* 成功时返回运行状态枚举 (tee_run_state, >= 0), 失败返回 -errno. */
 	return (int)host_tee_enter(fd, args);
 }
@@ -66,7 +66,6 @@ static int do_shutdown(unsigned long long enclave_id) {
 	/* 本文件的飞地均由 TEE_IOC_CREATE 创建, 其登记的管理令牌恒为 0. */
 	return (int)host_tee_shutdown(fd, enclave_id, 0);
 }
-
 
 /* ---- main ---- */
 
@@ -146,7 +145,7 @@ int main(
 	puts("[test] CREATE: enclave created & suspended, back in host");
 
 	/* 5. ENTER */
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = 0,
 		.max_seconds = 0,

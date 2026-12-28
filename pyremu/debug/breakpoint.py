@@ -34,7 +34,10 @@ _COMPARE_OPS = {
 }
 
 
-def _parse_bp_condition(text: str) -> tuple[str, str, str, int] | None:
+BpCondition = tuple[str, str, str, int]
+
+
+def _parse_bp_condition(text: str) -> BpCondition | None:
     """解析 "reg/csr <name> [比较符] <值>" 形式的断点条件.
 
     比较符可缺省 (缺省视为相等), 也可能与寄存器名或数值粘连, 例如:

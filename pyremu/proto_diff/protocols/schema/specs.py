@@ -8,6 +8,7 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from pyremu.basic_types import IntPair, StrPair, StrValues
 from pyremu.basic_types.exceptions import SchemaError
 from pyremu.utils.wrapper import raise_as
 
@@ -32,7 +33,7 @@ class FieldSpec:
     format: str
     scale: int
     when: str | None
-    bitfields: tuple[BitFieldSpec, ...]
+    bitfields: BitFieldSpecs
     group: str | None
     tail: bool
 
@@ -67,18 +68,38 @@ class NextSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class ChecksumSpec:
+    field: str
+    algorithm: str
+    has_pseudo: bool
+    replace_zero: int
+    has_payload: bool = True
+    error: str | None = None
+    when: str | None = None
+
+
+BitFieldSpecs = tuple[BitFieldSpec, ...]
+FieldSpecs = tuple[FieldSpec, ...]
+ComputedSpecs = tuple[ComputedSpec, ...]
+DerivedSpecs = tuple[DerivedSpec, ...]
+RuleSpecs = tuple[RuleSpec, ...]
+SpanMap = dict[str, IntPair]
+
+
+@dataclass(frozen=True, slots=True)
 class ProtocolSchema:
     name: str
     endian: str
-    container: tuple[str, ...]
+    container: StrValues
     min_size: int
-    fields: tuple[FieldSpec, ...]
-    computed: tuple[ComputedSpec, ...]
-    derived: tuple[DerivedSpec, ...]
-    rules: tuple[RuleSpec, ...]
+    fields: FieldSpecs
+    computed: ComputedSpecs
+    derived: DerivedSpecs
+    rules: RuleSpecs
     layer_end: str | None
     defaults: dict[str, Any]
     next: NextSpec | None
+    checksum: ChecksumSpec | None = None
 
     def validate(self, protocol_names: Collection[str]) -> None:
         """检查字段、位域、派生与表达式定义的一致性."""
@@ -102,6 +123,7 @@ class SchemaValidator:
         self._validate_computed()
         self._validate_derived()
         self._validate_next()
+        self._validate_checksum()
         self._validate_expressions()
 
     def _validate_fields(self) -> None:
@@ -139,6 +161,15 @@ class SchemaValidator:
         names.update(computed.name for computed in self._schema.computed)
         return names
 
+    def _validate_checksum(self) -> None:
+        checksum = self._schema.checksum
+        if checksum is None:
+            return
+        if checksum.algorithm != "internet":
+            self._fail(f"未知校验和算法: {checksum.algorithm}")
+        if checksum.field not in self._known_names():
+            self._fail(f"checksum 引用未定义字段 {checksum.field}")
+
     def _validate_next(self) -> None:
         next_spec = self._schema.next
         if next_spec is None:
@@ -153,7 +184,7 @@ class SchemaValidator:
         for context, expression in self._iter_expressions():
             self._check_expression(context, expression)
 
-    def _iter_expressions(self) -> Iterator[tuple[str, str]]:
+    def _iter_expressions(self) -> Iterator[StrPair]:
         schema = self._schema
         for spec in schema.fields:
             if isinstance(spec.size, str):
@@ -175,6 +206,8 @@ class SchemaValidator:
             yield f"第 {index} 条 rule 的 when", rule.when
         if schema.layer_end is not None:
             yield "layer_end", schema.layer_end
+        if schema.checksum is not None and schema.checksum.when is not None:
+            yield "checksum 的 when", schema.checksum.when
 
     def _check_expression(
         self,
@@ -202,4 +235,4 @@ class LayerResult:
     next_start: int = 0
     layer_end: int = 0
     unmatched_status: str | None = None
-    field_spans: dict[str, tuple[int, int]] = field(default_factory=dict)
+    field_spans: SpanMap = field(default_factory=dict)

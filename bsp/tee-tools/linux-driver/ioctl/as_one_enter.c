@@ -1,5 +1,5 @@
 /*
-    as_one_enter.c — TEE_IOC_ENTER_BATCH 的实现
+    as_one_enter.c — TEE_IOC_AS_ONE_ENTER 的实现
 
     SPDX-License-Identifier: MIT
 */
@@ -11,25 +11,32 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_as_one_enter(unsigned long arg) {
 	struct sbiret ret;
-	struct tee_enclave_token_args kargs;
+	struct tee_as_one_enter_args kargs;
 
 	if (copy_from_user(&kargs, (void __user *)arg, sizeof(kargs))) {
 		return -EFAULT;
 	}
 
 	ret = sbi_enclave_ecall_2(
-		SBI_ENCLAVE_EXT_ENTER_BATCH, kargs.enclave_id, kargs.token
+		SBI_ENCLAVE_EXT_AS_ONE_ENTER, kargs.enclave_id, kargs.token
 	);
 
 	if ((long)ret.error < 0) {
-		pr_err("tee_enclave: ENTER_BATCH(516) failed, error=%ld\n", ret.error);
-		return sbi_err_to_errno((long)ret.error);
+		return tee_sbi_error("AS_ONE_ENTER(516)", (long)ret.error);
 	}
-	/* 与 ENTER 相同: a1 为交还控制时的运行状态. */
-	return (long)ret.value;
+	{
+		unsigned long long value = (unsigned long long)ret.value;
+
+		kargs.exit_code = value >> 32;
+		if (copy_to_user((void __user *)arg, &kargs, sizeof(kargs))) {
+			return -EFAULT;
+		}
+		/* 与 ENTER 相同: 低 32 位为交还控制时的运行状态. */
+		return (long)(value & 0xFFFFFFFFULL);
+	}
 }

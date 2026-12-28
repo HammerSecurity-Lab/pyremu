@@ -19,6 +19,7 @@ def _setup(tmp_path: Path, log_text: str) -> tuple[Path, Path]:
     (payload / "stage-tx").mkdir(parents=True)
     (payload / "stage-tx" / "init").write_text("x")
     (payload / "initramfs-tx-1-hci.cpio.gz").write_text("x")
+    (payload / "freebsd-init-loader").write_text("x")
     output.mkdir()
     (output / "tx.log").write_text(log_text, encoding="utf-8")
     (output / "summary.json").write_text('{"is_success": false}\n')
@@ -38,6 +39,7 @@ def test_user_space_failure_is_cleaned(tmp_path: Path) -> None:
     _run(payload, output, 1)
     assert not (payload / "stage-tx").exists()
     assert not (payload / "initramfs-tx-1-hci.cpio.gz").exists()
+    assert not (payload / "freebsd-init-loader").exists()
 
 
 def test_kernel_crash_is_retained(tmp_path: Path) -> None:
@@ -99,3 +101,20 @@ def test_force_cleans_even_on_crash(tmp_path: Path) -> None:
     payload, output = _setup(tmp_path, "Oops: kernel page fault\n")
     subprocess.run([str(SCRIPT), "--force", str(payload)], check=True)
     assert not (payload / "stage-tx").exists()
+
+
+def test_nested_crash_is_retained(tmp_path: Path) -> None:
+    """输出目录嵌套时任一端点日志的内核崩溃均保留载荷产物."""
+    payload = tmp_path / "proto_diff"
+    payload.mkdir()
+    (payload / "init-tx-1-10-hci").write_text("x")
+    output = tmp_path / "output"
+    case = output / "size-1" / "size-1-chunk-10"
+    case.mkdir(parents=True)
+    (case / "tx.log").write_text(
+        "[    1.234] Kernel panic - not syncing: test\n",
+        encoding="utf-8",
+    )
+    (case / "summary.json").write_text('{"is_success": false}\n')
+    _run(payload, output, 1)
+    assert (payload / "init-tx-1-10-hci").exists()

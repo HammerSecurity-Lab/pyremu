@@ -21,7 +21,12 @@ from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
     POWER_REG_CTRL,
 )
-from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.primitives import (
+    Register,
+    RegisterField,
+    RegisterFields,
+    Registers,
+)
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.file_ops import ACCESS_WRITE_ONLY
 
@@ -112,7 +117,7 @@ class PowerCtrlModel(PeripheralModel):
     name = "power_ctrl"
     description = "关机与复位请求设备"
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         return (
             Register(
                 "ctrl",
@@ -122,7 +127,7 @@ class PowerCtrlModel(PeripheralModel):
             ),
         )
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         return (
             RegisterField(
                 "ctrl_request",

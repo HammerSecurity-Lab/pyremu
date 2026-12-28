@@ -532,7 +532,7 @@ class TestRegistry:
         dbg, buf = _make_sym_dbg()
         mod = _mod(verify_epoch=0)
         dbg._sym_mods.append(mod)
-        dbg._instr_count = 1
+        dbg.hart._total_instrs = 1
         monkeypatch.setattr(
             registry.loader, "verify_module", lambda *args: False
         )
@@ -546,7 +546,7 @@ class TestRegistry:
         unverified = _mod(is_verified=False)
         unchanged = _mod(verify_epoch=0)
         dbg._sym_mods.extend([unverified, unchanged])
-        dbg._instr_count = 0
+        dbg.hart._total_instrs = 0
         calls = []
 
         def verify(*args):
@@ -561,7 +561,7 @@ class TestRegistry:
         dbg, _ = _make_sym_dbg()
         mod = _mod(verify_epoch=0)
         dbg._sym_mods.append(mod)
-        dbg._instr_count = 5
+        dbg.hart._total_instrs = 5
         monkeypatch.setattr(
             registry.loader, "verify_module", lambda *args: True
         )

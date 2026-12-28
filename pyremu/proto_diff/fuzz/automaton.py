@@ -12,21 +12,10 @@ from pyremu.basic_types.automaton import (
     START_STATE,
     TransitionResult,
 )
-from pyremu.proto_diff.trace import TraceEvent
+from pyremu.proto_diff.types import EventLabel, TraceEvent
 
-EventLabel = tuple
-
-
-def default_label(event: TraceEvent) -> EventLabel:
-    """取轨迹事件的语义标签, 用于合并相同协议流程."""
-    return (
-        event.direction,
-        event.protocol,
-        event.kind,
-        event.fields,
-        event.offset,
-        event.length,
-    )
+EdgeKey = tuple[str, EventLabel]
+TraceEdges = tuple[AutomatonEdge[EventLabel], ...]
 
 
 class TraceAutomaton(DFA[EventLabel]):
@@ -39,15 +28,14 @@ class TraceAutomaton(DFA[EventLabel]):
 
     def __init__(
         self,
-        label_fn: Callable[[TraceEvent], EventLabel] = default_label,
+        label_fn: Callable[[TraceEvent], EventLabel] = TraceEvent.to_label,
     ) -> None:
         super().__init__(START_STATE)
         self._label_fn = label_fn
-        self._index: dict[
-            tuple[str, EventLabel], AutomatonEdge[EventLabel]
-        ] = {}
+        self._index: dict[EdgeKey, AutomatonEdge[EventLabel]] = {}
         self._next_state = 0
         self._edge_visits: dict[int, int] = {}
+        self.state = self.start_state
 
     @property
     def is_deterministic(self) -> bool:
@@ -63,6 +51,11 @@ class TraceAutomaton(DFA[EventLabel]):
     def priority(self, edge: AutomatonEdge[EventLabel]) -> float:
         """新发现的边优先级最高, 随后随访问次数衰减."""
         return 1.0 / (1.0 + float(self.visits(edge)))
+
+    @property
+    def unvisited_edges(self) -> TraceEdges:
+        """返回尚未经过的迁移边."""
+        return tuple(edge for edge in self.edges if self.visits(edge) == 0)
 
     def extend(
         self,
@@ -81,11 +74,20 @@ class TraceAutomaton(DFA[EventLabel]):
         self._index[(state, label)] = edge
         return TransitionResult(edge, destination, True)
 
+    def reset_state(self) -> None:
+        self.state = self.start_state
+
+    def advance(self, event: TraceEvent) -> TransitionResult[EventLabel]:
+        """按当前状态接收一个事件并推进到目标状态."""
+        result = self.extend(self.state, event)
+        self.state = result.destination
+        return result
+
     def merge_trace(
         self,
         events: Iterable[TraceEvent],
         start_state: str = START_STATE,
-    ) -> tuple[AutomatonEdge[EventLabel], ...]:
+    ) -> TraceEdges:
         """把一条事件轨迹合并进自动机, 返回本次新发现的边."""
         state = start_state
         new_edges: list[AutomatonEdge[EventLabel]] = []
@@ -107,9 +109,10 @@ class TraceAutomaton(DFA[EventLabel]):
             if state not in self.states:
                 raise ValueError(f"未知状态: {state}")
             for edge in self.outgoing(state):
-                if edge.label == label:
-                    self._record_visit(edge)
-                    destinations.add(edge.destination)
+                if edge.label != label:
+                    continue
+                self._record_visit(edge)
+                destinations.add(edge.destination)
         return frozenset(destinations)
 
     def choose_edge(
@@ -140,13 +143,49 @@ class TraceAutomaton(DFA[EventLabel]):
                 {
                     "source": edge.source,
                     "destination": edge.destination,
-                    "label": list(edge.label),
+                    "label": edge.label.to_json(),
                     "visits": self.visits(edge),
                     "priority": self.priority(edge),
                 }
                 for edge in self.edges
             ],
         }
+
+    @classmethod
+    def from_json(cls, data: dict) -> TraceAutomaton:
+        """从 to_json 的结果恢复状态、迁移与访问次数."""
+        if not isinstance(data, dict):
+            raise ValueError("自动机 JSON 必须是对象")
+        automaton = cls()
+        states = data.get("states", ())
+        if not isinstance(states, (list, tuple)):
+            raise ValueError("自动机 states 必须是数组")
+        highest_state = -1
+        for name in states:
+            state = str(name)
+            automaton.add_state(state)
+            if state.startswith("state-") and state[6:].isdigit():
+                highest_state = max(highest_state, int(state[6:]))
+        automaton._next_state = highest_state + 1
+        edges = data.get("edges", ())
+        if not isinstance(edges, (list, tuple)):
+            raise ValueError("自动机 edges 必须是数组")
+        for item in edges:
+            if not isinstance(item, dict):
+                raise ValueError("自动机迁移边必须是对象")
+            source = str(item["source"])
+            destination = str(item["destination"])
+            label = EventLabel.from_json(item["label"])
+            if source not in automaton.states:
+                automaton.add_state(source)
+            if destination not in automaton.states:
+                automaton.add_state(destination)
+            edge = automaton.add_edge(source, destination, label)
+            automaton._index[(source, label)] = edge
+            visits = int(item.get("visits", 0))
+            if visits > 0:
+                automaton._edge_visits[id(edge)] = visits
+        return automaton
 
     def _new_state(self) -> str:
         state = f"state-{self._next_state}"
@@ -160,8 +199,8 @@ class TraceAutomaton(DFA[EventLabel]):
 
 __all__ = [
     "AutomatonEdge",
+    "EventLabel",
     "START_STATE",
     "TraceAutomaton",
     "TransitionResult",
-    "default_label",
 ]

@@ -5,10 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import threading
 
-from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
-from pyremu.proto_diff.fuzz.policy.decision import LinkDecision
+from pyremu.basic_types import Counter, FloatValues, IntPair
 from pyremu.proto_diff.fuzz.policy.link import LinkPolicy
-from pyremu.proto_diff.fuzz.policy.source import PolicyHooks
+from pyremu.proto_diff.fuzz.policy.source import (
+    LinkDecision,
+    PolicyHooks,
+)
+from pyremu.proto_diff.semantics import SemanticFeedback
 from pyremu.utils.math import walk_weights
 from pyremu.utils.rand import seeded_rng
 
@@ -28,8 +31,11 @@ class RandomWalkPolicy(PolicyHooks):
     _lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False
     )
-    _state: dict[str, tuple[int, tuple[float, ...]]] = field(
+    _state: dict[IntPair, FloatValues] = field(
         default_factory=dict, init=False, repr=False
+    )
+    _round_counter: Counter = field(
+        default_factory=Counter, init=False, repr=False
     )
 
     def __post_init__(self) -> None:
@@ -44,6 +50,11 @@ class RandomWalkPolicy(PolicyHooks):
     def mutations(self) -> tuple:
         return self.base.mutations
 
+    @property
+    def _round(self) -> int:
+        """当前轮次编号; 首次调用 start_round 前与首次调用时均为 0."""
+        return max(self._round_counter.value - 1, 0)
+
     def event_for(
         self,
         direction: str,
@@ -56,6 +67,7 @@ class RandomWalkPolicy(PolicyHooks):
     def start_round(self) -> None:
         """开始新一轮, 清空窗口状态与可重放历史."""
         self._state.clear()
+        self._round_counter()
         self.base.start_round()
 
     def observe(
@@ -68,17 +80,18 @@ class RandomWalkPolicy(PolicyHooks):
         self.base.observe(direction, index, frame, records)
 
     def on_feedback(self, feedback: SemanticFeedback) -> None:
-        del feedback
+        pass
 
     def to_json(self) -> dict:
         return {
             "mode": "walk",
+            "round": self._round,
             "window": self.window,
             "step": self.step,
             "base": self.base.to_json(),
         }
 
-    def current_weights(self, direction: str, index: int) -> tuple[float, ...]:
+    def current_weights(self, direction: str, index: int) -> FloatValues:
         """给出指定帧所处窗口的各权重, 顺序与归一化输入一致."""
         target = (max(index, 1) - 1) // self.window
         with self._lock:
@@ -87,10 +100,15 @@ class RandomWalkPolicy(PolicyHooks):
                 start, weights = 0, self._base_weights()
             while start < target:
                 start += 1
-                rng = seeded_rng(self.base.seed, direction, start)
+                rng = seeded_rng(
+                    self.base.seed,
+                    self._round,
+                    direction,
+                    start,
+                )
                 weights = walk_weights(weights, self.step, rng)
             self._state[direction] = (start, weights)
             return weights
 
-    def _base_weights(self) -> tuple[float, ...]:
+    def _base_weights(self) -> FloatValues:
         return self.base.weight_values()

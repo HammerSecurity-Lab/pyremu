@@ -1,0 +1,21 @@
+# IPv6 逐跳选项、路由与目的选项扩展头 (next_header 0/43/60).
+name: ipv6_ext
+endian: be
+container: [ip, v6_ext]
+min_size: 2
+fields:
+  - {name: next_header, size: 1}
+  - {name: hdr_ext_len, size: 1}
+  - name: rest
+    size: "max((hdr_ext_len + 1) * 8 - 2, 0)"
+    internal: true
+next:
+  field: next_header
+  map:
+    0: ipv6_ext
+    43: ipv6_ext
+    60: ipv6_ext
+    44: ipv6_fragment
+    6: tcp
+    17: udp
+    58: icmpv6

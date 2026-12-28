@@ -8,6 +8,9 @@
 from dataclasses import dataclass, field
 from os import PathLike
 
+SymbolRange = tuple[int, int, str]
+SymbolRanges = list[SymbolRange]
+
 ELF_MAGIC = b"\x7fELF"
 PE_MAGIC = b"MZ"
 
@@ -61,7 +64,7 @@ class FirmwareImage:
     segments: list[FirmwareSegment]
     format: str
     symbols: dict[str, int] = field(default_factory=dict)
-    symbol_ranges: list[tuple[int, int, str]] = field(default_factory=list)
+    symbol_ranges: SymbolRanges = field(default_factory=list)
 
 
 def detect_format(

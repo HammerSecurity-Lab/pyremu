@@ -55,7 +55,10 @@ MISA_MXL_RV64 = 2 << 62
 MISA_PRIV_BITS = (1 << 18) | (1 << 20)
 
 
-def encode_isa_ext_bits(names: Iterable[str]) -> tuple[list[int], int]:
+IsaExtBits = tuple[list[int], int]
+
+
+def encode_isa_ext_bits(names: Iterable[str]) -> IsaExtBits:
     """把扩展名集合编码为引擎侧 ``IsaExtBits`` 的载荷与组数.
 
     返回 (载荷, 使用的组数). 载荷长度为 ``ISA_EXT_MAX_WORDS``; 未登记的扩展名

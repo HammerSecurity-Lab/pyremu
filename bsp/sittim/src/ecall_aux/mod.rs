@@ -1,12 +1,12 @@
 //! ecall aux interface
 
-mod batch;
+mod as_one;
 mod common;
 mod enclave;
 mod mem;
 mod sys;
 
-pub use batch::*;
+pub use as_one::*;
 pub use enclave::*;
 pub use mem::*;
 pub use sys::*;

@@ -2,6 +2,7 @@
 """由 assets/yaml/protocols 中的协议定义驱动的通用报文头解析器."""
 
 from pyremu.basic_types.exceptions import SchemaError
+from pyremu.proto_diff.protocols.schema.encoder import LayerEncoder
 from pyremu.proto_diff.protocols.schema.formula import eval_formula
 from pyremu.proto_diff.protocols.schema.loader import (
     load_protocol_schema,
@@ -16,6 +17,7 @@ from pyremu.proto_diff.protocols.schema.runtime import (
 )
 from pyremu.proto_diff.protocols.schema.specs import (
     BitFieldSpec,
+    ChecksumSpec,
     ComputedSpec,
     DerivedSpec,
     FieldSpec,
@@ -27,9 +29,11 @@ from pyremu.proto_diff.protocols.schema.specs import (
 
 __all__ = [
     "BitFieldSpec",
+    "ChecksumSpec",
     "ComputedSpec",
     "DerivedSpec",
     "FieldSpec",
+    "LayerEncoder",
     "LayerResult",
     "NextSpec",
     "PROTOCOL_ASSET_DIR",

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pyremu.basic_types import IntPair, IntTriple
 from pyremu.lib import FpOut, loaded_lib, native_available
 
 
@@ -10,7 +11,7 @@ def fp_exec_op(
     funct7: int,
     funct3: int,
     rs2: int,
-    src_bits: tuple[int, int],
+    src_bits: IntPair,
     frm: int,
 ) -> FpOut:
     """OP-FP compute via native softfloat.  Requires the native library.
@@ -31,7 +32,7 @@ def fp_exec_fma(
     opcode: int,
     rm: int,
     fmt: int,
-    src_bits: tuple[int, int, int],
+    src_bits: IntTriple,
     frm: int,
 ) -> FpOut:
     """FMA compute via native softfloat.  Requires the native library.

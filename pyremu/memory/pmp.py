@@ -21,6 +21,7 @@ import ctypes
 from dataclasses import dataclass
 from typing import Any
 
+from pyremu.basic_types import IntPair
 from pyremu.configs_gen import PMP_ENTRIES
 from pyremu.memory.consts import (
     PMP_A_MASK,
@@ -44,7 +45,7 @@ def _decode_pmpcfg(cfg_val: int, entry_idx: int) -> int:
     return (cfg_val >> shift) & 0xFF
 
 
-def decode_napot(pmpaddr_val: int) -> tuple[int, int]:
+def decode_napot(pmpaddr_val: int) -> IntPair:
     """解码 NAPOT 格式的 pmpaddr -> (base, size).
 
     算法: 统计 pmpaddr 中从 LSB 开始的连续 1 的个数 k,
@@ -78,7 +79,7 @@ def _decode_tor(
     pmpaddr_prev: int,
     pmpaddr_cur: int,
     entry_idx: int,
-) -> tuple[int, int]:
+) -> IntPair:
     """TOR: 范围为 [prev << 2, cur << 2). 条目 0 的下界为 0."""
     lo = 0 if entry_idx == 0 else (pmpaddr_prev << 2)
     hi = pmpaddr_cur << 2
@@ -255,7 +256,7 @@ class Pmp:
         self._cfg_view = self._ctypes_view(self._flat_cfg, ctypes.c_uint8)
         self._addr_view = self._ctypes_view(self._flat_addr, ctypes.c_uint64)
 
-    def flat_buffer_ptrs(self) -> tuple[int, int] | None:
+    def flat_buffer_ptrs(self) -> IntPair | None:
         """给出 cfg 与 addr 缓冲区的地址; 无法共享存储时返回 None."""
         if self._cfg_view is None or self._addr_view is None:
             return None

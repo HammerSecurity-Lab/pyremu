@@ -24,8 +24,8 @@ uv sync && source .venv/bin/activate
 # 同时以交互式调试器加载固件
 python -m pyremu.debugger \
 --ram-base=0x80000000     \
---preload build/firm-bin/kei.sav:0x40000000 \
-build/elf/custom_opensbi_fw_payload.elf # 这个需要自己建opensbi或者别的兼容sbi调用规范的elf文件。
+--preload build/tee/firm-bin/kei.sav:0x40000000 \
+build/tee/elf/custom_opensbi_fw_payload.elf # 这个需要自己建opensbi或者别的兼容sbi调用规范的elf文件。
 
 # 纯 Python API 示例
 python ex./demo_emulator.py
@@ -45,19 +45,20 @@ uv run python tools/parse/jmp_instr_counter.py  # 统计基本块终结指令的
 
 ## 提交前检查 (pre-commit)
 
-仓库自带的 [tools/git-hooks/pre-commit](../tools/git-hooks/pre-commit) 在每次 `git commit` 前
-运行检查与格式化: 逐个文件做格式检查, 需要格式化的文件由挂载函数(hook)格式化并加入索引, 格式化
-失败或静态检查不通过时中止提交. 格式化与静态检查全部通过后, 挂载函数在仓库根目录执行 `make test`,
-用例失败同样中止提交. `make test` 需要 `llvm-mc`、`ld.lld`、`cargo` 与 `uv`.
-Git 默认只从 `.git/hooks/` 读取待挂载执行的脚本, 需在仓库根目录执行一次以下命令, 把项目
-挂载目录指向该脚本:
+仓库自带的 [tools/hooks/git-pre-commit.sh](../tools/hooks/git-pre-commit.sh) 在每次
+`git commit` 前运行检查与格式化: `tools/lint/py.sh`、`tools/lint/rs.sh` 与 `tools/lint/c.sh`
+依次检查暂存文件, 需要格式化的文件由脚本格式化并加入索引, 静态检查不通过时中止提交. 检查全部
+通过后由 `tools/test.sh --full` 执行 `make test`, 用例失败同样中止提交. `make test` 需要
+`llvm-mc`、`ld.lld`、`cargo` 与 `uv`.
+Git 默认只从 `.git/hooks/` 读取钩子, 需在仓库根目录执行一次以下命令, 建立指向该脚本的符号链接:
 
 ```bash
-git config core.hooksPath tools/git-hooks
+ln -sf ../../tools/hooks/git-pre-commit.sh .git/hooks/pre-commit
 ```
 
-该设置写入当前克隆的 `.git/config`, 不影响其他克隆; 重新克隆或更换机器后需再次执行。
-取消绑定用 `git config --unset core.hooksPath`。
+该符号链接位于当前克隆的 `.git/hooks/` 下, 不影响其他克隆; 重新克隆或更换机器后需再次执行。
+取消绑定用 `rm .git/hooks/pre-commit`。先前用 `git config core.hooksPath` 指定过钩子目录的克隆
+需先执行 `git config --unset core.hooksPath`。
 
 
 ## 已实现的 RISC-V 特性

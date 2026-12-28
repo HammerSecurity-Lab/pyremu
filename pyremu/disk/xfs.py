@@ -14,6 +14,7 @@ import io
 from pathlib import Path
 import struct
 
+from pyremu.basic_types import FlagTable
 from pyremu.basic_types.exceptions import DiskFormatError
 from pyremu.disk.base import DiskRegion, DiskSummary
 from pyremu.utils.math import is_power_of_two_in
@@ -37,14 +38,14 @@ MAX_SECTOR_SIZE = 32768
 VALID_INODE_SIZES = (256, 512, 1024, 2048)
 VALID_VERSIONS = (4, 5)
 
-RO_COMPAT_FEATURES: tuple[tuple[int, str], ...] = (
+RO_COMPAT_FEATURES: FlagTable = (
     (0x1, "finobt"),
     (0x2, "rmapbt"),
     (0x4, "reflink"),
     (0x8, "inobtcnt"),
 )
 
-INCOMPAT_FEATURES: tuple[tuple[int, str], ...] = (
+INCOMPAT_FEATURES: FlagTable = (
     (0x1, "ftype"),
     (0x2, "sparse_inodes"),
     (0x4, "meta_uuid"),

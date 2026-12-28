@@ -13,10 +13,17 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from pyremu.basic_types import StrPair, StrValues
 from pyremu.basic_types.exceptions import UsageError
 from pyremu.debug.attrs import SharedAttrs
 from pyremu.utils.tick import fmt_curr_ms
 from pyremu.utils.type_aux.string import fmt_size
+
+HelpEntry = StrPair
+HelpEntries = tuple[HelpEntry, ...]
+HelpSection = tuple[str, HelpEntries]
+HelpSections = tuple[HelpSection, ...]
+CommandNames = StrValues
 
 CSR_USAGE = (
     "用法: csr <name>  或  csr <name1>, <name2>, ...\n"
@@ -25,7 +32,7 @@ CSR_USAGE = (
     "  例: csr list"
 )
 
-_HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+_HELP_SECTIONS: HelpSections = (
     (
         "执行控制",
         (
@@ -439,7 +446,7 @@ class DispatchOps(SharedAttrs):
         self._console.print("[dim]调试器已退出[/]")
 
     @staticmethod
-    def _section(title: str, rows: Sequence[tuple[str, str]]) -> Table:
+    def _section(title: str, rows: Sequence[HelpEntry]) -> Table:
         """构造一节帮助文本; 方括号是用法里的字面字符, 不按标记解析."""
         tab = Table(title=title, border_style="green", show_header=False)
         tab.add_column("cmd", style="cyan", no_wrap=True)
@@ -456,7 +463,7 @@ class DispatchOps(SharedAttrs):
 
 # 全部 REPL 命令名; 补全词表与分发键由此保持同一来源.
 # 退出命令在分发前单独判定, 故不在这张表里, 需要另行列出.
-COMMAND_NAMES: tuple[str, ...] = (
+COMMAND_NAMES: CommandNames = (
     *DispatchOps._DISPATCH_HANDLERS,
     "q",
     "quit",

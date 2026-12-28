@@ -807,11 +807,11 @@ class TestImsicFfiWriteThrough:
 
         imsic.set_ip_number(0, "S", 10)
 
-        assert states[0].imsic_s.eip[0] == 1 << 10, "注入的 eip 位必须写穿"
-        assert states[0].imsic_s.eip_ext_any == 1, (
+        assert states[0].imsic.s.eip[0] == 1 << 10, "注入的 eip 位必须写穿"
+        assert states[0].imsic.s.eip_ext_any == 1, (
             "外部中断存在性缓存必须同步置位"
         )
-        assert states[1].imsic_s.eip[0] == 0, "其它 hart 的数组不得被污染"
+        assert states[1].imsic.s.eip[0] == 0, "其它 hart 的数组不得被污染"
 
     def test_set_ip_number_marks_changed_words_dirty(self):
         """写穿只标出发生变化的字, 摘要由引擎按自己的 eie 重算.
@@ -825,16 +825,16 @@ class TestImsicFfiWriteThrough:
         imsic.csr_write(0, "S", 0x70, 1)
         imsic.set_ip_number(0, "S", 10)
 
-        assert states[0].imsic_s.eip_dirty_words & 1, "变化的字必须置位待重算位"
+        assert states[0].imsic.s.eip_dirty_words & 1, "变化的字必须置位待重算位"
 
         # 重复注入同一编号不改变字, 不产生新的待重算位.
-        states[0].imsic_s.eip_dirty_words = 0
+        states[0].imsic.s.eip_dirty_words = 0
         imsic.set_ip_number(0, "S", 10)
-        assert states[0].imsic_s.eip_dirty_words == 0
+        assert states[0].imsic.s.eip_dirty_words == 0
 
         # 另一个字发生变化时只标该字.
         imsic.set_ip_number(0, "S", 40)
-        assert states[0].imsic_s.eip_dirty_words == 1 << 1
+        assert states[0].imsic.s.eip_dirty_words == 1 << 1
 
     def test_clear_ip_number_republishes(self):
         """clear_ip_number 后写穿的位随之清除, 缓存归零."""
@@ -842,12 +842,12 @@ class TestImsicFfiWriteThrough:
         states = (HartState * 2)()
         imsic.bind_ffi_states(states)
         imsic.set_ip_number(0, "S", 10)
-        assert states[0].imsic_s.eip[0] == 1 << 10
+        assert states[0].imsic.s.eip[0] == 1 << 10
 
         imsic.clear_ip_number(0, "S", 10)
 
-        assert states[0].imsic_s.eip[0] == 0, "撤除的 eip 位必须同步清除"
-        assert states[0].imsic_s.eip_ext_any == 0
+        assert states[0].imsic.s.eip[0] == 0, "撤除的 eip 位必须同步清除"
+        assert states[0].imsic.s.eip_ext_any == 0
 
     def test_publish_skipped_without_binding(self):
         """未绑定共享数组 (纯 Python 路径) 时注入照常工作, 不得抛异常."""
@@ -893,7 +893,7 @@ class TestImsicFfiWriteThrough:
         emu.interrupts.imsic.csr_write(0, "S", 0x70, 1)
         emu.interrupts.imsic.csr_write(0, "S", 0xC0, 1 << 10)
         emu.interrupts.imsic.set_ip_number(0, "S", 10)
-        assert emu._native.hart_states[0].imsic_s.eip[0] == 1 << 10
+        assert emu._native.hart_states[0].imsic.s.eip[0] == 1 << 10
 
 
 class TestImsicConfig:

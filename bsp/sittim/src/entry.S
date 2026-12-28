@@ -161,6 +161,29 @@ setup_early_stvec:
     ld   a1, 8(sp)              // a1 = smode_sp
     ld   a2, 16(sp)             // a2 = va_offset
     addi sp, sp, 32             // 恢复临时栈指针
+    /*
+        把 PIE 绝对指针从启动副本的物理地址改为管理程序虚拟地址.
+        首次重定位在 MMU 使能前完成, 绝对指针指向完整映像的物理副本; MMU
+        使能后代码取自共享代码段、数据取自本飞地的数据分区, 启动代码分区随后
+        由 513 号调用释放并复用为载荷代码装载区, 故再为每个目标槽加上虚拟
+        地址偏移. 此处仍在物理地址模式, 目标槽地址为 base_pa + r_offset.
+    */
+    mv    s8, a0
+    mv    s9, a1
+    mv    s10, a2
+.L0_va_reloc_s:
+    auipc a0, %pcrel_hi(_rela_dyn_start)
+    addi  a0, a0, %pcrel_lo(.L0_va_reloc_s)
+.L0_va_reloc_e:
+    auipc a1, %pcrel_hi(_rela_dyn_end)
+    addi  a1, a1, %pcrel_lo(.L0_va_reloc_e)
+    mv    a2, s1
+    mv    a3, s10
+    call  patch_relocations_for_va
+    mv    a0, s8
+    mv    a1, s9
+    mv    a2, s10
+    fence rw, rw
 .L0_temp_stvec:
 	// 切换到虚拟地址并启用 MMU
     auipc s7, %pcrel_hi(temp_stvec)

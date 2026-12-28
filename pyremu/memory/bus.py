@@ -37,7 +37,7 @@ import base64
 from functools import partialmethod
 import sys
 
-from pyremu.basic_types import AddrRange
+from pyremu.basic_types import AddrRange, IntPair
 from pyremu.basic_types.exceptions import AccessFaultError
 from pyremu.configs_gen import PYREMU_NO_L2
 from pyremu.nexus.mem import RamView, TlbFlushCounter
@@ -74,6 +74,15 @@ class Device(AddrRange, ABC):
             offset: 相对设备基址的偏移.
             data: 写入数据.
         """
+
+
+StorageEntry = tuple[str, AddrRange]
+StorageInterval = tuple[str, int, int]
+StorageIntervals = tuple[StorageInterval, ...]
+DeviceCacheEntry = tuple[int, int, Device]
+DeviceLookup = tuple[Device | None, int]
+DeviceEntry = tuple[int, Device]
+DeviceEntries = tuple[DeviceEntry, ...]
 
 
 class BootRom(Device):
@@ -211,7 +220,7 @@ class DirectRam:
             return addr - self._pie_ofs_base
         return None
 
-    def pie_ofs_pair(self) -> tuple[int, int]:
+    def pie_ofs_pair(self) -> IntPair:
         """返回 PIE 链接地址区间的基址与字节数; 未施加装载偏移时两者均为 0."""
         return self._pie_ofs_base, self._pie_ofs_size
 
@@ -371,7 +380,7 @@ class Bus:
 
         # 设备查找缓存: 按基址排序的 (base, end, device) 列表, 用于二分查找.
         # add_device 后置 None, 首次 _find_device 时重建.
-        self._device_cache: list[tuple[int, int, Device]] | None = None
+        self._device_cache: list[DeviceCacheEntry] | None = None
 
         # 引导只读存储器: 未注册时保持 None. 它同时位于设备表中, 由
         # add_boot_rom 登记.
@@ -381,7 +390,7 @@ class Bus:
         # 登记, 引导只读存储器由 add_boot_rom 登记; 其余存储器，例如静态随机
         # 存取存储器与闪存，注册时按同一形式登记. 区间范围判定与调试器的
         # 区间列举均取自本表.
-        self._storage_ranges: list[tuple[str, AddrRange]] = [
+        self._storage_ranges: list[StorageEntry] = [
             ("主存", AddrRange(ram_base, ram_size)),
         ]
 
@@ -446,7 +455,7 @@ class Bus:
         )
         return rom
 
-    def _find_device(self, addr: int) -> tuple[Device | None, int]:
+    def _find_device(self, addr: int) -> DeviceLookup:
         """二分查找地址对应的设备及设备内偏移"""
         if self._device_cache is None:
             self._device_cache = sorted(
@@ -474,7 +483,7 @@ class Bus:
         """登记 PIE 固件的链接地址区间; 见 DirectRam.apply_pie_ofs."""
         self._ram_direct.apply_pie_ofs(link_base, link_size)
 
-    def pie_ofs_pair(self) -> tuple[int, int]:
+    def pie_ofs_pair(self) -> IntPair:
         """返回 PIE 链接地址区间的基址与字节数; 未施加装载偏移时两者均为 0."""
         return self._ram_direct.pie_ofs_pair()
 
@@ -530,14 +539,14 @@ class Bus:
         return self.is_ram_range(addr, size) or self.is_device_range(addr, size)
 
     @property
-    def storage_intervals(self) -> tuple[tuple[str, int, int], ...]:
+    def storage_intervals(self) -> StorageIntervals:
         """返回存放映像的存储区间, 每项为 (名称, 起址, 字节数)."""
         return tuple(
             (name, region.base_addr, region.size)
             for name, region in self._storage_ranges
         )
 
-    def device_entries(self) -> tuple[tuple[int, Device], ...]:
+    def device_entries(self) -> DeviceEntries:
         """按基址升序返回已注册设备的 (基址, 设备).
 
         返回的是副本, 调用方不得据此修改设备表; 未注册任何设备时返回空元组.

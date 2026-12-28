@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
-from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.trace import TraceEvent, TraceNormalizer
+from pyremu.proto_diff.event_log import FrameRecords
+from pyremu.proto_diff.types import (
+    TraceEvent,
+    TraceNormalizer,
+)
 
 PROTOCOL = "arp"
 FIELDS = ("oper", "sender_ip", "sender_mac", "target_ip", "target_mac")
@@ -17,7 +20,7 @@ class ArpNormalizer(TraceNormalizer):
 
     def normalize(
         self,
-        records: tuple[FrameRecord, ...],
+        records: FrameRecords,
     ) -> list[TraceEvent]:
         return [
             TraceEvent(

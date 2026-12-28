@@ -8,6 +8,13 @@ fields:
   - {name: dst_port, size: 2}
   - {name: length, size: 2}
   - {name: checksum, size: 2, format: hex}
+derived:
+  - {field: length, value: "8 + payload_length"}
+checksum:
+  field: checksum
+  algorithm: internet
+  pseudo: true
+  replace_zero: 65535
 computed:
   - {name: payload_offset, value: "cursor"}
   - {name: payload_length, value: "length - 8"}

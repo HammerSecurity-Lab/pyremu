@@ -10,7 +10,7 @@ static int run_tx(void) {
 	int fd;
 	int result_fd;
 
-	if (configure_interface("eth0", IP_ADDR) < 0) {
+	if (configure_interface(ENDPOINT_IFACE, IP_ADDR) < 0) {
 		failf("TX config failed: %s", strerror(errno));
 		return 1;
 	}
@@ -23,7 +23,10 @@ static int run_tx(void) {
 	}
 	memset(&peer, 0, sizeof(peer));
 	peer.sin_family = AF_INET;
-	peer.sin_port	= htons(PORT);
+#ifdef __FreeBSD__
+	peer.sin_len = sizeof(peer);
+#endif
+	peer.sin_port = htons(PORT);
 	inet_pton(AF_INET, PEER_ADDR, &peer.sin_addr);
 	buffer = malloc(CHUNK_SIZE);
 	if (buffer == NULL) {
@@ -59,7 +62,7 @@ static int run_rx(void) {
 	int fd;
 	int result_fd;
 
-	if (configure_interface("eth0", IP_ADDR) < 0) {
+	if (configure_interface(ENDPOINT_IFACE, IP_ADDR) < 0) {
 		failf("RX config failed: %s", strerror(errno));
 		return 1;
 	}
@@ -71,7 +74,10 @@ static int run_rx(void) {
 		return 1;
 	}
 	memset(&local, 0, sizeof(local));
-	local.sin_family	  = AF_INET;
+	local.sin_family = AF_INET;
+#ifdef __FreeBSD__
+	local.sin_len = sizeof(local);
+#endif
 	local.sin_addr.s_addr = htonl(INADDR_ANY);
 	local.sin_port		  = htons(PORT);
 	if (bind(fd, (struct sockaddr *)&local, sizeof(local)) < 0) {
@@ -101,10 +107,7 @@ static int run_rx(void) {
 		result_write(result_fd, offset, buffer, (size_t)count);
 		verify = verify_payload(buffer, offset, (size_t)count);
 		if (verify >= 0) {
-			failf(
-				"RX verify failed at %llu",
-				offset + (unsigned long long)verify
-			);
+			failf("RX verify failed at %llu", offset + (unsigned long long)verify);
 			free(buffer);
 			close(fd);
 			return 1;

@@ -65,6 +65,9 @@ pub struct EnclaveContext {
 	/// 授予的数据分区上界, 不含上界.
 	pub granted_end_pa: u64,
 
+	/// 启动代码分区是否已释放为数据类并由本运行时复用为代码段装载区.
+	pub is_boot_code_released: bool,
+
 	/// 屏蔽载荷经控制台写出的字节; 运行时自身的诊断输出不受影响.
 	pub console_quiet: bool,
 
@@ -94,7 +97,7 @@ pub struct EnclaveContext {
 	/// 无法由页计数导出; 已交付页的物理地址另有页表记录, 故只保留当前块。
 	pub umode_curr_mmap_pa: u64,
 
-	/// S-mode 页表与内核栈: 自管理器镜像末尾起的一段分区。
+	/// S-mode 页表与内核栈: 自 sittim 映像末尾起, 与当前 sittim 的数据段和 BSS 段同处一个数据分区。
 	pub smode_pool: PoolDesc,
 
 	#[allow(dead_code)]
@@ -180,6 +183,7 @@ pub fn init_context(
 		(*ptr).boot_pa = boot_pa;
 		(*ptr).data_pa = boot_pa + CHUNK_2M_SIZE;
 		(*ptr).granted_end_pa = granted_end_pa;
+		(*ptr).is_boot_code_released = false;
 		(*ptr).enclave_module_load_va = enclave_module_load_va;
 		(*ptr).time_quota = crate::consts::TIME_QUOTA;
 		// 其余字段 = 0 (umode_heap_top, smode_pool, ticks_consumed, shared_buffer, ...)
@@ -231,4 +235,10 @@ pub fn root_pa() -> u64 {
 #[inline]
 pub fn ctx_mut() -> &'static mut EnclaveContext {
 	CTX.get_mut()
+}
+
+/// 记录启动代码分区已由 513 号调用释放, 可供本 TA 装载代码段.
+#[inline]
+pub fn mark_boot_code_released() {
+	ctx_mut().is_boot_code_released = true;
 }

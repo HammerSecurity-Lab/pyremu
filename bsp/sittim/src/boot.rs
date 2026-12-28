@@ -1,7 +1,8 @@
 //! M 模式交付给启动代码的参数.
 //!
 //! 布局与固件的 `struct sittim_boot_args` 一致. CREATE 把实例写在飞地数据类的
-//! 起点, 即映像基址加一个 2 MiB 分区, 只经 a0 交出该地址.
+//! 起点, 即映像基址加一个 2 MiB 分区, 只经 a0 交出该地址. 数据分区末尾的
+//! 1 MiB + 4 KiB 留给 U 模式栈与 argv 页.
 
 use crate::consts::CHUNK_2M_SIZE;
 
@@ -21,7 +22,7 @@ pub struct BootArgs {
 	pub payload_pa: u64,
 	/// 首个载荷的字节数.
 	pub payload_size: u64,
-	/// 执行参数分区的物理基址.
+	/// argv 页的物理基址. 该页之后紧邻 U 模式栈, 两者到达数据分区末尾.
 	pub argv_pa: u64,
 	pub argc: u64,
 	/// 启动行为标志, 见固件 enclave_types.h 的 SITTIM_BOOT_FLAG_*.

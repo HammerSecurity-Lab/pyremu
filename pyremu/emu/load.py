@@ -16,6 +16,7 @@ from pyremu.configs_aux import cfg_int
 from pyremu.platform import DeviceKind
 from pyremu.preload.binaries import (
     firmware_span,
+    ImageKey,
     ImageKind,
     LoadedImage,
 )
@@ -28,10 +29,13 @@ from pyremu.utils.parse_bin import FirmwareImage
 _FAST_LOAD_THRESHOLD = cfg_int("FAST_LOAD_THRESHOLD")
 
 
+UartPorts = tuple[dev_tree.UartPort, ...]
+
+
 class LoadOps:
     """固件、设备树、初始化内存盘与已加载映像登记的步骤."""
 
-    _images: dict[tuple[ImageKind, int], LoadedImage]
+    _images: dict[ImageKey, LoadedImage]
 
     def register_image(
         self,
@@ -82,7 +86,10 @@ class LoadOps:
             spi=self.peripherals.get("spi"),
             i2c_gen=self.peripherals.get("i2c"),
             gpio=self.peripherals.get("gpio"),
-            virtio_blk=self.peripherals.get("virtio_blk"),
+            virtio_blks=tuple(
+                (dev.base_addr, dev.irq)
+                for _name, dev in self.peripherals.virtio_blks
+            ),
             virtio_nets=tuple(
                 (slot, self.peripherals[slot.name])
                 for slot in self._cfg.periph.slots
@@ -114,15 +121,15 @@ class LoadOps:
             reserved_ranges=self._cfg.reserved_memory_ranges,
         )
 
-    def _dtb_uarts(self) -> tuple[dev_tree.UartPort, ...]:
-        """设备树中的串口节点: 控制台串口在前, 串行外设串口在后."""
+    def _dtb_uarts(self) -> UartPorts:
+        """设备树中的串口节点: 控制台串口在前, 其余串口与串行外设在后."""
         uarts: list[dev_tree.UartPort] = []
-        if self.peripherals.get("uart") is not None:
+        for name, uart in self.peripherals.uarts:
             uarts.append(
                 dev_tree.UartPort(
-                    base=self._cfg.periph.uart_base,
-                    irq=self._cfg.periph.uart_irq,
-                    is_console=True,
+                    base=uart.base_addr,
+                    irq=uart.irq,
+                    is_console=name == "uart",
                 )
             )
         for slot in self._cfg.periph.slots:

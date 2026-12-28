@@ -88,7 +88,7 @@ fn handle_amo_arithmetic(
 	let ptr = unsafe { ctx.ram.add(off.unwrap() as usize) };
 	// 在原子读-改-写之前清除全部 hart 的预留地址数组条目, 与 exec_amo_rmw
 	// 一致.
-	lr_clear_all(ctx);
+	ctx.lr_clear_all();
 	let loaded: u64 = match width {
 		4 => {
 			let a = unsafe { &*(ptr as *const AtomicU32) };
@@ -100,7 +100,7 @@ fn handle_amo_arithmetic(
 		}
 		_ => unreachable!(),
 	};
-	write_gpr(state, rd, if width == 4 { sext32(loaded) } else { loaded });
+	state.write_gpr(rd, if width == 4 { sext32(loaded) } else { loaded });
 	4
 }
 
@@ -127,7 +127,7 @@ pub fn handle_amo(
 		}
 	};
 
-	let base = read_gpr(state, f.rs1);
+	let base = state.read_gpr(f.rs1);
 	let va = base; // AMO: rs1 为地址, rs2 为操作数
 
 	// 对齐检查
@@ -156,7 +156,7 @@ pub fn handle_amo(
 	}
 
 	let rd = f.rd;
-	let rs2_val = read_gpr(state, f.rs2);
+	let rs2_val = state.read_gpr(f.rs2);
 
 	// 设备地址: 退出加速执行。
 	if is_device_addr(tr.pa, dev) {
@@ -168,12 +168,12 @@ pub fn handle_amo(
 	match funct5 {
 		0b00010 => {
 			// LR.W 与 LR.D
-			let loaded = ram_read(ctx, tr.pa, width);
-			lr_set(ctx, state.mhartid as u8, tr.pa);
-			state.reservation_valid = 1;
-			state.reservation_addr = tr.pa;
-			state.reservation_value = loaded;
-			write_gpr(state, rd, if width == 4 { sext32(loaded) } else { loaded });
+			let loaded = ctx.ram_read(tr.pa, width);
+			ctx.lr_set(state.mhartid as u8, tr.pa);
+			state.reservation.valid = 1;
+			state.reservation.addr = tr.pa;
+			state.reservation.value = loaded;
+			state.write_gpr(rd, if width == 4 { sext32(loaded) } else { loaded });
 			4
 		}
 		0b00011 => {
@@ -182,26 +182,25 @@ pub fn handle_amo(
 			// 共享预留地址数组是本 hart 的预留是否仍然有效的唯一依据:
 			// 其他 hart 的写入已经清除该条目时, 本 hart 的 reservation_valid
 			// 仍为 1, 不能据此认定预留有效.
-			let has_reservation = state.reservation_valid != 0
-				&& state.reservation_addr == tr.pa
+			let has_reservation = state.reservation.valid != 0
+				&& state.reservation.addr == tr.pa
 				&& (ctx.lr_reserved.is_null()
-					|| lr_check(ctx, state.mhartid as u8, tr.pa));
+					|| ctx.lr_check(state.mhartid as u8, tr.pa));
 			if !has_reservation {
-				write_gpr(state, rd, 1);
+				state.write_gpr(rd, 1);
 			} else {
 				// 以 LR 读出的值作为期望值执行比较交换, 使另一个 hart
 				// 在 LR 与 SC 之间的写入可见.
-				let is_ok = ram_store_conditional(
-					ctx,
+				let is_ok = ctx.ram_store_conditional(
 					tr.pa,
-					state.reservation_value,
+					state.reservation.value,
 					rs2_val,
 					width,
 				);
-				write_gpr(state, rd, if is_ok { 0 } else { 1 });
+				state.write_gpr(rd, if is_ok { 0 } else { 1 });
 			}
 			// 成功与失败都清除预留, 与解释器一致.
-			state.reservation_valid = 0;
+			state.reservation.valid = 0;
 			4
 		}
 		0b00001 | 0b00000 | 0b00100 | 0b01100 | 0b01000 | 0b10000 | 0b10100

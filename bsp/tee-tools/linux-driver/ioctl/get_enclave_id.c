@@ -1,5 +1,5 @@
 /*
-    get_enclave_id.c — TEE_IOC_GET_ID 的实现
+    get_enclave_id.c — TEE_IOC_GET_ENCLAVE_ID 的实现
 
     SPDX-License-Identifier: MIT
 */
@@ -11,8 +11,8 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_get_enclave_id(unsigned long arg) {
 	struct sbiret ret;

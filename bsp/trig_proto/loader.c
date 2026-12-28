@@ -10,17 +10,23 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/reboot.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __FreeBSD__
+#include <sys/mman.h>
+#else
+#include <linux/reboot.h>
+#include <sys/mount.h>
+#endif
 
 #include "endpoint_common.h"
+
+#define PAYLOAD_PATH	 "/payload"
+#define COPY_BUFFER_SIZE 65536U
 
 struct loader_header {
 	uint8_t magic[8];
@@ -30,9 +36,20 @@ struct loader_header {
 	uint8_t reserved[LOADER_HEADER_SIZE - 24];
 };
 
+_Static_assert(
+	sizeof(struct loader_header) == LOADER_HEADER_SIZE,
+	"loader header size mismatch"
+);
+
+static const uint8_t loader_magic[8] = {'P', 'R', 'O', 'T', 'O', 'I', 'N', 'I'};
+
+extern char **environ;
+
 static void mount_devtmpfs(void) {
+#ifndef __FreeBSD__
 	(void)mkdir("/dev", 0755);
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+#endif
 }
 
 static int read_all_at(
@@ -83,46 +100,44 @@ static int write_all(
 	return 0;
 }
 
-int main(void) {
-	static const uint8_t magic[8] = {'P', 'R', 'O', 'T', 'O', 'I', 'N', 'I'};
-	struct loader_header header;
-	uint8_t buffer[65536];
-	uint64_t remaining;
-	uint64_t offset;
-	int disk_fd;
-	int payload_fd;
-
-	setvbuf(stdout, NULL, _IONBF, 0);
-	mount_devtmpfs();
-	disk_fd = open(RESULT_DEVICE, O_RDONLY);
-	if (disk_fd < 0) {
-		printf("LOADER FAIL disk open: %s\n", strerror(errno));
-		goto fail;
-	}
+static int read_loader_header(
+	int disk_fd,
+	struct loader_header *header
+) {
 	if (read_all_at(
-			disk_fd, DISK_CONFIG_OFFSET, (uint8_t *)&header, sizeof(header)
+			disk_fd, DISK_CONFIG_OFFSET, (uint8_t *)header, sizeof(*header)
 		) < 0) {
 		printf("LOADER FAIL header read\n");
-		close(disk_fd);
-		goto fail;
+		return -1;
 	}
-	if (memcmp(header.magic, magic, sizeof(magic)) != 0 ||
-		header.version != LOADER_VERSION ||
-		header.header_size != LOADER_HEADER_SIZE ||
-		header.payload_size == 0 ||
-		header.payload_size > LOADER_MAX_PAYLOAD) {
+	if (memcmp(header->magic, loader_magic, sizeof(loader_magic)) != 0 ||
+		header->version != LOADER_VERSION ||
+		header->header_size != LOADER_HEADER_SIZE ||
+		header->payload_size == 0 ||
+		header->payload_size > LOADER_MAX_PAYLOAD) {
 		printf("LOADER FAIL header invalid\n");
-		close(disk_fd);
-		goto fail;
+		return -1;
 	}
-	payload_fd = open("/payload", O_WRONLY | O_CREAT | O_TRUNC, 0755);
-	if (payload_fd < 0) {
-		printf("LOADER FAIL file create: %s\n", strerror(errno));
-		close(disk_fd);
-		goto fail;
-	}
-	remaining = header.payload_size;
-	offset	  = DISK_PAYLOAD_OFFSET;
+	return 0;
+}
+
+static int create_payload_file(void) {
+#ifdef __FreeBSD__
+	return memfd_create("payload", 0);
+#else
+	return open(PAYLOAD_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+#endif
+}
+
+static int copy_payload(
+	int disk_fd,
+	int payload_fd,
+	uint64_t payload_size
+) {
+	static uint8_t buffer[COPY_BUFFER_SIZE];
+	uint64_t remaining = payload_size;
+	uint64_t offset	   = DISK_PAYLOAD_OFFSET;
+
 	while (remaining > 0) {
 		size_t chunk =
 			remaining < sizeof(buffer) ? (size_t)remaining : sizeof(buffer);
@@ -130,27 +145,83 @@ int main(void) {
 		if (read_all_at(disk_fd, offset, buffer, chunk) < 0 ||
 			write_all(payload_fd, buffer, chunk) < 0) {
 			printf("LOADER FAIL payload copy\n");
-			close(payload_fd);
-			close(disk_fd);
-			goto fail;
+			return -1;
 		}
 		offset += chunk;
 		remaining -= chunk;
 	}
-	close(disk_fd);
-	if (close(payload_fd) < 0 || chmod("/payload", 0755) < 0) {
-		printf("LOADER FAIL payload finalize\n");
-		goto fail;
-	}
-	{
-		char *arguments[] = {"/payload", NULL};
-		extern char **environ;
+	return 0;
+}
 
-		execve("/payload", arguments, environ);
+static int launch_payload(int payload_fd) {
+#ifdef __FreeBSD__
+	char *arguments[] = {"payload", NULL};
+#else
+	char *arguments[] = {PAYLOAD_PATH, NULL};
+#endif
+
+	if (fchmod(payload_fd, 0755) < 0) {
+		printf("LOADER FAIL payload finalize\n");
+		close(payload_fd);
+		return -1;
 	}
+#ifdef __FreeBSD__
+	fexecve(payload_fd, arguments, environ);
+	printf("LOADER FAIL fexecve: %s\n", strerror(errno));
+	close(payload_fd);
+#else
+	if (close(payload_fd) < 0) {
+		printf("LOADER FAIL payload finalize\n");
+		return -1;
+	}
+	execve(PAYLOAD_PATH, arguments, environ);
 	printf("LOADER FAIL execve: %s\n", strerror(errno));
-fail:
+#endif
+	return -1;
+}
+
+static int load_payload(void) {
+	struct loader_header header;
+	int disk_fd;
+	int payload_fd;
+
+	disk_fd = open(RESULT_DEVICE, O_RDONLY);
+	if (disk_fd < 0) {
+		printf("LOADER FAIL disk open: %s\n", strerror(errno));
+		return -1;
+	}
+	if (read_loader_header(disk_fd, &header) < 0) {
+		close(disk_fd);
+		return -1;
+	}
+	payload_fd = create_payload_file();
+	if (payload_fd < 0) {
+		printf("LOADER FAIL file create: %s\n", strerror(errno));
+		close(disk_fd);
+		return -1;
+	}
+	if (copy_payload(disk_fd, payload_fd, header.payload_size) < 0) {
+		close(payload_fd);
+		close(disk_fd);
+		return -1;
+	}
+	close(disk_fd);
+	return launch_payload(payload_fd);
+}
+
+static void power_off(void) {
+#ifdef __FreeBSD__
+	(void)reboot(RB_POWEROFF | RB_HALT);
+#else
 	(void)reboot(LINUX_REBOOT_CMD_POWER_OFF);
+#endif
+}
+
+int main(void) {
+	setvbuf(stdout, NULL, _IONBF, 0);
+	mount_devtmpfs();
+	(void)load_payload();
+	power_off();
 	for (;;) {
 		pause();
 	}

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from pyremu.basic_types import AddrRange
+from pyremu.basic_types import AddrRange, AddrRangeSet
 from pyremu.emulator import Emulator
 from pyremu.trace import (
     BlockRecorder,
@@ -69,9 +69,45 @@ def test_coverage_deduplicates_blocks_and_hart_events() -> None:
     assert report.block_tokens == frozenset(
         {"block:0x0000000000001000", "block:0x0000000000002000"}
     )
+    assert report.transitions == ((0x1000, 0x2000),)
+    assert report.transition_tokens == frozenset(
+        {"edge:0x0000000000001000->0x0000000000002000"}
+    )
+    assert report.update.blocks == frozenset({0x1000, 0x2000})
+    assert report.update.transitions == frozenset({(0x1000, 0x2000)})
     summary = report.to_summary_json()
     assert "blocks" not in summary
     assert summary["block_count"] == 2
+    assert summary["transition_count"] == 1
+
+
+def test_coverage_report_filter_ranges_drops_crossing_transitions() -> None:
+    data = BlockTraceData(
+        records=(
+            BlockTraceRecord(0x1000, 4, 0),
+            BlockTraceRecord(0x2000, 4, 0),
+            BlockTraceRecord(0x3000, 4, 0),
+            BlockTraceRecord(0x4000, 4, 0),
+        )
+    )
+    ranges = AddrRangeSet(
+        [AddrRange(0x1000, 0x1000), AddrRange(0x3000, 0x1000)]
+    )
+    full = CoverageReport.from_trace(data)
+    assert full.update.transitions == frozenset(
+        {
+            (0x1000, 0x2000),
+            (0x2000, 0x3000),
+            (0x3000, 0x4000),
+        }
+    )
+    filtered = full.filter_ranges(ranges)
+    assert filtered.block_addresses == frozenset({0x1000, 0x3000})
+    assert filtered.transitions == ()
+    scoped = CoverageReport.from_trace_ranges(data, ranges)
+    assert scoped.block_addresses == frozenset({0x1000, 0x3000})
+    assert scoped.transitions == ()
+    assert scoped.event_count == 2
 
 
 def test_block_tracer_records_physical_basic_blocks() -> None:
@@ -119,6 +155,20 @@ def test_block_tracer_range_filters_records() -> None:
     emu.run(timeout=0)
     assert tracer.count == 0
     emu.close()
+
+
+def test_block_tracer_merge_into_accumulator() -> None:
+    tracer = BlockTracer(4)
+    jal_zero = 0x0000_006F
+    tracer.record_fetch(0, 0x1000, jal_zero)
+    tracer.record_fetch(0, 0x1000, jal_zero)
+    accumulator = BlockTraceAccumulator()
+    tracer.merge_into(accumulator)
+    assert accumulator.block_count == 1
+    record = accumulator.data().records[0]
+    assert (record.pc, record.length) == (0x1000, 4)
+    tracer.reset()
+    assert tracer.count == 0
 
 
 def test_trace_accumulator_merges_slices_and_dropped_counts() -> None:

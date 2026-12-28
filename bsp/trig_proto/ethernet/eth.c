@@ -10,11 +10,120 @@
 #define ETH_MIN_FRAME	  60
 #define ETH_FRAME_LIMIT	  (DATA_OFFSET + CHUNK_SIZE)
 
+#ifdef __FreeBSD__
+static uint8_t bpf_buffer[65536 + sizeof(struct bpf_hdr)];
+static size_t bpf_length;
+static size_t bpf_offset;
+
+static int install_bpf_filter(int fd) {
+	struct bpf_insn instructions[] = {
+		BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 12),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, DATA_ETHERTYPE, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, 0xFFFFFFFFU),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CONTROL_ETHERTYPE, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, 0xFFFFFFFFU),
+		BPF_STMT(BPF_RET | BPF_K, 0),
+	};
+	struct bpf_program program;
+
+	program.bf_len	 = sizeof(instructions) / sizeof(instructions[0]);
+	program.bf_insns = instructions;
+	return ioctl(fd, BIOCSETF, &program);
+}
+
+static int open_packet_socket(void) {
+	struct ifreq ifr;
+	struct timeval timeout;
+	unsigned int buffer_length = 1U << 16;
+	unsigned int value		   = 1;
+	unsigned int direction	   = BPF_D_IN;
+	int fd					   = open("/dev/bpf", O_RDWR);
+
+	if (fd < 0) {
+		return -1;
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, ENDPOINT_IFACE, IFNAMSIZ - 1);
+	if (ioctl(fd, BIOCSBLEN, &buffer_length) < 0 ||
+		ioctl(fd, BIOCSETIF, &ifr) < 0 ||
+		ioctl(fd, BIOCSHDRCMPLT, &value) < 0 ||
+		ioctl(fd, BIOCIMMEDIATE, &value) < 0 ||
+		ioctl(fd, BIOCSDIRECTION, &direction) < 0 ||
+		install_bpf_filter(fd) < 0) {
+		close(fd);
+		return -1;
+	}
+	timeout.tv_sec	= RECV_POLL_MS / 1000;
+	timeout.tv_usec = (RECV_POLL_MS % 1000) * 1000;
+	if (ioctl(fd, BIOCSRTIMEOUT, &timeout) < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static int send_eth_frame(
+	int fd,
+	const uint8_t *frame,
+	size_t length
+) {
+	ssize_t count;
+
+	do {
+		count = write(fd, frame, length);
+	} while (count < 0 && errno == EINTR);
+	return count == (ssize_t)length ? 0 : -1;
+}
+
+static ssize_t recv_eth_frame(
+	int fd,
+	uint8_t *buffer,
+	size_t length
+) {
+	for (;;) {
+		while (bpf_offset + sizeof(struct bpf_hdr) <= bpf_length) {
+			struct bpf_hdr header;
+			size_t packet_offset;
+			size_t packet_length;
+			size_t header_length;
+
+			memcpy(&header, bpf_buffer + bpf_offset, sizeof(header));
+			header_length = header.bh_hdrlen;
+			packet_offset = bpf_offset + header_length;
+			packet_length = header.bh_caplen;
+			if (header_length < sizeof(header) ||
+				packet_offset + packet_length > bpf_length) {
+				bpf_offset = bpf_length;
+				break;
+			}
+			bpf_offset = BPF_WORDALIGN(packet_offset + packet_length);
+			if (packet_length > length) {
+				packet_length = length;
+			}
+			memcpy(buffer, bpf_buffer + packet_offset, packet_length);
+			return (ssize_t)packet_length;
+		}
+		{
+			ssize_t count = read(fd, bpf_buffer, sizeof(bpf_buffer));
+
+			if (count <= 0) {
+				return count;
+			}
+			bpf_offset = 0;
+			bpf_length = (size_t)count;
+		}
+	}
+}
+
+static void set_packet_timeout(int fd) {
+	(void)fd;
+}
+#else
 static unsigned int interface_index(void) {
 	static unsigned int cached_index;
 
 	if (cached_index == 0) {
-		cached_index = if_nametoindex("eth0");
+		cached_index = if_nametoindex(ENDPOINT_IFACE);
 	}
 	return cached_index;
 }
@@ -43,18 +152,6 @@ static int open_packet_socket(void) {
 	return fd;
 }
 
-static void fill_eth_header(
-	uint8_t *frame,
-	const uint8_t dst[6],
-	const uint8_t src[6],
-	uint16_t ethertype
-) {
-	memcpy(frame, dst, 6);
-	memcpy(frame + 6, src, 6);
-	frame[12] = (uint8_t)(ethertype >> 8);
-	frame[13] = (uint8_t)(ethertype & 0xFF);
-}
-
 static int send_eth_frame(
 	int fd,
 	const uint8_t *frame,
@@ -74,6 +171,31 @@ static int send_eth_frame(
 		   ) == (ssize_t)length
 			   ? 0
 			   : -1;
+}
+
+static ssize_t recv_eth_frame(
+	int fd,
+	uint8_t *buffer,
+	size_t length
+) {
+	return recv(fd, buffer, length, 0);
+}
+
+static void set_packet_timeout(int fd) {
+	set_recv_timeout(fd, RECV_POLL_MS);
+}
+#endif
+
+static void fill_eth_header(
+	uint8_t *frame,
+	const uint8_t dst[6],
+	const uint8_t src[6],
+	uint16_t ethertype
+) {
+	memcpy(frame, dst, 6);
+	memcpy(frame + 6, src, 6);
+	frame[12] = (uint8_t)(ethertype >> 8);
+	frame[13] = (uint8_t)(ethertype & 0xFF);
 }
 
 #ifndef ROLE_TX
@@ -116,11 +238,11 @@ static int run_tx(void) {
 	int fd;
 	int result_fd;
 
-	if (bring_interface_up("eth0") < 0) {
+	if (bring_interface_up(ENDPOINT_IFACE) < 0) {
 		failf("TX config failed: %s", strerror(errno));
 		return 1;
 	}
-	if (read_interface_mac("eth0", own_mac) < 0 ||
+	if (read_interface_mac(ENDPOINT_IFACE, own_mac) < 0 ||
 		parse_mac(PEER_MAC, peer_mac) < 0) {
 		failf("TX MAC failed");
 		return 1;
@@ -137,10 +259,10 @@ static int run_tx(void) {
 		close(fd);
 		return 0;
 	}
-	set_recv_timeout(fd, RECV_POLL_MS);
+	set_packet_timeout(fd);
 	for (;;) {
 		uint8_t reply[ETH_FRAME_LIMIT];
-		ssize_t count = recv(fd, reply, sizeof(reply), 0);
+		ssize_t count = recv_eth_frame(fd, reply, sizeof(reply));
 
 		if (count < 0) {
 			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -187,7 +309,7 @@ static int run_tx(void) {
 	}
 	for (;;) {
 		uint8_t reply[ETH_FRAME_LIMIT];
-		ssize_t count = recv(fd, reply, sizeof(reply), 0);
+		ssize_t count = recv_eth_frame(fd, reply, sizeof(reply));
 
 		if (count < 0) {
 			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -219,11 +341,11 @@ static int run_rx(void) {
 	int index;
 	long long verify;
 
-	if (bring_interface_up("eth0") < 0) {
+	if (bring_interface_up(ENDPOINT_IFACE) < 0) {
 		failf("RX config failed: %s", strerror(errno));
 		return 1;
 	}
-	if (read_interface_mac("eth0", own_mac) < 0 ||
+	if (read_interface_mac(ENDPOINT_IFACE, own_mac) < 0 ||
 		parse_mac(PEER_MAC, peer_mac) < 0) {
 		failf("RX MAC failed");
 		return 1;
@@ -246,7 +368,7 @@ static int run_rx(void) {
 		close(fd);
 		return 1;
 	}
-	set_recv_timeout(fd, RECV_POLL_MS);
+	set_packet_timeout(fd);
 	while (offset < transfer_total_bytes()) {
 		ssize_t count;
 		size_t payload_length;
@@ -254,7 +376,7 @@ static int run_rx(void) {
 		if (!is_started) {
 			send_control_frame(fd, peer_mac, own_mac, "READY");
 		}
-		count = recv(fd, frame, ETH_FRAME_LIMIT, 0);
+		count = recv_eth_frame(fd, frame, ETH_FRAME_LIMIT);
 		if (count < 0) {
 			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
 				continue;
@@ -285,17 +407,10 @@ static int run_rx(void) {
 			close(fd);
 			return 1;
 		}
-		result_write(
-			result_fd, offset, frame + DATA_OFFSET, payload_length
-		);
-		verify = verify_payload(
-			frame + DATA_OFFSET, offset, payload_length
-		);
+		result_write(result_fd, offset, frame + DATA_OFFSET, payload_length);
+		verify = verify_payload(frame + DATA_OFFSET, offset, payload_length);
 		if (verify >= 0) {
-			failf(
-				"RX verify failed at %llu",
-				offset + (unsigned long long)verify
-			);
+			failf("RX verify failed at %llu", offset + (unsigned long long)verify);
 			free(frame);
 			close(fd);
 			return 1;

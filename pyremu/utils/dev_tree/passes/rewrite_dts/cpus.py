@@ -11,6 +11,7 @@ from pyfdt.pyfdt import (
     FdtPropertyWords,
 )
 
+from pyremu.basic_types import IntPair
 from pyremu.utils.dev_tree.dtb.fdt_node import (
     cells_of_node,
     child_node,
@@ -24,6 +25,8 @@ from pyremu.utils.dev_tree.dtb.fdt_node import (
     set_property,
 )
 from pyremu.utils.wrapper import raise_as
+
+CpuNodePair = tuple[FdtNode, FdtNode | None]
 
 
 class CpuRewriter:
@@ -56,7 +59,7 @@ class CpuRewriter:
                 return sub
         return None
 
-    def _cpu_nodes(self) -> list[tuple[FdtNode, FdtNode | None]]:
+    def _cpu_nodes(self) -> list[CpuNodePair]:
         cpus = child_node(self._root, "cpus")
         return (
             []
@@ -70,7 +73,7 @@ class CpuRewriter:
 
     @staticmethod
     def _hart_hwirq_pattern(
-        pairs: Sequence[tuple[int, int]],
+        pairs: Sequence[IntPair],
     ) -> list[int] | None:
         groups: dict[int, list[int]] = {}
         for phandle, hwirq in pairs:

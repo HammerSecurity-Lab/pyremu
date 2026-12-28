@@ -7,7 +7,9 @@ import sys
 
 from loguru import logger
 
-LOG_LEVELS: tuple[str, ...] = (
+from pyremu.basic_types import StrValues
+
+LOG_LEVELS: StrValues = (
     "TRACE",
     "DEBUG",
     "INFO",

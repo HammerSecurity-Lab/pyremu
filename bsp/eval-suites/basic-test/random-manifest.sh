@@ -13,8 +13,8 @@
 #   批量飞地: 先生成选中项的一个随机排列, 再把该排列按顺序反复拼接, 截断到
 #   目标项数后签名. 清单保存完整的拼接序列; 项名列表保存这次排列, 批量工具按
 #   同一排列循环交付成员, 因此第 i 名成员拿到的载荷与清单第 i 项一致, 且相邻
-#   成员不总是同一份载荷. 1000 项档只验证 540 的原子拒绝, 清单本身仍按同一
-#   规则生成.
+#   成员不总是同一份载荷. 500 项在基础布局下可提交, 1000 项验证 540 的原子
+#   拒绝, 清单本身仍按同一规则生成.
 #
 # 不参与随机的载荷:
 #   - 需要专用参数或输入文件:
@@ -134,7 +134,7 @@ sign_names "$out/tee_multi_payload.random.manifest" "$tmpdir/selected"
 cp "$tmpdir/selected" "$out/tee_multi_payload.random.items"
 
 # 策略二: 批量飞地, 随机排列后顺序循环拼接并截断.
-for size in 3 10 100 256 1000; do
+for size in 3 10 100 256 500 1000; do
 	make_batch_cycle "$size"
 	sign_names "$out/tee_batch_enclaves_${size}.manifest" "$tmpdir/seq"
 	cp "$tmpdir/perm" "$out/tee_batch_enclaves_${size}.items"

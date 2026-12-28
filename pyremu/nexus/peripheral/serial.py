@@ -20,6 +20,7 @@ import threading
 from typing import Any
 import weakref
 
+from pyremu.basic_types import IntPair
 from pyremu.lib import defs_gen, loaded_lib
 from pyremu.utils.mask import mask32
 from pyremu.utils.wrapper import weak_callback
@@ -87,7 +88,7 @@ class SerialPortInfo:
     def base(self) -> int:
         return self.ctx.base
 
-    def build_ffi(self, plic_ctx: int) -> tuple[int, int] | None:
+    def build_ffi(self, plic_ctx: int) -> IntPair | None:
         """登记到设备表时返回上下文地址与 MMIO 基址, 并绑定 PLIC 上下文."""
         self.ctx.plic = plic_ctx
         if self.ctx.base == 0:

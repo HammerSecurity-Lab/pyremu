@@ -3,6 +3,8 @@ name: tcp
 endian: be
 container: [transport, tcp]
 min_size: 20
+defaults:
+  data_offset: 20
 fields:
   - {name: src_port, size: 2}
   - {name: dst_port, size: 2}
@@ -19,6 +21,10 @@ fields:
   - {name: checksum, size: 2, format: hex}
   - {name: urgent_pointer, size: 2, internal: true}
   - {name: options, size: "data_offset - 20", internal: true}
+checksum:
+  field: checksum
+  algorithm: internet
+  pseudo: true
 computed:
   - {name: payload_offset, value: "cursor"}
   - {name: payload_length, value: "frame_length - cursor"}

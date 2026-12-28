@@ -20,6 +20,8 @@ from pyremu.snapshot import (
 )
 from pyremu.utils.type_aux.string import fmt_size
 
+PlatformDifferences = tuple[PlatformDifference, ...]
+
 SNAPSHOT_USAGE = (
     "用法: snapshot <绝对路径> [lzma|zlib]  或  snapshot load <绝对路径>\n"
     "  例: snapshot /tmp/vm.snap\n"
@@ -86,7 +88,7 @@ class SnapshotOps(SharedAttrs):
 
     def _print_platform_differences(
         self,
-        differences: tuple[PlatformDifference, ...],
+        differences: PlatformDifferences,
     ) -> None:
         tbl = Table(title="平台差异", border_style="blue")
         tbl.add_column("字段", style="cyan")

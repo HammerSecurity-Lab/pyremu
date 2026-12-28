@@ -34,7 +34,7 @@ from pyremu.peripheral.consts.i2c import (
     I2C_STATUS_RX_AVAIL,
     I2C_STATUS_TX_DONE,
 )
-from pyremu.peripheral.consts.irq import IrqSource
+from pyremu.peripheral.consts.irq import IrqRoute, IrqSinkRoute, IrqSource
 from pyremu.peripheral.consts.power import POWER_REG_CTRL
 from pyremu.peripheral.consts.spi import (
     RADIO_IRQ,
@@ -203,6 +203,8 @@ __all__ = [
     "I2C_STATUS_NACK",
     "I2C_STATUS_RX_AVAIL",
     "I2C_STATUS_TX_DONE",
+    "IrqRoute",
+    "IrqSinkRoute",
     "IrqSource",
     "POWER_REG_CTRL",
     "SPI_CTRL_CPHA",

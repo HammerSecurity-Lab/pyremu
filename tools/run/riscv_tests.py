@@ -34,6 +34,7 @@ from pyremu.utils.parse_bin import parse_firmware
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VENDOR_ISA_DIR = REPO_ROOT / "vendor" / "riscv-tests" / "isa"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "tests" / "build" / "riscv-tests"
+BUILD_SCRIPT = REPO_ROOT / "tools" / "gen" / "build_riscv_tests.sh"
 TEST_NAME_PATTERN = re.compile(
     r"^rv64(?P<mode>[ums])(?P<ext>[a-z0-9]+)-(?P<variant>[pv])-(?P<name>.+)$"
 )
@@ -188,18 +189,15 @@ class RiscvTestsTool:
         if not targets:
             return ()
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        job_count = jobs if jobs is not None and jobs > 0 else 0
         command = [
-            "make",
-            "-C",
+            str(BUILD_SCRIPT),
+            str(self.vendor_dir),
             str(self.output_dir),
-            "-f",
-            str(self.vendor_dir / "Makefile"),
-            f"src_dir={self.vendor_dir}",
-            f"RISCV_GCC={compiler}",
+            compiler,
+            str(job_count),
+            *(test.name for test in targets),
         ]
-        if jobs is not None and jobs > 0:
-            command.append(f"-j{jobs}")
-        command.extend(test.name for test in targets)
         subprocess.run(command, check=True)
         return tuple(self.output_dir / test.name for test in targets)
 

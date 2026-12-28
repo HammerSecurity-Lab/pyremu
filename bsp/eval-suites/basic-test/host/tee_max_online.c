@@ -64,7 +64,7 @@ int main(
 
 	/* 查询初始内存 */
 	struct tee_mem_info mem_init;
-	if (ioctl(fd, TEE_IOC_GET_MEM, &mem_init) != 0) {
+	if (ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem_init) != 0) {
 		fprintf(stderr, "GET_MEM: %s\n", strerror(errno));
 		close(fd);
 		return 1;
@@ -108,7 +108,7 @@ int main(
 
 		uint64_t enclave_id = cargs.enclave_id;
 		/* 进入飞地, 执行 stress_payload (完成后保持在线) */
-		struct tee_enclave_run_args args = {
+		struct tee_run_args args = {
 			.enclave_id	 = enclave_id,
 			.token		 = 0,
 			.max_seconds = 0,
@@ -137,7 +137,7 @@ int main(
 
 		if (count % 10 == 0) {
 			struct tee_mem_info mem_now;
-			if (ioctl(fd, TEE_IOC_GET_MEM, &mem_now) == 0) {
+			if (ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem_now) == 0) {
 				printf(
 					"  online=%3d  remaining=%lu partitions\n", count,
 					(unsigned long)mem_now.free_total
@@ -148,7 +148,7 @@ int main(
 
 	/* ==== 结果 ==== */
 	struct tee_mem_info mem_end;
-	ioctl(fd, TEE_IOC_GET_MEM, &mem_end);
+	ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem_end);
 
 	printf("\n=== RESULT ===\n");
 	printf("max online enclaves: %d\n", count);

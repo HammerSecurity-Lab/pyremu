@@ -9,15 +9,22 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from pyremu.basic_types import AnyValues, IntPair, IntQuad, IntValues
 
-def _pair_index(i: int, j: int) -> tuple[int, int]:
+ValueSet = AnyValues
+ValueSets = tuple[ValueSet, ...]
+Combination = dict[str, Any]
+Combinations = tuple[Combination, ...]
+
+
+def _pair_index(i: int, j: int) -> IntPair:
     return (i, j) if i < j else (j, i)
 
 
 def _requirements(
-    value_sets: tuple[tuple[Any, ...], ...],
-) -> set[tuple[int, int, int, int]]:
-    required: set[tuple[int, int, int, int]] = set()
+    value_sets: ValueSets,
+) -> set[IntQuad]:
+    required: set[IntQuad] = set()
     count = len(value_sets)
     for i in range(count):
         for j in range(i + 1, count):
@@ -32,7 +39,7 @@ def _pair_key(
     vk: int,
     other: int,
     other_value: int,
-) -> tuple[int, int, int, int]:
+) -> IntQuad:
     if k < other:
         return (k, vk, other, other_value)
     return (other, other_value, k, vk)
@@ -43,7 +50,7 @@ def _score_value(
     vk: int,
     assigned: set[int],
     row: list[int | None],
-    uncovered: set[tuple[int, int, int, int]],
+    uncovered: set[IntQuad],
 ) -> int:
     score = 0
     for other in assigned:
@@ -57,10 +64,10 @@ def _score_value(
 
 
 def _fill_row(
-    seed: tuple[int, int, int, int],
-    value_sets: tuple[tuple[Any, ...], ...],
-    uncovered: set[tuple[int, int, int, int]],
-) -> tuple[int, ...]:
+    seed: IntQuad,
+    value_sets: ValueSets,
+    uncovered: set[IntQuad],
+) -> IntValues:
     i, vi, j, vj = seed
     count = len(value_sets)
     row: list[int | None] = [None] * count
@@ -83,8 +90,8 @@ def _fill_row(
 
 
 def _remove_covered(
-    values: tuple[int, ...],
-    uncovered: set[tuple[int, int, int, int]],
+    values: IntValues,
+    uncovered: set[IntQuad],
 ) -> None:
     for i in range(len(values)):
         for j in range(i + 1, len(values)):
@@ -93,7 +100,7 @@ def _remove_covered(
 
 def pairwise_combinations(
     factors: Mapping[str, Sequence[Any]],
-) -> tuple[dict[str, Any], ...]:
+) -> Combinations:
     """生成覆盖全部两两取值对的组合列表."""
     items = list(factors.items())
     if not items:

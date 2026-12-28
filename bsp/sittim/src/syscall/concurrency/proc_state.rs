@@ -27,6 +27,8 @@ pub struct ProcCtl {
 	pub(crate) exited: bool,
 	/// 退出码.
 	pub(crate) exit_code: u64,
+	/// 终止本进程的信号编号; 0 表示正常退出.
+	pub(crate) term_signal: u8,
 	/// 页表根物理地址.
 	pub(crate) root_pa: u64,
 	/// 父进程槽下标; NO_PARENT 表示无父进程.
@@ -67,6 +69,7 @@ impl ProcCtl {
 			ppid: 0,
 			exited: false,
 			exit_code: 0,
+			term_signal: 0,
 			root_pa: 0,
 			parent: NO_PARENT,
 			sig: SigState::new(),
@@ -98,6 +101,7 @@ pub fn fork_child_state(
 		ppid: parent.pid,
 		exited: false,
 		exit_code: 0,
+		term_signal: 0,
 		root_pa,
 		parent: parent_slot,
 		sig: parent.sig.inherited_from(),
@@ -105,6 +109,16 @@ pub fn fork_child_state(
 		itimer_interval: 0,
 		mem_ctx,
 	}
+}
+
+/// 构造 wait4 写出的 32 位状态字.
+///
+/// 被信号终止时低 7 位为信号编号; 正常退出时高 8 位为退出码低 8 位.
+pub fn wait_status_word(exit_code: u64, term_signal: u8) -> u32 {
+	if term_signal != 0 {
+		return (term_signal & 0x7f) as u32;
+	}
+	((exit_code & 0xff) << 8) as u32
 }
 
 /// 让一个进程的间隔定时器到达下一次到期. 返回本次是否投递了 SIGALRM.

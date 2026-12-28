@@ -4,71 +4,124 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
+from pyremu.basic_types import Counter, FloatValues, IntValues
 from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
 from pyremu.proto_diff.fuzz.automaton import (
     START_STATE,
     TraceAutomaton,
 )
-from pyremu.proto_diff.fuzz.policy.decision import LinkDecision
-from pyremu.proto_diff.fuzz.policy.link import LinkPolicy
-from pyremu.proto_diff.fuzz.policy.source import PolicyHooks
+from pyremu.proto_diff.fuzz.outcome import parse_outcome
+from pyremu.proto_diff.fuzz.policy.link import LinkPolicies, LinkPolicy
+from pyremu.proto_diff.fuzz.policy.source import (
+    LinkDecision,
+    PolicyHooks,
+)
+from pyremu.proto_diff.semantics import SemanticFeedback
+from pyremu.proto_diff.types import FrameKey
+from pyremu.trace.coverage import BlockTransition, CoverageUpdate
 from pyremu.utils.rand import seeded_rng
 
 _MAX_FRAME_ARMS = 4096
+_MIN_WEIGHT = 0.05
+_REJECT_DECAY = 0.5
+
+
+@dataclass(slots=True)
+class _Arm:
+    """策略臂及其反馈统计."""
+
+    policy: LinkPolicy
+    weight: float = 1.0
+    rewards: int = 0
+    pulls: int = 0
+    survivals: int = 0
+    rejects: int = 0
+
+
+@dataclass(slots=True)
+class _SeenSignatures:
+    """已观测到的反馈、记录与基本块覆盖签名."""
+
+    feedback: set[tuple] = field(default_factory=set)
+    records: set[str] = field(default_factory=set)
+    blocks: set[int] = field(default_factory=set)
+    transitions: set[BlockTransition] = field(default_factory=set)
+
+
+@dataclass(slots=True)
+class _RoundSelection:
+    """本轮帧到策略臂的选择记录及最近活跃臂."""
+
+    frame_arms: dict[FrameKey, int] = field(default_factory=dict)
+    active_arm: int | None = None
+
+    def bind(self, direction: str, index: int, arm_index: int) -> None:
+        self.frame_arms[(direction, index)] = arm_index
+        if len(self.frame_arms) > _MAX_FRAME_ARMS:
+            oldest = next(iter(self.frame_arms))
+            del self.frame_arms[oldest]
+
+    def lookup(self, direction: str, index: int) -> int | None:
+        return self.frame_arms.get((direction, index))
+
+    def clear(self) -> None:
+        self.frame_arms.clear()
+        self.active_arm = None
 
 
 class AdaptivePolicy(PolicyHooks):
     """在多个单变异方案之间按反馈新覆盖动态调整权重.
 
-    每个策略臂是一个只含单一 ``MutationRequest`` 的 ``LinkPolicy``. 每帧按
-    当前权重确定性选择一个臂; 观察到的语义反馈或记录覆盖出现新签名时提高
-    产生该帧的策略臂权重. 权重在 ``start_round`` 之间保留, 便于对同一载荷
-    进行多轮测试.
+    每个策略视为多臂老虎机，
+    每条臂是一个只含单一 ``MutationRequest`` 的 ``LinkPolicy``.
+    每帧按当前权重确定性选择一个臂;
+    观察到的语义反馈或记录覆盖出现新签名时提高产生该帧的策略臂权重.
+    权重在 ``start_round`` 之间保留, 便于对同一载荷进行多轮测试.
     """
 
     def __init__(
         self,
-        arms: tuple[LinkPolicy, ...],
+        arms: LinkPolicies,
         automaton: TraceAutomaton | None = None,
     ) -> None:
         if not arms:
             raise ValueError("至少需要一个变异策略臂")
         if any(not arm.mutations for arm in arms):
             raise ValueError("每个策略臂都必须包含一个变异方案")
-        self._arms = arms
-        self._weights = [1.0 for _ in arms]
-        self._rewards = [0 for _ in arms]
-        self._pulls = [0 for _ in arms]
-        self._seen_feedback: set[tuple] = set()
-        self._seen_records: set[str] = set()
-        self._seen_blocks: set[str] = set()
-        self._frame_arms: dict[tuple[str, int], int] = {}
-        self._active_arm: int | None = None
+        self._arms = tuple(_Arm(arm) for arm in arms)
+        self._seen = _SeenSignatures()
+        self._selection = _RoundSelection()
         self._automaton = automaton or TraceAutomaton()
         self._automaton_state = START_STATE
+        self._round_counter = Counter()
+
+    @property
+    def _round(self) -> int:
+        """当前轮次编号; 首次调用 start_round 前与首次调用时均为 0."""
+        return max(self._round_counter.value - 1, 0)
 
     @property
     def seed(self) -> int:
-        return self._arms[0].seed
+        return self._arms[0].policy.seed
 
     @property
     def arm_count(self) -> int:
         return len(self._arms)
 
     @property
-    def weights(self) -> tuple[float, ...]:
-        return tuple(self._weights)
+    def weights(self) -> FloatValues:
+        return tuple(arm.weight for arm in self._arms)
 
     @property
-    def rewards(self) -> tuple[int, ...]:
-        return tuple(self._rewards)
+    def rewards(self) -> IntValues:
+        return tuple(arm.rewards for arm in self._arms)
 
     @property
-    def pulls(self) -> tuple[int, ...]:
-        return tuple(self._pulls)
+    def pulls(self) -> IntValues:
+        return tuple(arm.pulls for arm in self._arms)
 
     @property
     def automaton(self) -> TraceAutomaton:
@@ -76,15 +129,15 @@ class AdaptivePolicy(PolicyHooks):
 
     @property
     def mutations(self) -> tuple:
-        return tuple(arm.mutations[0] for arm in self._arms)
+        return tuple(arm.policy.mutations[0] for arm in self._arms)
 
     def start_round(self) -> None:
         """开始新一轮; 保留权重、自动机与已覆盖签名."""
-        self._frame_arms.clear()
-        self._active_arm = None
+        self._selection.clear()
         self._automaton_state = START_STATE
+        self._round_counter()
         for arm in self._arms:
-            arm.start_round()
+            arm.policy.start_round()
 
     def event_for(
         self,
@@ -93,12 +146,13 @@ class AdaptivePolicy(PolicyHooks):
         frame: bytes,
     ) -> LinkDecision | None:
         arm_index = self._choose_arm(direction, index)
-        self._frame_arms[(direction, index)] = arm_index
-        self._pulls[arm_index] += 1
-        if len(self._frame_arms) > _MAX_FRAME_ARMS:
-            oldest = next(iter(self._frame_arms))
-            del self._frame_arms[oldest]
-        return self._arms[arm_index].event_for(direction, index, frame)
+        self._selection.bind(direction, index, arm_index)
+        self._arms[arm_index].pulls += 1
+        return self._arms[arm_index].policy.event_for(
+            direction,
+            index,
+            frame,
+        )
 
     def observe(
         self,
@@ -107,20 +161,49 @@ class AdaptivePolicy(PolicyHooks):
         frame: bytes,
         records: tuple,
     ) -> None:
-        arm_index = self._frame_arms.get((direction, index))
-        self._active_arm = arm_index
+        arm_index = self._selection.lookup(direction, index)
+        self._selection.active_arm = arm_index
         if arm_index is None:
             return
-        self._arms[arm_index].observe(direction, index, frame, records)
+        arm = self._arms[arm_index]
+        arm.policy.observe(direction, index, frame, records)
         is_novel = False
+        is_rejected = False
         for record in records:
-            for token in self._record_tokens(record):
-                if token in self._seen_records:
-                    continue
-                self._seen_records.add(token)
+            if self._observe_corrupt(arm_index, record):
+                is_rejected = True
+            if self._observe_record_tokens(record):
                 is_novel = True
-        if is_novel:
+        if is_rejected:
+            arm.rejects += 1
+            self._update_weight(arm_index)
+        if is_novel and not is_rejected:
             self._reward(arm_index)
+
+    def _observe_corrupt(
+        self,
+        arm_index: int,
+        record: FrameRecord,
+    ) -> bool:
+        if record.action != "corrupt":
+            return False
+        outcome = parse_outcome(record.output)
+        if outcome is None:
+            return False
+        if outcome.is_early_reject:
+            return True
+        if outcome.status != "ok":
+            return False
+        baseline = parse_outcome(record.input)
+        if baseline is not None and outcome.field_count < baseline.field_count:
+            return False
+        self._arms[arm_index].survivals += 1
+        return False
+
+    def _observe_record_tokens(self, record: FrameRecord) -> bool:
+        new_tokens = set(self._record_tokens(record)) - self._seen.records
+        self._seen.records.update(new_tokens)
+        return bool(new_tokens)
 
     def on_feedback(self, feedback: SemanticFeedback) -> None:
         signature = (
@@ -135,8 +218,8 @@ class AdaptivePolicy(PolicyHooks):
         )
         self._automaton_state = transition.destination
         is_novel = transition.is_new
-        if signature not in self._seen_feedback:
-            self._seen_feedback.add(signature)
+        if signature not in self._seen.feedback:
+            self._seen.feedback.add(signature)
             is_novel = True
         if not is_novel:
             return
@@ -144,26 +227,39 @@ class AdaptivePolicy(PolicyHooks):
         if arm_index is not None:
             self._reward(arm_index)
 
-    def on_block_coverage(self, tokens: frozenset[str]) -> None:
-        """按新一轮基本块覆盖奖励当前活跃策略臂."""
-        novel = tokens - self._seen_blocks
-        if not novel:
+    def on_round_outcome(self, is_changed: bool) -> None:
+        """本轮出现新结果时提高最后活跃策略臂的权重."""
+        active_arm = self._selection.active_arm
+        if is_changed and active_arm is not None:
+            self._reward(active_arm)
+
+    def on_block_coverage(self, update: CoverageUpdate) -> None:
+        """按新一轮基本块与迁移覆盖奖励当前活跃策略臂."""
+        novel_blocks = update.blocks - self._seen.blocks
+        novel_transitions = update.transitions - self._seen.transitions
+        if not novel_blocks and not novel_transitions:
             return
-        self._seen_blocks.update(novel)
-        if self._active_arm is not None:
-            self._reward(self._active_arm)
+        self._seen.blocks.update(novel_blocks)
+        self._seen.transitions.update(novel_transitions)
+        active_arm = self._selection.active_arm
+        if active_arm is not None:
+            self._reward(active_arm)
 
     def to_json(self) -> dict:
         return {
             "mode": "adaptive",
             "seed": self.seed,
-            "arms": [arm.to_json() for arm in self._arms],
-            "weights": list(self._weights),
-            "rewards": list(self._rewards),
-            "pulls": list(self._pulls),
+            "round": self._round,
+            "arms": [arm.policy.to_json() for arm in self._arms],
+            "weights": [arm.weight for arm in self._arms],
+            "rewards": [arm.rewards for arm in self._arms],
+            "pulls": [arm.pulls for arm in self._arms],
+            "survivals": [arm.survivals for arm in self._arms],
+            "rejects": [arm.rejects for arm in self._arms],
             "automaton_edges": len(self._automaton.edges),
             "automaton_states": len(self._automaton.states),
-            "block_coverage": len(self._seen_blocks),
+            "block_coverage": len(self._seen.blocks),
+            "transition_coverage": len(self._seen.transitions),
         }
 
     def _feedback_arm(self, feedback: SemanticFeedback) -> int | None:
@@ -171,28 +267,43 @@ class AdaptivePolicy(PolicyHooks):
             feedback.request_direction is not None
             and feedback.request_frame is not None
         ):
-            arm_index = self._frame_arms.get(
-                (feedback.request_direction, feedback.request_frame)
+            arm_index = self._selection.lookup(
+                feedback.request_direction,
+                feedback.request_frame,
             )
             if arm_index is not None:
                 return arm_index
-        return self._active_arm
+        return self._selection.active_arm
 
     def _reward(self, arm_index: int) -> None:
-        self._rewards[arm_index] += 1
-        self._weights[arm_index] = 1.0 + float(self._rewards[arm_index])
+        self._arms[arm_index].rewards += 1
+        self._update_weight(arm_index)
+
+    def _update_weight(self, arm_index: int) -> None:
+        arm = self._arms[arm_index]
+        score = 1.0 + float(arm.rewards)
+        score += 0.05 * float(arm.survivals)
+        score *= _REJECT_DECAY**arm.rejects
+        arm.weight = max(_MIN_WEIGHT, score)
 
     def _choose_arm(self, direction: str, index: int) -> int:
-        total = sum(self._weights)
+        total = sum(arm.weight for arm in self._arms)
         unit = (
-            seeded_rng(self.seed, direction, index, "adaptive").random() * total
+            seeded_rng(
+                self.seed,
+                self._round,
+                direction,
+                index,
+                "adaptive",
+            ).random()
+            * total
         )
         cumulative = 0.0
-        for arm_index, weight in enumerate(self._weights):
-            cumulative += weight
+        for arm_index, arm in enumerate(self._arms):
+            cumulative += arm.weight
             if unit < cumulative:
                 return arm_index
-        return len(self._weights) - 1
+        return len(self._arms) - 1
 
     @staticmethod
     def _record_tokens(record: FrameRecord) -> Iterator[str]:

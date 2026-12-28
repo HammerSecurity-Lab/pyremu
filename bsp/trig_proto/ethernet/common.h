@@ -10,9 +10,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/if_ether.h>
-#include <linux/if_packet.h>
-#include <linux/reboot.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <stdint.h>
@@ -20,13 +17,30 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <sys/mount.h>
-#include <sys/stat.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __FreeBSD__
+#include <ifaddrs.h>
+#include <net/bpf.h>
+#include <net/if_dl.h>
+#include <sys/sockio.h>
+#ifndef ENDPOINT_IFACE
+#define ENDPOINT_IFACE "vtnet0"
+#endif
+#else
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
+#include <linux/reboot.h>
+#include <sys/mount.h>
+#ifndef ENDPOINT_IFACE
+#define ENDPOINT_IFACE "eth0"
+#endif
+#endif
 
 #include "../endpoint_common.h"
 

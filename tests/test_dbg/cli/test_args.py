@@ -18,6 +18,7 @@ from pyremu.preload import (
     PreloadSpec,
 )
 from pyremu.utils.parse_bin import FirmwareImage, FirmwareSegment
+from pyremu.utils.type_aux.string import RESERVED_MEMORY_GRAMMAR
 from tests.test_dbg.cli.helpers import (
     _raw_firmware,
 )
@@ -264,7 +265,7 @@ class TestBuildArgParser:
     def test_need_reserved_memory_help_uses_grammar(self):
         text = args.ArgParserBuilder.build().format_help()
         normalized = " ".join(text.split())
-        grammar = " ".join(args.ArgParserBuilder.RESERVED_MEM_GRAMMAR.split())
+        grammar = " ".join(RESERVED_MEMORY_GRAMMAR.split())
         assert grammar in normalized
         assert "BASE:SIZE[:NAME[:PURPOSE]]" not in text
 

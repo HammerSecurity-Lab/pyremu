@@ -50,11 +50,14 @@ class EndpointConfig:
         return self.role == "tx"
 
 
+EndpointConfigPair = tuple[EndpointConfig, EndpointConfig]
+
+
 def default_endpoints(
     total_bytes: int = DEFAULT_BYTES,
     protocol: str = "tcp",
     addressing: EndpointAddressing | None = None,
-) -> tuple[EndpointConfig, EndpointConfig]:
+) -> EndpointConfigPair:
     """发送端与接收端都使用宿主侧 virtio-net 设计."""
     addresses = addressing or EndpointAddressing()
     return (
@@ -95,7 +98,7 @@ def protocol_endpoints(
     protocol: str,
     total_bytes: int = DEFAULT_BYTES,
     addressing: EndpointAddressing | None = None,
-) -> tuple[EndpointConfig, EndpointConfig]:
+) -> EndpointConfigPair:
     """按协议给出发送端与接收端的端点参数."""
     if protocol in ETH_PROTOCOLS:
         return default_endpoints(total_bytes, protocol, addressing)

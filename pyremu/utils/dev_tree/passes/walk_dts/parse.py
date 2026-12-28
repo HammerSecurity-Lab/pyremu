@@ -7,6 +7,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from pyremu import configs_gen
+from pyremu.basic_types import IntPair
 from pyremu.utils.dev_tree.dts import (
     DT,
     parse_dts_file,
@@ -14,6 +15,7 @@ from pyremu.utils.dev_tree.dts import (
 )
 from pyremu.utils.dev_tree.dts.props import (
     cells_of,
+    first_cell,
     node_named,
     strings_of,
 )
@@ -65,11 +67,20 @@ class ChipTreeParser:
             region for node in virtio_nodes for region in regions_of(node)
         ]
         virtio_irqs_list = virtio_irqs(virtio_nodes)
+        uart_regions: list[DtRegion] = []
+        uart_irqs: list[int | None] = []
+        for node in nodes:
+            found = regions_of(node, COMPAT_UART)
+            if not found:
+                continue
+            uart_regions.append(found[0])
+            uart_irqs.append(first_cell(node, "interrupts"))
         chip = ChipDt(
             tree=self._tree,
             harts_num=len(self._cpu_nodes),
             periph=ChipPeriph(
-                uart=first_region(nodes, compatibles=COMPAT_UART),
+                uart=uart_regions[0] if uart_regions else None,
+                extra_uarts=tuple(uart_regions[1:]),
                 clint=first_region(nodes, compatibles=COMPAT_CLINT),
                 plic=first_region(nodes, compatibles=COMPAT_PLIC),
                 spi=first_region(nodes, compatibles=COMPAT_SPI),
@@ -81,7 +92,8 @@ class ChipTreeParser:
                 virtio_nets=tuple(virtio[1:]),
             ),
             irq_vec=ChipIrq(
-                uart=first_irq(nodes, compatibles=COMPAT_UART),
+                uart=uart_irqs[0] if uart_irqs else None,
+                extra_uarts=tuple(uart_irqs[1:]),
                 watchdog=first_irq(nodes, compatibles=COMPAT_WATCHDOG),
                 virtio_blk=region_at(virtio_irqs_list, 0),
                 virtio_nets=tuple(virtio_irqs_list[1:]),
@@ -119,7 +131,7 @@ class ChipTreeParser:
 
     def _unsupported_devices(self, chip: ChipDt) -> list[DtUnsupportedDevice]:
         """树中声明、但未被平台参数认领的设备区间."""
-        claimed: set[tuple[int, int]] = set()
+        claimed: set[IntPair] = set()
         known: list[DtRegion | None] = [chip.ram, chip.rom, chip.boot_addr]
         periph = chip.periph.__dict__
         for spec in fields(chip.periph):

@@ -9,10 +9,13 @@
 引擎的 ``check_ext_isa.rs`` 中另有一份实现, 两侧必须逐一对应.
 """
 
+from pyremu.basic_types import IntPair
 from pyremu.lib import DecodedFields
 
+OpIsaTable = dict[IntPair, str]
+
 # OP (0x33): funct7 取 1 的 8 条指令都属于 M 扩展; 其余按 (funct3, funct7) 判定.
-_OP_ISA: dict[tuple[int, int], str] = {
+_OP_ISA: OpIsaTable = {
     (0b010, 0x10): "zba",  # sh1add
     (0b100, 0x10): "zba",  # sh2add
     (0b110, 0x10): "zba",  # sh3add
@@ -32,7 +35,7 @@ _OP_ISA: dict[tuple[int, int], str] = {
 }
 
 # OP-32 (0x3B): funct7 取 1 的指令属于 M 扩展; 其余按 (funct3, funct7) 判定.
-_OP32_ISA: dict[tuple[int, int], str] = {
+_OP32_ISA: OpIsaTable = {
     (0b000, 0x04): "zba",  # add.uw
     (0b010, 0x10): "zba",  # sh1add.uw
     (0b100, 0x10): "zba",  # sh2add.uw
@@ -44,7 +47,7 @@ _OP32_ISA: dict[tuple[int, int], str] = {
 
 # OP-IMM (0x13): funct3 取 001 与 101 的移位类指令按 funct6 判定.
 # funct6 为 funct7 右移一位的结果, 移位量取 6 位时 funct7 的最低位一并归入.
-_OP_IMM_SHIFT_ISA: dict[tuple[int, int], str] = {
+_OP_IMM_SHIFT_ISA: OpIsaTable = {
     (0b001, 0x0A): "zbs",  # bseti
     (0b001, 0x12): "zbs",  # bclri
     (0b001, 0x1A): "zbs",  # binvi
@@ -56,7 +59,7 @@ _OP_IMM_SHIFT_ISA: dict[tuple[int, int], str] = {
 }
 
 # OP-IMM-32 (0x1B): 移位类指令按 (funct3, funct7) 判定, 其余 funct3 取基础指令.
-_OP_IMM32_ISA: dict[tuple[int, int], str] = {
+_OP_IMM32_ISA: OpIsaTable = {
     (0b001, 0x04): "zba",  # slli.uw
     (0b001, 0x05): "zba",  # slli.uw
     (0b001, 0x30): "zbb",  # clzw / ctzw / cpopw

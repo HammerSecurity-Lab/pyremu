@@ -391,7 +391,7 @@ int main(
 
 	/* 池基线: 飞地终止后内存应回到此值. */
 	struct tee_mem_info mem_before = {0}, mem_after = {0};
-	int baseline_ok = (host_ioctl(fd, TEE_IOC_GET_MEM, &mem_before) == 0);
+	int baseline_ok = (host_ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem_before) == 0);
 
 	struct shared_ctl *ctl = mmap(
 		NULL, sizeof(*ctl), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0
@@ -420,12 +420,12 @@ int main(
 	printf("[info] enclave %lu created\n\n", (unsigned long)enclave_id);
 
 	/* 各请求方都携带正确令牌, 故失败只可能出自占用判定的处置, 而非令牌校验. */
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = enclave_id,
 		.token		 = MGMT_TOKEN,
 		.max_seconds = 0,
 	};
-	struct tee_enclave_run_args resume_args = {
+	struct tee_run_args resume_args = {
 		.enclave_id	 = enclave_id,
 		.token		 = MGMT_TOKEN,
 		.max_seconds = 0,
@@ -479,10 +479,10 @@ int main(
 	}
 
 	/* 清理: 终止飞地. TEE_IOC_SHUTDOWN 为 _IOW, 驱动 copy_from_user 读取
-	 * struct tee_enclave_token_args (目标飞地编号 + 管理令牌); 本飞地由
+	 * struct tee_token_args (目标飞地编号 + 管理令牌); 本飞地由
 	 * TEE_IOC_CREATE 创建, 令牌即 MGMT_TOKEN. 载荷已自行退出时槽位随之释放, 此处
 	 * 只能因查不到编号而返回 EIO, 属正常情况. */
-	struct tee_enclave_token_args sd_args = {
+	struct tee_token_args sd_args = {
 		.enclave_id = enclave_id,
 		.token		= MGMT_TOKEN,
 	};
@@ -492,7 +492,7 @@ int main(
 
 	/* 无泄漏: 飞地占用的分区必须全部归还. */
 	int no_leak = baseline_ok &&
-				  (host_ioctl(fd, TEE_IOC_GET_MEM, &mem_after) == 0) &&
+				  (host_ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, &mem_after) == 0) &&
 				  mem_before.free_total == mem_after.free_total &&
 				  mem_before.max_contiguous == mem_after.max_contiguous;
 	printf(

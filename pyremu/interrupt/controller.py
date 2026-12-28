@@ -33,6 +33,8 @@ class IntSource(Enum):
     STI = 5  # Supervisor Timer Interrupt
 
 
+InterruptCheck = tuple[bool, int, IntSource | None]
+
 # 中断源到 mip/sip 位掩码的映射
 INT_SOURCE_MIP_MASK: dict[IntSource, int] = {
     IntSource.MEI: 1 << 11,  # MEIP
@@ -53,9 +55,7 @@ class InterruptController(ABC):
     """
 
     @abstractmethod
-    def check_interrupt(
-        self, hart_id: int
-    ) -> tuple[bool, int, IntSource | None]:
+    def check_interrupt(self, hart_id: int) -> InterruptCheck:
         """检查指定 hart 是否有待处理中断.
 
         Args:

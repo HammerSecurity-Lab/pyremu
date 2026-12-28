@@ -7,101 +7,218 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass, replace
-import json
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+import pickle
 import random
-from typing import Any
+import struct
+import zlib
 
-from pyremu.basic_types.automaton import START_STATE
-from pyremu.crypto import blake2s_hex
+from pyremu.basic_types import IntQuad
 from pyremu.proto_diff.event_log import FrameRecord
-from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
-from pyremu.proto_diff.fuzz.seed_sequence import SeedFrame
+from pyremu.proto_diff.fuzz.seed_sequence import SeedFrames
+from pyremu.proto_diff.ops import Action
+from pyremu.proto_diff.semantics import SemanticFeedback
 from pyremu.trace.archive import BlockTraceData
-from pyremu.trace.coverage import CoverageReport
-from pyremu.utils.file_ops import write_text_atomic
-from pyremu.utils.txt_fmt import encode_json
+from pyremu.trace.coverage import (
+    BlockTransition,
+    CoverageReport,
+    CoverageUpdate,
+)
+from pyremu.utils.file_ops import file_signature
 from pyremu.utils.wrapper import raise_as
 
-CORPUS_VERSION = 2
-LEGACY_CORPUS_VERSION = 1
+
+@dataclass(slots=True)
+class CoverageSet:
+    """按覆盖类别保存的结构化覆盖集合."""
+
+    blocks: set[int] = field(default_factory=set)
+    edges: set[BlockTransition] = field(default_factory=set)
+    actions: set[Action] = field(default_factory=set)
+    patches: set[str] = field(default_factory=set)
+    feedback: set[str] = field(default_factory=set)
+    states: set[str] = field(default_factory=set)
+    transitions: set[str] = field(default_factory=set)
+
+    @property
+    def is_empty(self) -> bool:
+        return not (
+            self.blocks
+            or self.edges
+            or self.actions
+            or self.patches
+            or self.feedback
+            or self.states
+            or self.transitions
+        )
+
+    def copy(self) -> CoverageSet:
+        return CoverageSet(
+            blocks=set(self.blocks),
+            edges=set(self.edges),
+            actions=set(self.actions),
+            patches=set(self.patches),
+            feedback=set(self.feedback),
+            states=set(self.states),
+            transitions=set(self.transitions),
+        )
+
+    def add_action(self, action: Action) -> bool:
+        return self._insert(self.actions, action)
+
+    def add_patch(self, operation: str) -> bool:
+        return self._insert(self.patches, operation)
+
+    def add_feedback(self, signature: str) -> bool:
+        return self._insert(self.feedback, signature)
+
+    def add_state(self, signature: str) -> bool:
+        return self._insert(self.states, signature)
+
+    def add_transition(self, signature: str) -> bool:
+        return self._insert(self.transitions, signature)
+
+    def add_block_update(self, update: CoverageUpdate) -> bool:
+        is_new = not update.blocks <= self.blocks
+        is_new |= not update.transitions <= self.edges
+        self.blocks.update(update.blocks)
+        self.edges.update(update.transitions)
+        return is_new
+
+    def update(self, other: CoverageSet) -> bool:
+        """并入 other, 返回是否出现新覆盖."""
+        is_new = self._merge(self.blocks, other.blocks)
+        is_new |= self._merge(self.edges, other.edges)
+        is_new |= self._merge(self.actions, other.actions)
+        is_new |= self._merge(self.patches, other.patches)
+        is_new |= self._merge(self.feedback, other.feedback)
+        is_new |= self._merge(self.states, other.states)
+        is_new |= self._merge(self.transitions, other.transitions)
+        return is_new
+
+    def is_subset_of(self, other: CoverageSet) -> bool:
+        return (
+            self.blocks <= other.blocks
+            and self.edges <= other.edges
+            and self.actions <= other.actions
+            and self.patches <= other.patches
+            and self.feedback <= other.feedback
+            and self.states <= other.states
+            and self.transitions <= other.transitions
+        )
+
+    def difference(self, other: CoverageSet) -> CoverageSet:
+        return CoverageSet(
+            blocks=self.blocks - other.blocks,
+            edges=self.edges - other.edges,
+            actions=self.actions - other.actions,
+            patches=self.patches - other.patches,
+            feedback=self.feedback - other.feedback,
+            states=self.states - other.states,
+            transitions=self.transitions - other.transitions,
+        )
+
+    def __len__(self) -> int:
+        return (
+            len(self.blocks)
+            + len(self.edges)
+            + len(self.actions)
+            + len(self.patches)
+            + len(self.feedback)
+            + len(self.states)
+            + len(self.transitions)
+        )
+
+    def as_dict(self) -> dict:
+        """返回按覆盖类别组织的映射表示."""
+        result: dict[str, object] = {}
+        if self.blocks:
+            result["blocks"] = [
+                f"0x{address:016x}" for address in sorted(self.blocks)
+            ]
+        if self.edges:
+            edges: dict[str, list[str]] = {}
+            for source, destination in sorted(self.edges):
+                edges.setdefault(f"0x{source:016x}", []).append(
+                    f"0x{destination:016x}"
+                )
+            result["edges"] = edges
+        for key, values in (
+            ("actions", self.actions),
+            ("patches", self.patches),
+            ("feedback", self.feedback),
+            ("states", self.states),
+            ("transitions", self.transitions),
+        ):
+            if values:
+                result[key] = sorted(values)
+        return result
+
+    @staticmethod
+    def _insert(target: set, value: object) -> bool:
+        if value in target:
+            return False
+        target.add(value)
+        return True
+
+    @staticmethod
+    def _merge(target: set, source: set) -> bool:
+        if source <= target:
+            return False
+        target.update(source)
+        return True
 
 
 class CoverageTracker:
-    """累积协议状态覆盖 token."""
+    """累积协议状态覆盖与轨迹覆盖."""
 
     def __init__(self) -> None:
-        self._tokens: set[str] = set()
+        self._coverage = CoverageSet()
 
     @property
-    def tokens(self) -> frozenset[str]:
-        return frozenset(self._tokens)
+    def update(self) -> CoverageUpdate:
+        return CoverageUpdate(
+            blocks=frozenset(self._coverage.blocks),
+            transitions=frozenset(self._coverage.edges),
+        )
 
-    def add(self, token: str) -> bool:
-        """登记一个覆盖 token; 首次出现时返回 True."""
-        if token in self._tokens:
-            return False
-        self._tokens.add(token)
-        return True
+    @property
+    def count(self) -> int:
+        return len(self._coverage)
+
+    def snapshot(self) -> CoverageSet:
+        return self._coverage.copy()
+
+    def add_action(self, action: Action) -> bool:
+        return self._coverage.add_action(Action(action))
 
     def add_record(self, record: FrameRecord) -> bool:
-        """从一条帧记录提取动作、补丁与协议字段覆盖."""
-        is_new = self.add(f"action:{record.action}")
+        """从一条帧记录提取动作与补丁覆盖."""
+        is_new = self._coverage.add_action(Action(record.action))
         for patch in record.patches:
-            is_new |= self.add(f"patch:{patch.operation or 'unknown'}")
-        if record.output is not None:
-            is_new |= self._walk("", record.output)
+            is_new |= self._coverage.add_patch(patch.operation or "unknown")
         return is_new
 
     def add_feedback(self, feedback: SemanticFeedback) -> bool:
         """登记一次语义反馈覆盖."""
-        return self.add(
-            f"feedback:{feedback.protocol}:"
-            f"{feedback.kind.value}:{feedback.rule}"
+        return self._coverage.add_feedback(
+            f"{feedback.protocol}:{feedback.kind.value}:{feedback.rule}"
         )
 
+    def add_state(self, signature: str) -> bool:
+        return self._coverage.add_state(signature)
+
+    def add_transition(self, signature: str) -> bool:
+        return self._coverage.add_transition(signature)
+
     def add_block_coverage(self, report: CoverageReport) -> bool:
-        """登记离线轨迹覆盖到的基本块."""
-        is_new = False
-        for token in report.block_tokens:
-            is_new |= self.add(token)
-        return is_new
+        """登记离线轨迹覆盖到的基本块及其迁移."""
+        return self._coverage.add_block_update(report.update)
 
     def add_block_trace(self, data: BlockTraceData) -> bool:
-        """登记一份基本块执行轨迹覆盖到的基本块."""
+        """登记一份基本块执行轨迹覆盖到的基本块及其迁移."""
         return self.add_block_coverage(CoverageReport.from_trace(data))
-
-    def _walk(self, prefix: str, value: Any) -> bool:
-        if isinstance(value, dict):
-            result = False
-            for key in sorted(value):
-                child = f"{prefix}.{key}" if prefix else str(key)
-                result |= self._walk(child, value[key])
-            return result
-        if isinstance(value, list):
-            if not value:
-                return self.add(f"{prefix}=empty")
-            result = self.add(f"{prefix}=count:{min(len(value), 16)}")
-            for index, item in enumerate(value[:16]):
-                result |= self._walk(f"{prefix}[{index}]", item)
-            return result
-        return self.add(self._leaf_token(prefix, value))
-
-    @staticmethod
-    def _leaf_token(prefix: str, value: Any) -> str:
-        if isinstance(value, bool):
-            return f"{prefix}={value}"
-        if isinstance(value, str):
-            if len(value) <= 64:
-                return f"{prefix}={value}"
-            return f"{prefix}=text:{blake2s_hex(value, 8)}"
-        if isinstance(value, int):
-            if -1 <= value <= 255:
-                return f"{prefix}={value}"
-            return f"{prefix}=int:{blake2s_hex(str(value), 8)}"
-        return f"{prefix}=other"
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,91 +227,88 @@ class CorpusEntry:
 
     entry_id: int
     seed: int
+    hits: int
     payload: dict
-    coverage: tuple[str, ...]
-    hits: int = 1
-    sequence: tuple[SeedFrame, ...] = ()
+    coverage: CoverageSet
+    sequence: SeedFrames = ()
 
-    def to_json(self, sequence_refs: list[int] | None = None) -> dict:
-        fields = {
-            "entry_id": self.entry_id,
-            "seed": self.seed,
-            "payload": self.payload,
-            "coverage": list(self.coverage),
-            "hits": self.hits,
-        }
-        if self.sequence:
-            if sequence_refs is not None:
-                fields["sequence_refs"] = list(sequence_refs)
-            else:
-                fields["sequence"] = [item.to_json() for item in self.sequence]
-        return fields
 
-    @classmethod
-    def from_json(cls, data: dict) -> CorpusEntry:
-        sequence = tuple(
-            SeedFrame.from_json(item) for item in data.get("sequence", ())
-        )
-        return cls(
-            entry_id=int(data["entry_id"]),
-            seed=int(data.get("seed", 0)),
-            payload=dict(data.get("payload", {})),
-            coverage=tuple(str(item) for item in data.get("coverage", ())),
-            hits=int(data.get("hits", 1)),
-            sequence=sequence,
-        )
+CorpusEntries = tuple[CorpusEntry, ...]
 
 
 class CoverageCorpus:
     """按新覆盖增量积累并持久化语料."""
 
+    _instances: dict[Path, CoverageCorpus] = {}
+    MAGIC = b"PDCF"
+    VERSION = 6
+    FILENAME = "corpus.bin"
+    _HEADER = struct.Struct("<4sH")
+    _FRAME_HEADER = struct.Struct("<I")
+    _ENTRY_KIND = 1
+    _COVERAGE_KIND = 2
+
     def __init__(self, path: Path) -> None:
         self._path = path
         self._entries: list[CorpusEntry] = []
-        self._covered: set[str] = set()
+        self._covered = CoverageSet()
+        self._sequences: set[SeedFrames] = set()
+        self._stamp: IntQuad | None = None
         if path.is_file():
-            if self._load():
-                self._save()
+            self._load()
+        self._refresh_stamp()
 
     @property
     def path(self) -> Path:
         return self._path
 
+    def is_current(self) -> bool:
+        """返回内存副本是否与磁盘文件一致."""
+        try:
+            stamp = file_signature(self._path)
+        except OSError:
+            stamp = None
+        return stamp == self._stamp
+
     @property
-    def entries(self) -> tuple[CorpusEntry, ...]:
+    def entries(self) -> CorpusEntries:
         return tuple(self._entries)
 
     @property
-    def covered(self) -> frozenset[str]:
-        return frozenset(self._covered)
+    def covered(self) -> CoverageSet:
+        return self._covered.copy()
 
     def record(
         self,
         payload: dict,
-        coverage: Iterable[str],
+        coverage: CoverageSet,
         seed: int = 0,
-        sequence: tuple[SeedFrame, ...] = (),
+        sequence: SeedFrames = (),
     ) -> CorpusEntry | None:
         """仅在出现全局新覆盖时保存条目与种子序列."""
-        tokens = set(coverage)
-        new_tokens = tokens - self._covered
-        if not new_tokens:
+        if coverage.is_subset_of(self._covered):
             return None
-        self._covered.update(new_tokens)
-        if sequence and any(
-            item.sequence == tuple(sequence) for item in self._entries
-        ):
-            self._save()
+        new_coverage = coverage.difference(self._covered)
+        if new_coverage.is_empty:
             return None
+        self._covered.update(new_coverage)
+        if sequence:
+            sequence = tuple(sequence)
+            if sequence in self._sequences:
+                self._append(self._COVERAGE_KIND, new_coverage)
+                return None
         entry = CorpusEntry(
             entry_id=len(self._entries) + 1,
             seed=seed,
+            hits=1,
             payload=dict(payload),
-            coverage=tuple(sorted(new_tokens)),
+            coverage=new_coverage,
             sequence=tuple(sequence),
         )
         self._entries.append(entry)
-        self._save()
+        if sequence:
+            self._sequences.add(sequence)
+        self._append(self._ENTRY_KIND, entry)
         return entry
 
     def select(self, seed: int = 0) -> CorpusEntry | None:
@@ -203,157 +317,92 @@ class CoverageCorpus:
             return None
         return random.Random(seed).choice(self._entries)
 
-    def _save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        frames: list[dict] = []
-        frame_ids: dict[tuple[str, bytes], int] = {}
-        encoded: list[dict] = []
-        for entry in self._entries:
-            refs: list[int] = []
-            for frame in entry.sequence:
-                key = (frame.direction, frame.frame)
-                index = frame_ids.get(key)
-                if index is None:
-                    index = len(frames)
-                    frame_ids[key] = index
-                    frames.append(frame.to_json())
-                refs.append(index)
-            encoded.append(entry.to_json(refs if entry.sequence else None))
-        data = {
-            "version": CORPUS_VERSION,
-            "covered": sorted(self._covered),
-            "frames": frames,
-            "entries": encoded,
-        }
-        write_text_atomic(
-            self._path,
-            encode_json(data, indent=2, is_sorted=True) + "\n",
-        )
+    @classmethod
+    def open(cls, path: Path) -> CoverageCorpus:
+        """返回按路径缓存的语料对象; 磁盘被外部修改时重新加载."""
+        resolved = path.resolve()
+        cached = cls._instances.get(resolved)
+        if cached is not None and cached.is_current():
+            return cached
+        corpus = cls(path)
+        cls._instances[resolved] = corpus
+        return corpus
 
-    def _load(self) -> bool:
+    def _append(self, kind: int, data: object) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        body = pickle.dumps((kind, data), protocol=pickle.HIGHEST_PROTOCOL)
+        compressed = zlib.compress(body)
+        frame = self._FRAME_HEADER.pack(len(compressed)) + compressed
+        is_new = not self._path.is_file() or self._path.stat().st_size == 0
+        if is_new:
+            frame = self._HEADER.pack(self.MAGIC, self.VERSION) + frame
+        with self._path.open("ab") as stream:
+            stream.write(frame)
+        self._refresh_stamp()
+
+    def _refresh_stamp(self) -> None:
+        try:
+            self._stamp = file_signature(self._path)
+        except OSError:
+            self._stamp = None
+
+    def _load(self) -> None:
+        raw = self._path.read_bytes()
         with raise_as(
-            (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError),
+            (
+                TypeError,
+                EOFError,
+                pickle.UnpicklingError,
+                zlib.error,
+            ),
             ValueError(f"语料文件无法读取: {self._path}"),
         ):
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("语料文件格式非法")
-        version = data.get("version")
-        if version not in (CORPUS_VERSION, LEGACY_CORPUS_VERSION):
-            raise ValueError("不支持的语料版本")
-        return self._restore(data, version != CORPUS_VERSION)
+            self._load_binary(raw)
 
-    def _restore(self, data: dict, is_migrated: bool) -> bool:
-        covered: set[str] = set()
-        for item in data.get("covered", ()):
-            token = str(item)
-            migrated = _migrate_coverage_token(token)
-            if migrated != (token,):
-                is_migrated = True
-            covered.update(migrated)
-        frame_pool = [
-            SeedFrame.from_json(item) for item in data.get("frames", ())
-        ]
-        entries: list[CorpusEntry] = []
-        seen_tokens: set[str] = set()
-        seen_sequences: set[tuple[SeedFrame, ...]] = set()
-        for item in data.get("entries", ()):
-            sequence, is_legacy_sequence = _decode_sequence(item, frame_pool)
-            is_migrated |= is_legacy_sequence
-            entry = CorpusEntry.from_json({**item, "sequence": ()})
-            normalized: set[str] = set()
-            for token in entry.coverage:
-                migrated = _migrate_coverage_token(token)
-                if migrated != (token,):
-                    is_migrated = True
-                normalized.update(migrated)
-            delta = normalized - seen_tokens
-            if delta != set(entry.coverage):
-                is_migrated = True
-                entry = replace(entry, coverage=tuple(sorted(delta)))
-            seen_tokens.update(delta)
-            if sequence:
-                if sequence in seen_sequences:
-                    is_migrated = True
+    def _load_binary(self, raw: bytes) -> None:
+        if len(raw) < self._HEADER.size:
+            raise ValueError("语料文件头不完整")
+        magic, version = self._HEADER.unpack_from(raw)
+        if magic != self.MAGIC or version != self.VERSION:
+            raise ValueError(f"不支持的标识或类型: {magic}:{version}")
+        self._entries = []
+        self._covered = CoverageSet()
+        self._sequences = set()
+        offset = self._HEADER.size
+        while offset < len(raw):
+            if len(raw) - offset < self._FRAME_HEADER.size:
+                raise ValueError("语料记录头不完整")
+            (size,) = self._FRAME_HEADER.unpack_from(raw, offset)
+            offset += self._FRAME_HEADER.size
+            end = offset + size
+            if end > len(raw):
+                raise ValueError("语料记录长度不完整")
+            kind, data = pickle.loads(zlib.decompress(raw[offset:end]))
+            offset = end
+            if kind == self._COVERAGE_KIND and isinstance(data, CoverageSet):
+                self._covered.update(data)
+                continue
+            if kind != self._ENTRY_KIND or not isinstance(data, CorpusEntry):
+                raise ValueError("语料记录内容非法")
+            entry = data
+            if entry.sequence:
+                if entry.sequence in self._sequences:
                     continue
-                seen_sequences.add(sequence)
-            entry = replace(
-                entry,
-                entry_id=len(entries) + 1,
-                sequence=sequence,
+                self._sequences.add(entry.sequence)
+            delta = entry.coverage.difference(self._covered)
+            self._covered.update(delta)
+            self._entries.append(
+                replace(
+                    entry,
+                    entry_id=len(self._entries) + 1,
+                    coverage=delta,
+                )
             )
-            if entry.entry_id != int(item["entry_id"]):
-                is_migrated = True
-            entries.append(entry)
-        self._covered = covered | seen_tokens
-        self._entries = entries
-        return is_migrated
-
-
-def _decode_sequence(
-    item: dict,
-    frame_pool: list[SeedFrame],
-) -> tuple[tuple[SeedFrame, ...], bool]:
-    """解析条目序列, 返回序列与是否为旧的内嵌序列格式."""
-    if "sequence_refs" in item:
-        refs = item["sequence_refs"]
-        if not isinstance(refs, list):
-            raise ValueError("语料条目的 sequence_refs 必须是数组")
-        frames: list[SeedFrame] = []
-        for ref in refs:
-            if (
-                not isinstance(ref, int)
-                or isinstance(ref, bool)
-                or not 0 <= ref < len(frame_pool)
-            ):
-                raise ValueError("语料条目的序列引用无效")
-            frames.append(frame_pool[ref])
-        return tuple(frames), False
-    if "sequence" in item:
-        frames = item["sequence"]
-        if not isinstance(frames, list):
-            raise ValueError("语料条目的 sequence 必须是数组")
-        return (
-            tuple(SeedFrame.from_json(entry) for entry in frames),
-            True,
-        )
-    return (), False
-
-
-def _migrate_coverage_token(token: str) -> tuple[str, ...]:
-    """把旧版含临时状态编号的覆盖 token 规范化为语义签名."""
-    if token.startswith("state:"):
-        state = token[len("state:") :]
-        if state == START_STATE or state.startswith("state-"):
-            return ()
-        return (token,)
-    if token.startswith("transition:"):
-        parts = token.split(":")
-        if (
-            len(parts) >= 4
-            and (parts[1] == START_STATE or parts[1].startswith("state-"))
-            and parts[-1].startswith("state-")
-        ):
-            signature = ":".join(parts[2:-1])
-            return (f"state:{signature}", f"transition:{signature}")
-        return (token,)
-    return (token,)
-
-
-def block_coverage_tokens(
-    reports: Iterable[CoverageReport | None],
-) -> frozenset[str]:
-    """合并多份覆盖报告的已覆盖基本块 token."""
-    tokens: set[str] = set()
-    for report in reports:
-        if report is not None:
-            tokens.update(report.block_tokens)
-    return frozenset(tokens)
 
 
 __all__ = [
     "CorpusEntry",
     "CoverageCorpus",
+    "CoverageSet",
     "CoverageTracker",
-    "block_coverage_tokens",
 ]

@@ -28,13 +28,13 @@ const MIP_EXT_MASK: u64 = MIP_SEIP | MIP_MEIP;
 /// M 线路是否由 IMSIC 的 M 文件接管.
 #[inline]
 pub(crate) fn m_file_owns(state: &HartState) -> bool {
-	state.imsic_m.present != 0 && state.imsic_m.eidelivery != 0
+	state.imsic.m.present != 0 && state.imsic.m.eidelivery != 0
 }
 
 /// S 线路是否由 IMSIC 的 S 文件接管.
 #[inline]
 pub(crate) fn s_file_owns(state: &HartState) -> bool {
-	state.imsic_s.present != 0 && state.imsic_s.eidelivery != 0
+	state.imsic.s.present != 0 && state.imsic.s.eidelivery != 0
 }
 
 /// 宿主侧设备事件到达时刷新两位, 返回事件标志是否置位.
@@ -54,14 +54,14 @@ pub(crate) fn apply_device_pending(
 	let current = state.mip.load(Ordering::Acquire);
 	let mut pending_bits = 0u64;
 	if s_file_owns(state) {
-		if state.imsic_s.eip_ext_any.load(Ordering::Relaxed) != 0 {
+		if state.imsic.s.eip_ext_any.load(Ordering::Relaxed) != 0 {
 			sync_imsic_one(state, false);
 		}
 	} else if current & MIP_SEIP == 0 {
 		pending_bits |= MIP_SEIP;
 	}
 	if m_file_owns(state) {
-		if state.imsic_m.eip_ext_any.load(Ordering::Relaxed) != 0 {
+		if state.imsic.m.eip_ext_any.load(Ordering::Relaxed) != 0 {
 			sync_imsic_one(state, true);
 		}
 	} else if current & MIP_MEIP == 0 {
@@ -79,20 +79,20 @@ pub(crate) fn apply_device_pending(
 /// 以 eip 第 0 字不含 IPI 位为条件.
 #[inline]
 pub(crate) fn clear_stale_files(state: &mut HartState) {
-	if state.imsic_m.present == 0 && state.imsic_s.present == 0 {
+	if state.imsic.m.present == 0 && state.imsic.s.present == 0 {
 		return;
 	}
 	// 两条线路的位互不影响, 一次读取即可供两处判定.
 	let mip = state.mip.load(Ordering::Acquire);
-	if state.imsic_m.present != 0
+	if state.imsic.m.present != 0
 		&& (mip & MIP_MEIP) != 0
-		&& !imsic_line_asserted(&state.imsic_m)
+		&& !imsic_line_asserted(&state.imsic.m)
 	{
 		state.mip.fetch_and(!MIP_MEIP, Ordering::AcqRel);
 	}
-	if state.imsic_s.present != 0
+	if state.imsic.s.present != 0
 		&& (mip & MIP_SEIP) != 0
-		&& !imsic_line_asserted(&state.imsic_s)
+		&& !imsic_line_asserted(&state.imsic.s)
 	{
 		state.mip.fetch_and(!MIP_SEIP, Ordering::AcqRel);
 	}
@@ -150,8 +150,9 @@ mod tests {
 	use super::*;
 	use crate::ffi::{FfiExtIrqCtx, FfiPlicCtx};
 	use crate::interrupt::imsic::{imsic_update_eip_ext_any, IID_S_IPI};
+	use crate::interrupt::IrqCtx;
 	use crate::peripheral::DevCtx;
-	use crate::shared::{IrqCtx, SharedDevCtx};
+	use crate::smp::SharedDevCtx;
 	use std::cell::Cell;
 	use std::sync::atomic::{AtomicU64, AtomicU8};
 
@@ -161,14 +162,14 @@ mod tests {
 		let mtimecmp: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
 		let msip: &'static AtomicU8 = Box::leak(Box::new(AtomicU8::new(0)));
 		IrqCtx {
-			timer: crate::shared::TimerCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0,
 				mtime,
 				mtime_frac: std::ptr::null(),
 				mtimecmp,
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip,
 				harts_num: 1,
 				msip_pending: Cell::new(std::ptr::null()),
@@ -211,8 +212,8 @@ mod tests {
 	#[test]
 	fn device_pending_sets_only_unowned_lines() {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
-		state.imsic_m.present = 1;
-		state.imsic_m.eidelivery = 1;
+		state.imsic.m.present = 1;
+		state.imsic.m.eidelivery = 1;
 		state.mip.store(0, Ordering::Release);
 		let mut ext = ext_ctx(1);
 
@@ -240,8 +241,8 @@ mod tests {
 	#[test]
 	fn clear_stale_files_drops_bits_without_source() {
 		let mut state: HartState = unsafe { std::mem::zeroed() };
-		state.imsic_s.present = 1;
-		state.imsic_s.eidelivery = 1;
+		state.imsic.s.present = 1;
+		state.imsic.s.eidelivery = 1;
 		state.mip.store(MIP_SEIP | MIP_MEIP, Ordering::Release);
 		clear_stale_files(&mut state);
 		assert_eq!(
@@ -257,8 +258,8 @@ mod tests {
 
 		// eidelivery 为 0: 只有 IPI 位维持 SEIP.
 		let mut off: HartState = unsafe { std::mem::zeroed() };
-		off.imsic_s.present = 1;
-		off.imsic_s.eidelivery = 0;
+		off.imsic.s.present = 1;
+		off.imsic.s.eidelivery = 0;
 		off.mip.store(MIP_SEIP, Ordering::Release);
 		clear_stale_files(&mut off);
 		assert_eq!(
@@ -267,7 +268,7 @@ mod tests {
 			"eidelivery 为 0 且 eip 无 IPI 时必须清除 SEIP"
 		);
 		clear_stale_files(&mut off);
-		off.imsic_s.eip[0].store(1 << IID_S_IPI, Ordering::Release);
+		off.imsic.s.eip[0].store(1 << IID_S_IPI, Ordering::Release);
 		off.mip.store(MIP_SEIP, Ordering::Release);
 		clear_stale_files(&mut off);
 		assert_ne!(
@@ -278,11 +279,11 @@ mod tests {
 
 		// 摘要非空时 SEIP 由文件给出, 清理不得撤销.
 		let mut live: HartState = unsafe { std::mem::zeroed() };
-		live.imsic_s.present = 1;
-		live.imsic_s.eidelivery = 1;
-		live.imsic_s.eip[0].store(1 << 10, Ordering::Release);
-		live.imsic_s.eie[0].store(1 << 10, Ordering::Release);
-		imsic_update_eip_ext_any(&mut live.imsic_s);
+		live.imsic.s.present = 1;
+		live.imsic.s.eidelivery = 1;
+		live.imsic.s.eip[0].store(1 << 10, Ordering::Release);
+		live.imsic.s.eie[0].store(1 << 10, Ordering::Release);
+		imsic_update_eip_ext_any(&mut live.imsic.s);
 		live.mip.store(MIP_SEIP, Ordering::Release);
 		clear_stale_files(&mut live);
 		assert_ne!(

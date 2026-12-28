@@ -18,9 +18,12 @@ from pathlib import Path
 import struct
 from typing import BinaryIO
 
+from pyremu.basic_types import FlagTable, IntPair
 from pyremu.basic_types.exceptions import DiskFormatError
 from pyremu.disk.base import DiskRegion, DiskSummary
 from pyremu.utils.type_aux.string import flag_names, join_names
+
+RootScan = tuple[str, IntPair | None]
 
 FORMAT_NAME = "exfat"
 
@@ -42,7 +45,7 @@ MAX_LABEL_CHARS = 11
 FAT_BAD_CLUSTER = 0xFFFFFFF7
 FAT_EOC_MIN = 0xFFFFFFF8
 
-VOLUME_FLAGS: tuple[tuple[int, str], ...] = (
+VOLUME_FLAGS: FlagTable = (
     (0x1, "使用第二个 FAT 表"),
     (0x2, "上次未正常卸载"),
     (0x4, "介质故障"),
@@ -224,12 +227,10 @@ def _parse_boot_sector(boot: bytes) -> ExfatSuperblock:
     )
 
 
-def _scan_root_directory(
-    fp: BinaryIO, superblock: ExfatSuperblock
-) -> tuple[str, tuple[int, int] | None]:
+def _scan_root_directory(fp: BinaryIO, superblock: ExfatSuperblock) -> RootScan:
     """沿簇链遍历根目录, 返回卷标与分配位图条目的起始簇和字节数."""
     label = ""
-    bitmap: tuple[int, int] | None = None
+    bitmap: IntPair | None = None
     cluster = superblock.root_cluster
     visited: set[int] = set()
     while True:
@@ -259,7 +260,7 @@ def _scan_root_directory(
 
 
 def _read_free_clusters(
-    fp: BinaryIO, superblock: ExfatSuperblock, bitmap: tuple[int, int]
+    fp: BinaryIO, superblock: ExfatSuperblock, bitmap: IntPair
 ) -> int:
     """读取分配位图并统计 0 位, 即空闲簇数."""
     first_cluster, byte_size = bitmap

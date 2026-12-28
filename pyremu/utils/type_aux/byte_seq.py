@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 
 def read_be(
     data: bytes,
@@ -33,33 +35,17 @@ def read_le(
     )
 
 
-def read_be08(data: bytes, offset: int = 0) -> int:
-    return read_be(data, offset, 1)
+read_be08 = partial(read_be, size=1)
+read_be16 = partial(read_be, size=2)
+read_be32 = partial(read_be, size=4)
+read_be64 = partial(read_be, size=8)
+
+read_le08 = partial(read_le, size=1)
+read_le16 = partial(read_le, size=2)
+read_le32 = partial(read_le, size=4)
+read_le64 = partial(read_le, size=8)
 
 
-def read_be16(data: bytes, offset: int = 0) -> int:
-    return read_be(data, offset, 2)
-
-
-def read_be32(data: bytes, offset: int = 0) -> int:
-    return read_be(data, offset, 4)
-
-
-def read_be64(data: bytes, offset: int = 0) -> int:
-    return read_be(data, offset, 8)
-
-
-def read_le08(data: bytes, offset: int = 0) -> int:
-    return read_le(data, offset, 1)
-
-
-def read_le16(data: bytes, offset: int = 0) -> int:
-    return read_le(data, offset, 2)
-
-
-def read_le32(data: bytes, offset: int = 0) -> int:
-    return read_le(data, offset, 4)
-
-
-def read_le64(data: bytes, offset: int = 0) -> int:
-    return read_le(data, offset, 8)
+def replace_byte(data: bytes, idx: int, val: int) -> bytes:
+    """把指定偏移处的一个字节替换为新值."""
+    return data[:idx] + bytes((val & 0xFF,)) + data[idx + 1 :]

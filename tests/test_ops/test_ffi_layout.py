@@ -7,9 +7,13 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 from pathlib import Path
 import re
 import struct
+import subprocess
+import sys
+import threading
 import time
 
 import pytest
@@ -83,18 +87,18 @@ class TestNativeBatchLayout:
         引发 SIGBUS.
         """
         hs = HartState()
-        assert len(hs.itlb) % 32 == 0
-        assert hasattr(hs.itlb[0], "vpn")
-        assert hasattr(hs.itlb[0], "ppn")
-        assert hasattr(hs.itlb[0], "valid")
+        assert len(hs.tlb.itlb) % 32 == 0
+        assert hasattr(hs.tlb.itlb[0], "vpn")
+        assert hasattr(hs.tlb.itlb[0], "ppn")
+        assert hasattr(hs.tlb.itlb[0], "valid")
 
     def test_dtlb_is_array_of_structs(self) -> None:
         """dtlb 确保 array-of-structs."""
         hs = HartState()
-        assert len(hs.dtlb) % 32 == 0
-        assert hasattr(hs.dtlb[0], "vpn")
-        assert hasattr(hs.dtlb[0], "ppn")
-        assert hasattr(hs.dtlb[0], "valid")
+        assert len(hs.tlb.dtlb) % 32 == 0
+        assert hasattr(hs.tlb.dtlb[0], "vpn")
+        assert hasattr(hs.tlb.dtlb[0], "ppn")
+        assert hasattr(hs.tlb.dtlb[0], "valid")
 
     def test_isa_ext_bits_layout(self) -> None:
         """扩展能力载荷与组数的布局与 Rust ``state::IsaExtBits`` 相同.
@@ -108,9 +112,13 @@ class TestNativeBatchLayout:
         fields = dict(IsaExtBits._fields_)
         assert ctypes.sizeof(fields["words"]) == 32
         assert fields["len"] is ctypes.c_uint32
-        # isa_exts 之后为 software_seip 与结尾对齐填充
-        extent = HartState.isa_exts.offset + ctypes.sizeof(IsaExtBits)
-        assert extent <= ctypes.sizeof(HartState) <= extent + 8
+        # isa_exts 的完整布局须落在 HartState 内
+        extent = (
+            HartState.exec.offset
+            + defs_gen.HartExecState.isa_exts.offset
+            + ctypes.sizeof(IsaExtBits)
+        )
+        assert extent <= ctypes.sizeof(HartState)
 
     def test_marshall_isa_exts_writes_bits(self) -> None:
         """平台声明决定载荷中的位, 未声明的扩展保持为 0."""
@@ -121,10 +129,10 @@ class TestNativeBatchLayout:
         )
         state = HartState()
         h.marshall_isa_exts(state)
-        assert state.isa_exts.len == 1
+        assert state.exec.isa_exts.len == 1
         present = set(isa_ext_list(declared))
         for name, index in ISA_EXT_IDS.items():
-            got = bool(state.isa_exts.words[0] >> index & 1)
+            got = bool(state.exec.isa_exts.words[0] >> index & 1)
             assert got == (name in present)
 
     def test_marshalled_bits_match_engine(self) -> None:
@@ -138,7 +146,7 @@ class TestNativeBatchLayout:
         state = HartState()
         h.marshall_isa_exts(state)
         has_ext = loaded_lib().isa_ext_bits_has
-        addr = ctypes.addressof(state.isa_exts)
+        addr = ctypes.addressof(state.exec.isa_exts)
         for name, index in ISA_EXT_IDS.items():
             got = bool(has_ext(addr, index))
             assert got == h.ratified_hart_attrs.has_ext(name)
@@ -154,12 +162,12 @@ class TestNativeBatchLayout:
             ratified_hart_attrs=RatifiedHartAttrs.from_platform(16, "rv64i"),
         )
         state = HartState()
-        state.isa_exts.words[0] = 1 << ISA_EXT_IDS["sstc"]
-        state.isa_exts.len = 1
+        state.exec.isa_exts.words[0] = 1 << ISA_EXT_IDS["sstc"]
+        state.exec.isa_exts.len = 1
         h.marshall_to(state)
         h.unmarshall_from(state)
-        assert state.isa_exts.words[0] == 1 << ISA_EXT_IDS["sstc"]
-        assert state.isa_exts.len == 1
+        assert state.exec.isa_exts.words[0] == 1 << ISA_EXT_IDS["sstc"]
+        assert state.exec.isa_exts.len == 1
 
 
 class TestNativePmpSlice:
@@ -414,7 +422,7 @@ class TestClockDecoupling:
         emu.run(timeout=15)
         assert emu._exec.stop_reason == RunStopReason.BREAKPOINT
         mtime_before = emu.interrupts.clint.get_mtime()
-        time.sleep(0.3)  # 无指令执行, 流逝 300ms
+        threading.Event().wait(0.3)  # 无指令执行, 流逝 300ms
         assert emu.interrupts.clint.get_mtime() == mtime_before, (
             "空闲期 mtime 不得随流逝时间推进 (实时泄漏)"
         )
@@ -688,12 +696,12 @@ class TestImsicMarshalRoundtrip:
 
     @staticmethod
     def _eip_of(state: HartState, priv: str) -> tuple[int, ...]:
-        mirror = state.imsic_m if priv == "M" else state.imsic_s
+        mirror = state.imsic.m if priv == "M" else state.imsic.s
         return struct.unpack_from("<64I", bytes(mirror.eip))
 
     @staticmethod
     def _eie_of(state: HartState, priv: str) -> tuple[int, ...]:
-        mirror = state.imsic_m if priv == "M" else state.imsic_s
+        mirror = state.imsic.m if priv == "M" else state.imsic.s
         return struct.unpack_from("<64I", bytes(mirror.eie))
 
     def test_eip_last_word_copied(self) -> None:
@@ -725,7 +733,7 @@ class TestImsicMarshalRoundtrip:
         imsic.set_ip_number(0, "M", 3)
         state = HartState()
         hart.marshall_to(state)
-        assert state.imsic_m.eip_ext_any == 0
+        assert state.imsic.m.eip_ext_any == 0
 
     def test_external_bit_sets_ext_any(self) -> None:
         """中断号不小于 6 的位挂起时 eip_ext_any 为 1."""
@@ -733,7 +741,7 @@ class TestImsicMarshalRoundtrip:
         imsic.set_ip_number(0, "M", 10)
         state = HartState()
         hart.marshall_to(state)
-        assert state.imsic_m.eip_ext_any == 1
+        assert state.imsic.m.eip_ext_any == 1
 
     def test_bit_set_after_marshall_survives_unmarshall(self) -> None:
         """编组之后由接收线程置位的 eip 位在解组之后仍然存在.
@@ -754,7 +762,7 @@ class TestImsicMarshalRoundtrip:
         hart, imsic = self._make_hart()
         state = HartState()
         hart.marshall_to(state)
-        state.imsic_m.eip[0] = 1 << 12
+        state.imsic.m.eip[0] = 1 << 12
         hart.unmarshall_from(state)
         state2 = HartState()
         hart.marshall_to(state2)
@@ -767,7 +775,7 @@ class TestImsicMarshalRoundtrip:
         state = HartState()
         hart.marshall_to(state)
         assert self._eie_of(state, "M")[0] == 1 << 10
-        state.imsic_m.eie[0] = 0
+        state.imsic.m.eie[0] = 0
         hart.unmarshall_from(state)
         assert imsic.csr_read(0, "M", 0xC0) == 0
 
@@ -778,7 +786,7 @@ class TestImsicMarshalRoundtrip:
         state = HartState()
         hart.marshall_to(state)
         assert self._eie_of(state, "M")[self._LAST_WORD] == 0x8000_0001
-        state.imsic_m.eie[self._LAST_WORD] = 0x1
+        state.imsic.m.eie[self._LAST_WORD] = 0x1
         hart.unmarshall_from(state)
         assert imsic.csr_read(0, "M", 0xFF) == 0x1
 
@@ -786,11 +794,11 @@ class TestImsicMarshalRoundtrip:
         """未接 IMSIC 的 hart 编组之后 present 为 0."""
         hart = Hart(id=0)
         state = HartState()
-        state.imsic_m.present = 1
-        state.imsic_s.present = 1
+        state.imsic.m.present = 1
+        state.imsic.s.present = 1
         hart.marshall_to(state)
-        assert state.imsic_m.present == 0
-        assert state.imsic_s.present == 0
+        assert state.imsic.m.present == 0
+        assert state.imsic.s.present == 0
 
 
 class TestFfiSpecDrift:
@@ -847,3 +855,20 @@ class TestFfiSpecDrift:
         """每个生成的结构体, ctypes 字节数等于 Rust 侧 DI 元数据给出的字节数."""
         for name, cls in defs_gen.STRUCTS.items():
             assert ctypes.sizeof(cls) == defs_gen.STRUCT_SIZES[name], name
+
+
+def test_native_lib_import_leaves_no_tmp_copies(tmp_path: Path) -> None:
+    """导入加速库后不在 TMPDIR 留下动态库副本."""
+    env = dict(os.environ)
+    env["TMPDIR"] = str(tmp_path)
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, pyremu.lib; os._exit(0)",
+        ],
+        cwd=Path(__file__).resolve().parents[2],
+        env=env,
+        check=True,
+    )
+    assert list(tmp_path.iterdir()) == []

@@ -35,11 +35,15 @@ from pyremu.debug.attrs import SharedAttrs
 from pyremu.debug.dispatch import COMMAND_NAMES
 from pyremu.debug.types import (
     Breakpoint,
+    BreakpointHits,
     HartSnapshot,
     MemoryChange,
     StackFrame,
+    SymbolRanges,
+    WatchRanges,
 )
 from pyremu.emulator import Emulator
+from pyremu.termio import TerminalIOError
 from pyremu.utils.parse_bin import FirmwareImage
 from pyremu.utils.type_aux.string import hex_addr
 
@@ -119,7 +123,6 @@ class DebuggerBase(SharedAttrs):
 
         self._snapshot: HartSnapshot | None = None
         self._mem_changes: list[MemoryChange] = []
-        self._instr_count: int = 0
         self._fdt_addr: int | None = None
 
         # Rich console
@@ -133,7 +136,7 @@ class DebuggerBase(SharedAttrs):
         self._init_breakpoint_state()
 
         # 写监控
-        self._watch_ranges: list[tuple[int, int]] = []
+        self._watch_ranges: WatchRanges = []
 
         # 栈帧
         self._stack_frames: list[StackFrame] = []
@@ -159,8 +162,8 @@ class DebuggerBase(SharedAttrs):
         """外部调试符号、段范围与地址映射的初始状态."""
         self._sym_symbols: dict[str, int] | None = {}
         self._sym_symbols_pa: dict[str, int] = {}
-        self._sym_ranges: list[tuple[int, int, str]] = []
-        self._sym_ranges_pa: list[tuple[int, int, str]] = []
+        self._sym_ranges: SymbolRanges = []
+        self._sym_ranges_pa: SymbolRanges = []
         self._sym_load_offset: int = 0
         self._sym_path: str | None = None
         self._pa_to_va: dict[int, int] = {}
@@ -181,13 +184,18 @@ class DebuggerBase(SharedAttrs):
         self._breakpoints: list[Breakpoint] = []
         self._bp_mode: str = "sync"
         self._hart_paused: set[int] = set()
-        self._bp_hit_this_run: set[tuple[str, int]] = set()
+        self._bp_hit_this_run: BreakpointHits = set()
         self._prev_instr_csr_addr: int = -1
         self._has_non_addr_bps: bool = False  # 缓存: 是否有 Rust 不检查的 BP
 
     @property
     def hart(self) -> "Hart":
         return self._emu.harts[self._hart_id]
+
+    @property
+    def instr_count(self) -> int:
+        """当前 hart 已执行的指令总数."""
+        return self._backend.hart_status(self._hart_id).instr_count
 
     def _warn(self, msg: str) -> None:
         self._console.print(f"[yellow]警告:[/] {msg}")
@@ -209,18 +217,38 @@ class DebuggerBase(SharedAttrs):
         if self._emu._termio is not None:
             self._emu._termio.stop()
 
-    def _enter_run_mode(self) -> None:
+    def _enter_run_mode(self) -> bool:
         """切换到运行模式.
 
         终端属性、stdin 转发与 UART 接收缓冲区的清理由 TerminalIO 负责;
-        本方法只切换 SIGINT 的处理方式并启动终端 I/O 后端.
+        本方法只切换 SIGINT 的处理方式并显式启动终端 I/O 后端.
+
+        Returns:
+            True: 终端后端已启动, 可以进入运行循环;
+            False: 启动失败并已报告, 调用方应返回 REPL.
         """
         # 终端 ISIG 关闭后键盘 Ctrl+C (0x03) 作为普通字节透传给受调试程序,
         # 不经信号路径; Ctrl+Q 停止由 termio 的 notify_emu_stop 直连置位
         # stop_flag, 同样不经信号. 此 SIGINT handler 仅覆盖终端未接管的场景.
         signal.signal(signal.SIGINT, self._sigint_run)
-        if self._emu._termio is not None:
-            self._emu._termio.start()
+        termio = self._emu._termio
+        if termio is None:
+            return True
+        try:
+            if termio.start():
+                return True
+        except TerminalIOError as exc:
+            self._err(f"终端 I/O 启动失败: {exc}")
+            self._enter_repl_mode()
+            return False
+        reason = termio.start_error or "未说明原因"
+        self._warn(f"原生终端 I/O 不可用 ({reason}), 改用 Python 轮询后端")
+        if termio.start_fallback():
+            return True
+        detail = termio.start_error or reason
+        self._err(f"Python 轮询后端启动失败: {detail}")
+        self._enter_repl_mode()
+        return False
 
     def _build_completer(self) -> WordCompleter:
         words: list[str] = list(COMMAND_NAMES)

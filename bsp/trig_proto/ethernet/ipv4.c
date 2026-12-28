@@ -2,11 +2,10 @@
 
 #include "common.h"
 
-#define TX_WINDOW	 32
-#define TX_TICK_MS	 10
-#define TX_RTO_MS	 100
+#define TX_WINDOW	  32
+#define TX_TICK_MS	  10
 #define DONE_QUIET_MS (RECV_POLL_MS * 3)
-#define DATA_IDENT	 0x4242
+#define DATA_IDENT	  0x4242
 
 static uint16_t icmp_checksum(
 	const uint8_t *data,
@@ -82,7 +81,7 @@ static int icmp_from_ipv4(
 	if (ihl < 20 || (size_t)count < ihl + 8) {
 		return -1;
 	}
-	*icmp			   = (uint8_t *)(buffer + ihl);
+	*icmp			= (uint8_t *)(buffer + ihl);
 	*payload_length = (size_t)count - ihl - 8;
 	return 0;
 }
@@ -103,46 +102,15 @@ static int open_icmp_socket(struct sockaddr_in *peer) {
 	}
 	memset(peer, 0, sizeof(*peer));
 	peer->sin_family = AF_INET;
+#ifdef __FreeBSD__
+	peer->sin_len = sizeof(*peer);
+#endif
 	inet_pton(AF_INET, PEER_ADDR, &peer->sin_addr);
 	set_recv_timeout(fd, RECV_POLL_MS);
 	return fd;
 }
 
 #ifdef ROLE_TX
-static int build_data_packet(
-	uint8_t *packet,
-	unsigned long long index
-) {
-	unsigned long long offset = index * CHUNK_SIZE;
-	size_t length			  = transfer_chunk_length(index, TOTAL_BYTES);
-
-	fill_payload(packet + 8, offset, length);
-	build_icmp_packet(
-		packet,
-		8,
-		(uint16_t)(index >> 16),
-		(uint16_t)(index & 0xFFFF),
-		packet + 8,
-		length
-	);
-	return (int)(8 + length);
-}
-
-static int send_chunk(
-	int fd,
-	const struct sockaddr_in *peer,
-	uint8_t *packet,
-	unsigned long long index
-) {
-	int total = build_data_packet(packet, index);
-
-	if (send_icmp_packet(fd, peer, packet, (size_t)total) < 0) {
-		failf("TX send failed: %s", strerror(errno));
-		return -1;
-	}
-	return 0;
-}
-
 static int wait_done(int fd) {
 	unsigned long long last_done = 0;
 
@@ -157,8 +125,7 @@ static int wait_done(int fd) {
 				continue;
 			}
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
-				if (last_done != 0 &&
-					monotonic_ms() - last_done >= DONE_QUIET_MS) {
+				if (last_done != 0 && monotonic_ms() - last_done >= DONE_QUIET_MS) {
 					return 0;
 				}
 				continue;
@@ -169,7 +136,8 @@ static int wait_done(int fd) {
 		if (icmp_from_ipv4(buffer, count, &icmp, &payload_length) != 0) {
 			continue;
 		}
-		if (icmp[0] == 8 && payload_length == 4 &&
+		if (icmp[0] == 8 &&
+			payload_length == 4 &&
 			memcmp(icmp + 8, "DONE", 4) == 0) {
 			last_done = monotonic_ms();
 		}
@@ -180,7 +148,8 @@ static int run_tx_window(
 	int fd,
 	const struct sockaddr_in *peer,
 	uint8_t *packet,
-	int result_fd
+	int result_fd,
+	uint8_t *reply
 ) {
 	unsigned long long total  = TOTAL_BYTES;
 	unsigned long long chunks = transfer_chunk_count(total);
@@ -191,66 +160,43 @@ static int run_tx_window(
 		failf("TX chunk count exceeds 32-bit sequence space");
 		return 1;
 	}
-	unsigned long long last_sent[TX_WINDOW] = {0};
 	uint8_t acked[TX_WINDOW] = {0};
 
 	set_recv_timeout(fd, TX_TICK_MS);
 	while (base < chunks) {
-		unsigned long long now = monotonic_ms();
 		unsigned long long i;
 
 		while (next < chunks && next < base + TX_WINDOW) {
-			unsigned long long slot = next % TX_WINDOW;
+			unsigned long long slot	  = next % TX_WINDOW;
 			unsigned long long offset = next * CHUNK_SIZE;
-			size_t length = transfer_chunk_length(next, total);
+			size_t length			  = transfer_chunk_length(next, total);
 
 			fill_payload(packet + 8, offset, length);
 			result_write(result_fd, offset, packet + 8, length);
 			build_icmp_packet(
-				packet,
-				8,
-				(uint16_t)(next >> 16),
-				(uint16_t)(next & 0xFFFF),
-				packet + 8,
-				length
+				packet, 8, (uint16_t)(next >> 16), (uint16_t)(next & 0xFFFF),
+				packet + 8, length
 			);
 			if (send_icmp_packet(fd, peer, packet, 8 + length) < 0) {
 				failf("TX send failed: %s", strerror(errno));
 				return 1;
 			}
-			acked[slot]	  = 0;
-			last_sent[slot] = now;
+			acked[slot] = 0;
 			next++;
 		}
-		for (i = base; i < next; i++) {
-			unsigned long long slot = i % TX_WINDOW;
-
-			if (acked[slot]) {
-				continue;
-			}
-			if (now < last_sent[slot] + TX_RTO_MS) {
-				continue;
-			}
-			if (send_chunk(fd, peer, packet, i) < 0) {
-				return 1;
-			}
-			last_sent[slot] = now;
-		}
 		{
-			uint8_t buffer[2048];
-			ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
+			ssize_t count = recv(fd, reply, CHUNK_SIZE + 128, 0);
 			uint8_t *icmp;
 			size_t payload_length;
 
 			if (count < 0) {
-				if (errno == EINTR || errno == EAGAIN ||
-					errno == EWOULDBLOCK) {
+				if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
 					continue;
 				}
 				failf("TX recv failed: %s", strerror(errno));
 				return 1;
 			}
-			if (icmp_from_ipv4(buffer, count, &icmp, &payload_length) != 0) {
+			if (icmp_from_ipv4(reply, count, &icmp, &payload_length) != 0) {
 				continue;
 			}
 			if (icmp[0] != 0) {
@@ -264,8 +210,7 @@ static int run_tx_window(
 			if (payload_length != transfer_chunk_length(i, total)) {
 				continue;
 			}
-			if (verify_payload(icmp + 8, i * CHUNK_SIZE, payload_length) >=
-				0) {
+			if (verify_payload(icmp + 8, i * CHUNK_SIZE, payload_length) >= 0) {
 				continue;
 			}
 			acked[i % TX_WINDOW] = 1;
@@ -285,7 +230,7 @@ static int run_tx(void) {
 	int result_fd;
 	int is_ready = 0;
 
-	if (configure_interface("eth0", IP_ADDR) < 0) {
+	if (configure_interface(ENDPOINT_IFACE, IP_ADDR) < 0) {
 		failf("TX config failed: %s", strerror(errno));
 		return 1;
 	}
@@ -306,33 +251,46 @@ static int run_tx(void) {
 		close(fd);
 		return 1;
 	}
-	while (!is_ready) {
-		uint8_t buffer[2048];
-		ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
-		uint8_t *icmp;
-		size_t payload_length;
+	{
+		uint8_t *reply = malloc(CHUNK_SIZE + 128);
 
-		if (count < 0) {
-			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
-				continue;
-			}
-			failf("TX recv failed: %s", strerror(errno));
+		if (reply == NULL) {
+			failf("allocate TX reply buffer failed");
 			free(packet);
 			close(fd);
 			return 1;
 		}
-		if (icmp_from_ipv4(buffer, count, &icmp, &payload_length) != 0) {
-			continue;
+		while (!is_ready) {
+			ssize_t count = recv(fd, reply, CHUNK_SIZE + 128, 0);
+			uint8_t *icmp;
+			size_t payload_length;
+
+			if (count < 0) {
+				if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+					continue;
+				}
+				failf("TX recv failed: %s", strerror(errno));
+				free(reply);
+				free(packet);
+				close(fd);
+				return 1;
+			}
+			if (icmp_from_ipv4(reply, count, &icmp, &payload_length) != 0) {
+				continue;
+			}
+			if (icmp[0] == 8 &&
+				payload_length == 5 &&
+				memcmp(icmp + 8, "READY", 5) == 0) {
+				is_ready = 1;
+			}
 		}
-		if (icmp[0] == 8 && payload_length == 5 &&
-			memcmp(icmp + 8, "READY", 5) == 0) {
-			is_ready = 1;
+		if (run_tx_window(fd, &peer, packet, result_fd, reply) != 0) {
+			free(reply);
+			free(packet);
+			close(fd);
+			return 1;
 		}
-	}
-	if (run_tx_window(fd, &peer, packet, result_fd) != 0) {
-		free(packet);
-		close(fd);
-		return 1;
+		free(reply);
 	}
 	printf("TX bytes=%llu\n", transfer_total_bytes());
 	free(packet);
@@ -349,16 +307,9 @@ static int send_done_until_reply(
 		unsigned long long deadline = monotonic_ms() + RECV_POLL_MS;
 
 		if (send_icmp_packet(
-				fd,
-				peer,
-				packet,
+				fd, peer, packet,
 				build_icmp_packet(
-					packet,
-					8,
-					DATA_IDENT,
-					0,
-					(const uint8_t *)"DONE",
-					4
+					packet, 8, DATA_IDENT, 0, (const uint8_t *)"DONE", 4
 				)
 			) < 0) {
 			failf("RX send failed: %s", strerror(errno));
@@ -383,8 +334,10 @@ static int send_done_until_reply(
 			if (icmp_from_ipv4(buffer, count, &icmp, &payload_length) != 0) {
 				continue;
 			}
-			if (icmp[0] == 0 && icmp_ident(icmp) == DATA_IDENT &&
-				icmp_seq(icmp) == 0 && payload_length == 4 &&
+			if (icmp[0] == 0 &&
+				icmp_ident(icmp) == DATA_IDENT &&
+				icmp_seq(icmp) == 0 &&
+				payload_length == 4 &&
 				memcmp(icmp + 8, "DONE", 4) == 0) {
 				return 0;
 			}
@@ -395,55 +348,27 @@ static int send_done_until_reply(
 	}
 }
 
-static int disable_kernel_echo_reply(void) {
-	int fd;
-	ssize_t written;
-
-	if (mkdir("/proc", 0755) < 0 && errno != EEXIST) {
-		return -1;
-	}
-	if (mount("proc", "/proc", "proc", 0, NULL) < 0 && errno != EBUSY) {
-		return -1;
-	}
-	fd = open("/proc/sys/net/ipv4/icmp_echo_ignore_all", O_WRONLY);
-	if (fd < 0) {
-		return -1;
-	}
-	written = write(fd, "1\n", 2);
-	close(fd);
-	return written == 2 ? 0 : -1;
-}
-
-static int send_echo_reply(
-	int fd,
-	const struct sockaddr_in *peer,
-	uint8_t *packet,
-	uint16_t ident,
-	uint16_t seq,
-	const uint8_t *payload,
-	size_t length
+static int received_bit(
+	const uint8_t *bits,
+	unsigned long long index
 ) {
-	size_t total = build_icmp_packet(
-		packet, 0, ident, seq, payload, length
-	);
-
-	return send_icmp_packet(fd, peer, packet, total);
-}
-
-static int received_bit(const uint8_t *bits, unsigned long long index) {
 	return (bits[index / 8] >> (index % 8)) & 1;
 }
 
-static void mark_received(uint8_t *bits, unsigned long long index) {
+static void mark_received(
+	uint8_t *bits,
+	unsigned long long index
+) {
 	bits[index / 8] |= (uint8_t)(1u << (index % 8));
 }
 
 static int run_rx(void) {
 	struct sockaddr_in peer;
 	uint8_t *packet;
+	uint8_t *buffer;
 	uint8_t *received;
-	unsigned long long total  = transfer_total_bytes();
-	unsigned long long chunks = transfer_chunk_count(total);
+	unsigned long long total	= transfer_total_bytes();
+	unsigned long long chunks	= transfer_chunk_count(total);
 	unsigned long long count_ok = 0;
 	int fd;
 	int result_fd;
@@ -454,11 +379,7 @@ static int run_rx(void) {
 		failf("RX chunk count exceeds 32-bit sequence space");
 		return 1;
 	}
-	if (disable_kernel_echo_reply() < 0) {
-		failf("RX disable kernel echo failed: %s", strerror(errno));
-		return 1;
-	}
-	if (configure_interface("eth0", IP_ADDR) < 0) {
+	if (configure_interface(ENDPOINT_IFACE, IP_ADDR) < 0) {
 		failf("RX config failed: %s", strerror(errno));
 		return 1;
 	}
@@ -473,9 +394,17 @@ static int run_rx(void) {
 		close(fd);
 		return 1;
 	}
+	buffer = malloc(CHUNK_SIZE + 128);
+	if (buffer == NULL) {
+		failf("allocate RX receive buffer failed");
+		free(packet);
+		close(fd);
+		return 1;
+	}
 	received = calloc((size_t)((chunks + 7) / 8), 1);
 	if (received == NULL) {
 		failf("allocate RX receive bitmap failed");
+		free(buffer);
 		free(packet);
 		close(fd);
 		return 1;
@@ -485,12 +414,12 @@ static int run_rx(void) {
 	if (total == 0) {
 		printf("RX bytes=0 verify=ok\n");
 		free(received);
+		free(buffer);
 		free(packet);
 		close(fd);
 		return 0;
 	}
 	while (count_ok < chunks) {
-		uint8_t buffer[2048];
 		ssize_t count;
 		uint8_t *icmp;
 		size_t payload_length;
@@ -499,18 +428,11 @@ static int run_rx(void) {
 		size_t wanted;
 
 		if (!is_started && need_ready) {
-			build_icmp_packet(
-				packet,
-				8,
-				DATA_IDENT,
-				0,
-				(const uint8_t *)"READY",
-				5
-			);
+			build_icmp_packet(packet, 8, DATA_IDENT, 0, (const uint8_t *)"READY", 5);
 			(void)send_icmp_packet(fd, &peer, packet, 13);
 			need_ready = 0;
 		}
-		count = recv(fd, buffer, sizeof(buffer), 0);
+		count = recv(fd, buffer, CHUNK_SIZE + 128, 0);
 		if (count < 0) {
 			if (errno == EINTR) {
 				continue;
@@ -553,30 +475,19 @@ static int run_rx(void) {
 			mark_received(received, index);
 			count_ok++;
 		}
-		/* 重传请求也要应答, 否则应答丢失后发送端无法推进窗口. */
-		if (send_echo_reply(
-				fd,
-				&peer,
-				packet,
-				icmp_ident(icmp),
-				icmp_seq(icmp),
-				icmp + 8,
-				wanted
-			) < 0) {
-			failf("RX send failed: %s", strerror(errno));
-			goto fail;
-		}
 	}
 	printf("RX bytes=%llu verify=ok\n", total);
 	if (send_done_until_reply(fd, &peer, packet) < 0) {
 		goto fail;
 	}
 	free(received);
+	free(buffer);
 	free(packet);
 	close(fd);
 	return 0;
 fail:
 	free(received);
+	free(buffer);
 	free(packet);
 	close(fd);
 	return 1;

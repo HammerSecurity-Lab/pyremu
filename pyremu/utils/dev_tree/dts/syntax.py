@@ -30,6 +30,9 @@ from pyremu.utils.dev_tree.dts.tokens import (
     TokenId,
 )
 
+LabelPropOffset = tuple[Property, int]
+MemReserveEntry = tuple[set[str], int, int]
+
 
 class DT(LexerOps):
     """
@@ -114,9 +117,9 @@ class DT(LexerOps):
         self.alias2node: dict[str, Node] = {}
         self.label2node: dict[str, Node] = {}
         self.label2prop: dict[str, Property] = {}
-        self.label2prop_offset: dict[str, tuple[Property, int]] = {}
+        self.label2prop_offset: dict[str, LabelPropOffset] = {}
         self.phandle2node: dict[int, Node] = {}
-        self.memreserves: list[tuple[set[str], int, int]] = []
+        self.memreserves: list[MemReserveEntry] = []
         self.filename = filename
 
         self._force = force

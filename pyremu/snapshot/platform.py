@@ -17,6 +17,20 @@ if TYPE_CHECKING:
     from pyremu.emulator import Emulator
 
 
+def _normalize_disk_paths(config: dict) -> None:
+    """把配置中全部磁盘映像路径替换为占位符."""
+    if config.get("disk_image") is not None:
+        config["disk_image"] = "disk"
+    periph = config.get("periph")
+    if not isinstance(periph, dict):
+        return
+    blocks = periph.get("extra_virtio_blks")
+    if isinstance(blocks, list):
+        for item in blocks:
+            if isinstance(item, dict) and item.get("image"):
+                item["image"] = "disk"
+
+
 @dataclass(frozen=True, slots=True)
 class DeviceFingerprint:
     """设备布局中用于校验的一项."""
@@ -42,12 +56,15 @@ class PlatformDifference:
     current: str
 
 
+DeviceFingerprints = tuple[DeviceFingerprint, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class PlatformFingerprint:
     """快照兼容性校验所需的平台配置与实际设备布局."""
 
     config: dict
-    devices: tuple[DeviceFingerprint, ...]
+    devices: DeviceFingerprints
 
     @classmethod
     def capture(cls, emu: Emulator) -> PlatformFingerprint:
@@ -59,8 +76,7 @@ class PlatformFingerprint:
         )
         config = emu.config.to_dict()
         # 磁盘路径不属于快照状态: 恢复时由当前配置打开镜像, 设备状态只比较布局.
-        if config.get("disk_image") is not None:
-            config["disk_image"] = "disk"
+        _normalize_disk_paths(config)
         return cls(config, devices)
 
     def to_dict(self) -> dict:
@@ -78,8 +94,7 @@ class PlatformFingerprint:
         normalized: dict | None = None
         with suppress(ValueError, TypeError, KeyError):
             normalized = PlatformConfig.from_dict(config).to_dict()
-            if normalized.get("disk_image") is not None:
-                normalized["disk_image"] = "disk"
+            _normalize_disk_paths(normalized)
         if normalized is None:
             return saved
         return {**saved, "config": normalized}

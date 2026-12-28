@@ -10,9 +10,12 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 
+from pyremu.basic_types import IntPair
 from pyremu.platform import PeripheralConfig, PlatformParams
 from pyremu.utils import dev_tree
 from pyremu.utils.parse_bin import FirmwareImage
+
+PreloadInfo = list[IntPair]
 
 
 @dataclass(slots=True)
@@ -32,5 +35,5 @@ class BootContext:
     bootargs: str | None = None
     disk_image: str | None = None
     fdt_addr: int | None = None
-    preload_info: list[tuple[int, int]] = field(default_factory=list)
+    preload_info: PreloadInfo = field(default_factory=list)
     target_entry: int | None = None

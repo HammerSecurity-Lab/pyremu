@@ -9,6 +9,12 @@ use super::common::ecall_3;
 
 #[inline]
 pub fn enclave_call_suspend(short_msg: u64) -> (u64, u64, u64) {
+	enclave_call_suspend_with_ta(short_msg, 0)
+}
+
+/// 携带 TA 标识的让出调用: `ta_id` 写入 a1, 供 M 模式把模块请求归属到对应 TA.
+#[inline]
+pub fn enclave_call_suspend_with_ta(short_msg: u64, ta_id: u64) -> (u64, u64, u64) {
 	let a0: u64;
 	let a1: u64;
 	let a2: u64;
@@ -18,18 +24,25 @@ pub fn enclave_call_suspend(short_msg: u64) -> (u64, u64, u64) {
 			in("a7") ENCLAVE_EXT_ID,
 			in("a6") ENCLAVE_CALL_SUSPEND,
 			in("a0") short_msg,
+			inlateout("a1") ta_id => a1,
 			lateout("a0") a0,
-			lateout("a1") a1,
 			lateout("a2") a2,
 		);
 	}
 	(a0, a1, a2)
 }
 
-/// 取回本飞地模块请求的结果, 返回
+/// 通知 M 模式启动阶段结束, 释放启动代码分区供本 TA 装载代码段.
+/// 返回 0 表示成功, 其余为 SBI 错误码.
+#[inline]
+pub fn enclave_call_boot_done() -> u64 {
+	(unsafe { ecall_3(ENCLAVE_EXT_ID, ENCLAVE_CALL_BOOT_DONE, 0, 0, 0) }).0
+}
+
+/// 按 TA 标识取回本飞地模块请求的结果, 返回
 /// `(执行结果, 宿主报告的字节数, 接收内存范围首字节的物理地址, 实际写入的字节数)`.
 #[inline]
-pub fn enclave_call_module_result() -> (u64, u64, u64, u64) {
+pub fn enclave_call_module_result(ta_id: u64) -> (u64, u64, u64, u64) {
 	let a0: u64;
 	let a1: u64;
 	let a2: u64;
@@ -39,6 +52,7 @@ pub fn enclave_call_module_result() -> (u64, u64, u64, u64) {
 			"ecall",
 			in("a7") ENCLAVE_EXT_ID,
 			in("a6") ENCLAVE_CALL_MODULE_RESULT,
+			in("a0") ta_id,
 			lateout("a0") a0,
 			lateout("a1") a1,
 			lateout("a2") a2,
@@ -48,13 +62,19 @@ pub fn enclave_call_module_result() -> (u64, u64, u64, u64) {
 	(a0, a1, a2, a3)
 }
 
-/// 登记模块映像接收缓冲区, 入参为缓冲区的起始虚拟地址与字节数。
+/// 登记模块映像接收缓冲区, 入参为缓冲区的起始虚拟地址、字节数与 TA 标识。
 ///
 /// 返回 0 表示已登记, 其余取值为 SBI 错误码。
 #[inline]
-pub fn enclave_call_module_img_recv_buf(va: u64, len: u64) -> u64 {
+pub fn enclave_call_module_img_recv_buf(va: u64, len: u64, ta_id: u64) -> u64 {
 	(unsafe {
-		ecall_3(ENCLAVE_EXT_ID, ENCLAVE_CALL_MODULE_IMG_RECV_BUF, va, len, 0)
+		ecall_3(
+			ENCLAVE_EXT_ID,
+			ENCLAVE_CALL_MODULE_IMG_RECV_BUF,
+			va,
+			len,
+			ta_id,
+		)
 	})
 	.0
 }

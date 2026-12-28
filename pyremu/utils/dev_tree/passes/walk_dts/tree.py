@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pyremu.basic_types import StrValues
 from pyremu.utils.dev_tree.dtb.fdt_node import (
     decode_cells,
     DEFAULT_ADDR_CELLS,
@@ -39,7 +40,7 @@ NODE_BOOT_ADDR = "boot-address-reg"
 
 def regions_of(
     node: Node,
-    compatibles: tuple[str, ...] = (),
+    compatibles: StrValues = (),
 ) -> list[DtRegion]:
     """按父节点的 #address-cells 与 #size-cells 把 reg 属性分成若干区间.
 
@@ -94,7 +95,7 @@ def virtio_irqs(nodes: list[Node]) -> list[int | None]:
 
 def first_region(
     nodes: list[Node],
-    compatibles: tuple[str, ...] = (),
+    compatibles: StrValues = (),
     name: str | None = None,
     device_type: str | None = None,
 ) -> DtRegion | None:
@@ -110,7 +111,7 @@ def first_region(
 
 def first_irq(
     nodes: list[Node],
-    compatibles: tuple[str, ...] = (),
+    compatibles: StrValues = (),
     name: str | None = None,
     device_type: str | None = None,
 ) -> int | None:
@@ -123,7 +124,7 @@ def first_irq(
 
 def matches(
     node: Node,
-    compatibles: tuple[str, ...],
+    compatibles: StrValues,
     name: str | None,
     device_type: str | None,
 ) -> bool:

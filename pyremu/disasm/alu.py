@@ -1,5 +1,6 @@
 """整数运算指令: R 型、I 型、移位、RV64 32 位运算与 U 型立即数."""
 
+from pyremu.basic_types import StrIntPair
 from pyremu.disasm.common import (
     fmt_imm,
     parse_func3,
@@ -98,7 +99,7 @@ _SHIFT_IMM_SRL: dict[int, str] = {
 }
 
 # funct3=101 中立即数固定的指令: funct6 -> (助记符, 12 位立即数)
-_SHIFT_IMM_FIXED: dict[int, tuple[str, int]] = {
+_SHIFT_IMM_FIXED: dict[int, StrIntPair] = {
     0x0A: ("orc.b", 0x287),
     0x1A: ("rev8", 0x6B8),
 }

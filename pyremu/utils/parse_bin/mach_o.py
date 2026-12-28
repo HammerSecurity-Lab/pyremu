@@ -7,7 +7,11 @@
 
 lazy import lief
 
-from pyremu.utils.parse_bin.common import FirmwareImage, FirmwareSegment
+from pyremu.utils.parse_bin.common import (
+    FirmwareImage,
+    FirmwareSegment,
+    SymbolRanges,
+)
 
 
 def parse_mach_o(
@@ -53,7 +57,7 @@ def parse_mach_o(
         )
 
     symbols: dict[str, int] = {}
-    symbol_ranges: list[tuple[int, int, str]] = []
+    symbol_ranges: SymbolRanges = []
     for sym in binary.symbols:
         name = str(sym.name)
         if not name or sym.value == 0:

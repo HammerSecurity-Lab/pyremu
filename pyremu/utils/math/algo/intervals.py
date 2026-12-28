@@ -12,11 +12,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from itertools import pairwise
 
+from pyremu.basic_types import IntPair
+
 
 def find_overlap(
-    intervals: Sequence[tuple[int, int]],
+    intervals: Sequence[IntPair],
     focus_idx: int | None = None,
-) -> tuple[int, int] | None:
+) -> IntPair | None:
     """判断一组半开区间 [start, end) 是否存在交集.
 
     区间按起点升序排列后只需比较相邻区间: 若某两个区间相交, 位于二者之间的

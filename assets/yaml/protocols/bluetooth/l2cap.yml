@@ -9,16 +9,23 @@ fields:
   - name: code
     size: 1
     group: signaling
-    when: "cid == 1 and length >= 4 and frame_length >= start + 8"
+    when: "cid == 1"
   - name: ident
     size: 1
     group: signaling
-    when: "cid == 1 and length >= 4 and frame_length >= start + 8"
+    when: "cid == 1"
   - name: signal_length
     key: length
     size: 2
     group: signaling
-    when: "cid == 1 and length >= 4 and frame_length >= start + 8"
+    when: "cid == 1"
+rules:
+  - when: "cid == 1 and length < 4"
+    status: truncated
+    discard: true
+  - when: "cid == 1 and length >= 4 and signal_length > length - 4"
+    status: truncated
+    discard: true
 computed:
   - {name: payload_offset, value: "start + 4"}
   - name: payload_length

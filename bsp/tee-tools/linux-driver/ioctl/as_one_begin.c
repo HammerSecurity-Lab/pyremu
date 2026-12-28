@@ -1,5 +1,5 @@
 /*
-    as_one_begin.c — TEE_IOC_TA_BATCH_BEGIN 的实现
+    as_one_begin.c — TEE_IOC_AS_ONE_BEGIN 的实现
 
     SPDX-License-Identifier: MIT
 */
@@ -11,13 +11,13 @@
 #include <linux/vmalloc.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 long tee_ioctl_as_one_begin(unsigned long arg) {
 	struct sbiret ret;
 
-	struct tee_ta_batch_args kargs;
+	struct tee_as_one_begin_args kargs;
 	void *manifest_buf = NULL;
 
 	if (copy_from_user(&kargs, (void __user *)arg, sizeof(kargs))) {
@@ -39,13 +39,12 @@ long tee_ioctl_as_one_begin(unsigned long arg) {
 		return -EFAULT;
 	}
 	ret = sbi_enclave_ecall_5(
-		SBI_ENCLAVE_EXT_TA_BATCH_BEGIN, kargs.enclave_id, kargs.token, kargs.count,
+		SBI_ENCLAVE_EXT_AS_ONE_BEGIN, kargs.enclave_id, kargs.token, kargs.count,
 		(unsigned long)manifest_buf, kargs.manifest_len
 	);
 	vfree(manifest_buf);
 	if ((long)ret.error < 0) {
-		pr_err("tee_enclave: TA_BATCH_BEGIN(514) failed, error=%ld\n", ret.error);
-		return sbi_err_to_errno((long)ret.error);
+		return tee_sbi_error("AS_ONE_BEGIN(514)", (long)ret.error);
 	}
 	return 0;
 }

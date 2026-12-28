@@ -7,6 +7,10 @@ fields:
   - {name: type, size: 1}
   - {name: code, size: 1}
   - {name: checksum, size: 2, format: hex}
+  - name: rest
+    size: 4
+    internal: true
+    when: "type != 128 and type != 129 and type != 135 and type != 136"
   - {name: ident, size: 2, when: "type == 128 or type == 129"}
   - {name: seq, size: 2, when: "type == 128 or type == 129"}
   - {name: flags, size: 1, when: "type == 135 or type == 136"}
@@ -15,8 +19,17 @@ fields:
     size: 16
     format: ipv6
     when: "type == 135 or type == 136"
+checksum:
+  field: checksum
+  algorithm: internet
+  pseudo: true
 computed:
+  - name: payload_offset
+    value: "start + 8 if type == 135 or type == 136 else cursor"
   - {name: payload_length, value: "frame_length - start - 8"}
+  - name: options_offset
+    value: "cursor"
+    when: "type == 135 or type == 136"
   - name: options_length
-    value: "frame_length - start - 24"
+    value: "frame_length - cursor"
     when: "type == 135 or type == 136"

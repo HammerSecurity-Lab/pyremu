@@ -39,7 +39,12 @@ from pyremu.peripheral.consts import (
     CRNG_REG_STATUS,
     CRNG_STATUS_READY,
 )
-from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.primitives import (
+    Register,
+    RegisterField,
+    RegisterFields,
+    Registers,
+)
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.file_ops import ACCESS_READ_ONLY
 
@@ -96,7 +101,7 @@ class CRNGModel(PeripheralModel):
     name = "crng"
     description = "硬件随机数生成器"
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         return (
             Register(
                 "data",
@@ -120,7 +125,7 @@ class CRNGModel(PeripheralModel):
             ),
         )
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         return (
             RegisterField(
                 "status_ready",

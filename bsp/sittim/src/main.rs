@@ -14,6 +14,7 @@ mod mm;
 mod prim;
 mod println;
 mod probe_feats;
+mod reloc;
 mod syscall;
 mod ta;
 mod trap;
@@ -68,6 +69,7 @@ pub unsafe extern "C" fn main_before_mmu(
 	// 启动期的代码与数据都在完整映像内, 符号的 PC 相对地址为映像基址加链接地址.
 	let end_pa = &raw const _end as u64;
 	let instr_class_end = &raw const _instr_class_end as u64;
+	let data_pa = args.image_base_pa + CHUNK_2M_SIZE;
 	let image_size = end_pa - args.image_base_pa;
 
 	// 平台没有可用的时钟源读数时, 本内核无法确定时刻, 调度与定时等待都无法执行,
@@ -76,11 +78,23 @@ pub unsafe extern "C" fn main_before_mmu(
 		hang::fault_halt_boot(args, end_pa, "sittim: time source unavailable\n");
 	}
 
-	if instr_class_end - args.image_base_pa > args.code_len {
+	// 共享代码段末页固定存放 rt_sigreturn 用户态入口代码, 指令类映像不得占用该页.
+	if args.code_len <= PAGE_SIZE
+		|| instr_class_end - args.image_base_pa > args.code_len - PAGE_SIZE
+	{
 		hang::fault_halt_boot(
 			args,
 			end_pa,
 			"sittim: code exceeds the shared code segment\n",
+		);
+	}
+	// 数据分区起始处为 sittim 数据段与 BSS 保留固定区间, M 模式把载荷暂存放在
+	// 该区间之后; 映像的数据部分越过该区间时与载荷暂存重叠.
+	if end_pa < data_pa || end_pa - data_pa > ENCLAVE_MAN_DATA_RESERVED_SIZE {
+		hang::fault_halt_boot(
+			args,
+			end_pa,
+			"sittim: data exceeds the reserved data header\n",
 		);
 	}
 	// 授予的区间以 2 MiB 分区为单位划分类别, 故映像必须落在整数个分区内.
@@ -103,11 +117,34 @@ pub unsafe extern "C" fn main_before_mmu(
 	);
 	context::set_console_quiet(args.flags & SITTIM_BOOT_FLAG_QUIET_CONSOLE != 0);
 
-	// 页池占用映像之后的第一个分区, 与启动副本不共用分区
-	// 页池分配页时会将该页清零.
+	// 该飞地的 S 模式页池自 sittim 映像末尾起,
+	// 与当前 sittim 的数据段和 BSS 段共用同一个数据分区;
+	// 页池分配页时只清零池内页.
+	// 数据分区末尾的 argv 页与 U 模式栈不归页池使用; 载荷暂存若在数据分区内,
+	// 页池止于暂存区之前. 页池须至少容纳一块初始内核栈.
 	let pool_pa = args.image_base_pa + image_size;
 	let pool_va = ENCLAVE_MAN_VA_START + image_size;
-	let pool_size = args.granted_end_pa() - pool_pa;
+	let data_end = args.granted_end_pa();
+	if args.argv_pa != 0
+		&& (args.argv_pa < data_pa
+			|| args.argv_pa + UMODE_STACK_SIZE_TOTAL + PAGE_SIZE != data_end)
+	{
+		hang::fault_halt_boot(
+			args,
+			end_pa,
+			"sittim: argv tail is not at the data partition end\n",
+		);
+	}
+	let pool_end =
+		mem::smode_pool_end(data_pa, data_end, args.payload_pa, args.argv_pa);
+	if pool_end < pool_pa || pool_end - pool_pa < SMODE_STACK_SIZE {
+		hang::fault_halt_boot(
+			args,
+			end_pa,
+			"sittim: no space left for the S-mode page pool\n",
+		);
+	}
+	let pool_size = pool_end - pool_pa;
 	mem::init_smode_pool(pool_pa, pool_va, pool_size);
 	mem::map_smode_page_pool();
 	mem::map_sections();
@@ -152,14 +189,20 @@ pub unsafe extern "C" fn main_before_mmu(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn main_after_mmu(boot_args: *const BootArgs) {
 	let args = unsafe { &*boot_args };
+	// 启动代码分区已由共享代码段取代; 释放后由本运行时装载本 TA 的代码段.
+	if ecall_aux::enclave_call_boot_done() != 0 {
+		hang::fault_halt("boot_done: release boot code partition failed\n");
+	}
+	context::mark_boot_code_released();
 	let _ = ecall_aux::enclave_call_suspend(ENCLAVE_SUSPEND_VOLUNTARY);
 	/*
 		载荷与执行参数在创建时确定, 由启动参数给出. manifest_pa 非 0 表示本飞地是
 		批量可信应用的一名成员: 先按共享清单核对本项, 通过后按单载荷流程运行.
-		payload_pa 为 0 表示载荷经 514 与 515 暂存, 由 ta 模块逐项校验; 全部通过
-		时各载荷分区改判为指令类.
+		payload_pa 为 0 表示载荷经 514 与 515 暂存, 由 ta 模块逐项校验;
+		校验通过后逐项装载, 载荷暂存分段保持数据类.
 	*/
 	let mut items = [ta::Item::empty(); ta::MAX_ITEMS];
+	let is_as_one = args.manifest_pa == 0 && args.payload_pa == 0;
 	let count = if args.manifest_pa != 0 {
 		items[0] = ta::Item {
 			pa: args.payload_pa,
@@ -202,6 +245,12 @@ pub unsafe extern "C" fn main_after_mmu(boot_args: *const BootArgs) {
 		第 2 项起每项各建一份独立地址空间. 此刻启动地址空间中尚无用户映射,
 		各份因此都从同一初始布局复制; 第 1 项留在启动地址空间中.
 	*/
+	// 在复制出其余地址空间之前, 把共享代码段末页映射为 rt_sigreturn 用户态入口页;
+	// 其余地址空间在复制此根表时带上同一条共享映射.
+	if !mem::install_rt_sigreturn_entry(args.code_pa, args.code_len) {
+		hang::fault_halt("install_rt_sigreturn_entry: page table\n");
+	}
+
 	let mut roots = [0u64; ta::MAX_ITEMS];
 	roots[0] = boot_root;
 	for i in 1..count {
@@ -213,11 +262,14 @@ pub unsafe extern "C" fn main_after_mmu(boot_args: *const BootArgs) {
 	}
 
 	// 逐项在各自的地址空间内装载, 记下入口地址与初始用户栈顶.
+	// 首个需要指令类物理页的项复用启动代码分区, 后续项另行申请分区.
 	let mut entries = [0u64; ta::MAX_ITEMS];
 	let mut usps = [0u64; ta::MAX_ITEMS];
+	let mut recycled_code_pa = Some(args.image_base_pa);
 	for i in 0..count {
 		paging::switch_address_space(roots[i]);
-		let (entry, usp) = load_ta_item(&items[i]);
+		let (entry, usp) = load_ta_item(&items[i], &mut recycled_code_pa);
+		mem::release_payload_staging(items[i].pa, items[i].size, is_as_one);
 		entries[i] = entry;
 		usps[i] = usp;
 	}
@@ -288,15 +340,11 @@ pub unsafe extern "C" fn main_after_mmu(boot_args: *const BootArgs) {
 /// [5 GiB, 18 GiB) 全局线性窗口内, 而读取该区间的 inject_manifest、load_elf、
 /// map_user_argv 与 setup_musl_stack 一律经 PA + LINEAR_MAP_OFFSET 读取。
 /// 该别名落在页表的高半区, 各进程的地址空间共用。
-fn load_ta_item(item: &ta::Item) -> (u64, u64) {
-	/*
-		M-mode 为 argv 与 U 模式栈另授一个分区, 即载荷之后的分区: argv 数据落在
-		该分区的首地址, U 模式栈落在该分区的末尾.
-		上界取 argv 分区的末尾: argv 数据的字节数取决于各字符串的长度, 此处只知道
-		argc; 取分区末尾即覆盖 argv 指针数组所在的页与该分区内的其余页.
-	*/
-	let argv_end = item.argv_pa + CHUNK_2M_SIZE;
-	if !paging::map_linear_range(item.pa, argv_end) {
+fn load_ta_item(item: &ta::Item, recycled_code_pa: &mut Option<u64>) -> (u64, u64) {
+	if !paging::map_linear_range(item.pa, item.pa + item.size) {
+		hang::fault_halt("map_linear_range: page table\n");
+	}
+	if !paging::map_linear_range(item.argv_pa, item.argv_pa + PAGE_SIZE) {
 		hang::fault_halt("map_linear_range: page table\n");
 	}
 
@@ -304,11 +352,8 @@ fn load_ta_item(item: &ta::Item) -> (u64, u64) {
 	syscall::inject_manifest(item.pa, item.size);
 
 	let umode_sp = mem::alloc_map_umode_stack(item.argv_pa);
-	if !mem::install_signal_trampoline() {
-		hang::fault_halt("install_signal_trampoline: page table\n");
-	}
 	mem::map_user_argv(item.argv_pa, item.argc);
-	let payload = elf::load_elf(item.pa, item.size);
+	let payload = elf::load_elf(item.pa, item.size, recycled_code_pa);
 
 	// musl _start 要求 sp 指向 argc 的栈布局 (argc/argv/envp/auxv)
 	let umode_sp = setup_musl_stack(umode_sp, item.argv_pa, item.argc, &payload);

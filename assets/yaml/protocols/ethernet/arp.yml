@@ -3,6 +3,11 @@ name: arp
 endian: be
 container: [arp]
 min_size: 28
+defaults:
+  htype: 1
+  ptype: 2048
+  hlen: 6
+  plen: 4
 fields:
   - {name: htype, size: 2, internal: true}
   - {name: ptype, size: 2, internal: true}

@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from pyremu.basic_types import IntPair
 from pyremu.utils.dev_tree.dts import DT
 from pyremu.utils.dev_tree.dts.props import cells_of, is_enabled
 from pyremu.utils.dev_tree.passes.walk_dts.tree import regions_of
@@ -82,7 +83,7 @@ class ChipDt:
         self,
         size: int,
         start: int = 0,
-        reserved: Sequence[tuple[int, int]] = (),
+        reserved: Sequence[IntPair] = (),
     ) -> DtRegion:
         """返回不小于 start 且与树中区间、reserved 都不重叠的一段 MMIO 区间."""
         occupied = [(region.base, region.end) for region in self.regions()]
@@ -100,7 +101,7 @@ class ChipDt:
     def place_device(
         self,
         request: DtDeviceRequest,
-        reserved: Sequence[tuple[int, int]] = (),
+        reserved: Sequence[IntPair] = (),
     ) -> DtDeviceNode:
         """为树中没有声明的设备给出补充节点的区间与中断源编号."""
         if self.periph.plic is None:

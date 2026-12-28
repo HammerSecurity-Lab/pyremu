@@ -28,9 +28,12 @@ if TYPE_CHECKING:
     from pyremu.debug.sym.model import SymAvailItem, SymMod
     from pyremu.debug.types import (
         Breakpoint,
+        BreakpointHits,
         HartSnapshot,
         MemoryChange,
         StackFrame,
+        SymbolRanges,
+        WatchRanges,
     )
     from pyremu.emulator import Emulator
     from pyremu.utils.parse_bin import FirmwareImage
@@ -45,8 +48,8 @@ class SharedAttrs:
 
     _sym_symbols: dict[str, int] | None
     _sym_symbols_pa: dict[str, int]
-    _sym_ranges: list[tuple[int, int, str]]
-    _sym_ranges_pa: list[tuple[int, int, str]]
+    _sym_ranges: SymbolRanges
+    _sym_ranges_pa: SymbolRanges
     _sym_load_offset: int
     _sym_path: str | None
     _pa_to_va: dict[int, int]
@@ -58,7 +61,6 @@ class SharedAttrs:
 
     _snapshot: HartSnapshot | None
     _mem_changes: list[MemoryChange]
-    _instr_count: int
     _fdt_addr: int | None
 
     _console: Console
@@ -75,10 +77,10 @@ class SharedAttrs:
     _breakpoints: list[Breakpoint]
     _bp_mode: str
     _hart_paused: set[int]
-    _bp_hit_this_run: set[tuple[str, int]]
+    _bp_hit_this_run: BreakpointHits
     _prev_instr_csr_addr: int
 
-    _watch_ranges: list[tuple[int, int]]
+    _watch_ranges: WatchRanges
 
     _stack_frames: list[StackFrame]
     _current_frame_idx: int

@@ -57,7 +57,7 @@ static int attack_exhaust_pool(int max_slots) {
 	}
 
 	/* Snapshot before */
-	if (ioctl(fd_local, TEE_IOC_GET_MEM, &before) < 0) {
+	if (ioctl(fd_local, TEE_IOC_GET_AVAILABLE_MEM, &before) < 0) {
 		malice_log("GET_MEM failed (errno=%d) -- SBI ext missing?", errno);
 		close(fd_local);
 		return -1;
@@ -93,7 +93,7 @@ static int attack_exhaust_pool(int max_slots) {
 	}
 
 	/* Verify exhaustion */
-	if (ioctl(fd_local, TEE_IOC_GET_MEM, &after) < 0) {
+	if (ioctl(fd_local, TEE_IOC_GET_AVAILABLE_MEM, &after) < 0) {
 		after = before; /* can't read back */
 	}
 	malice_log(
@@ -230,7 +230,7 @@ static void attack_integrity_probe(void) {
 
 	/* Try entering enclaves with guessed IDs (1 through 16).
      * A real attacker would brute-force or leak enclave IDs. */
-	struct tee_enclave_run_args args = {
+	struct tee_run_args args = {
 		.enclave_id	 = 0,
 		.token		 = 0,
 		.max_seconds = 0,
@@ -250,7 +250,7 @@ static void attack_integrity_probe(void) {
 				"!!! Integrity boundary VIOLATED -- attacker entered enclave %llu",
 				(unsigned long long)id
 			);
-			struct tee_enclave_token_args sd_args = {
+			struct tee_token_args sd_args = {
 				.enclave_id = id,
 				.token		= 0,
 			};
@@ -270,7 +270,7 @@ static void attack_integrity_probe(void) {
 	} else {
 		malice_log("  ENTER own garbage enclave: rejected (errno=%d)", errno);
 	}
-	struct tee_enclave_token_args sd_args = {
+	struct tee_token_args sd_args = {
 		.enclave_id = own_id,
 		.token		= 0,
 	};

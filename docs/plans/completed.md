@@ -17,7 +17,7 @@
 
 - 网络协议测试端点的启动快照 — 已完成 2026-12-17: `pyremu/snapshot/` 提供快照归档、平台指纹、设备状态与稀疏页恢复, 端点首次运行在装载器 `/init` 入口保存快照, 后续复用跳过固件与内核启动; 使用通用装载器时载荷 ELF 与运行期参数由结果盘决定, 不进入快照缓存键; 限时模糊测试的常驻 worker 每轮恢复快照并重建链路. 用例见
   [tests/test_snapshot.py](../../tests/test_snapshot.py) 与
-  [tests/test_proto_diff/test_boot_snapshot.py](../../tests/test_proto_diff/test_boot_snapshot.py).
+  [tests/test_proto_diff/session/test_boot_snapshot.py](../../tests/test_proto_diff/session/test_boot_snapshot.py).
 - Svadu 与 A/D 位缺页语义 — 已完成 2026-12-03: 平台未声明 `svadu` 时 A=0 或
   写且 D=0 按对应缺页处理且不写页表, 声明 `svadu` 时保留硬件更新; TLB 条目
   按保存的 A/D 复核; 跨页写先翻译第二页, 只读第二页不产生部分写入; 默认
@@ -146,7 +146,7 @@ restart 一致性:
 
 ## 加速执行常驻线程池的实施结果 (2026-11-26)
 
-- [concurrent/pool.rs](../../pyremu/lib/cpu/src/concurrent/pool.rs)：hart
+- [smp/pool.rs](../../pyremu/lib/cpu/src/smp/pool.rs)：hart
   线程、看门狗线程、时钟线程与 eventfd 在首次 `run_parallel` 时创建并跨批复用；
   每批只发布批次快照并用条件变量唤醒，批首清除遗留的唤醒计数。线程与 eventfd
   按需扩容，不再随 hart 数变化重建：上限为 256 个 hart 工作线程，池内另有
@@ -161,8 +161,7 @@ restart 一致性:
   秒；shell 后 5 秒的 CPU 增量为 0.02 核，启动期间约 2 核。
 - 扩容后的等待语义：新线程可能在两批之间开始等待，此时批次槽为空而序号仍是
   上一批的取值，必须继续等待而不是视为关闭。该路径由
-  `concurrent::pool::tests::next_batch_waits_while_no_job_is_published`
-  与 `pool_expands_and_idles_extra_workers` 覆盖。
+  `tests::smp::pool_expands_and_idles_extra_workers` 覆盖。
 - 回归：512 个 Rust 用例与 1509 个相关 Python 用例通过，组合套件连续三轮通过。
 - 未完成：启动 CPU 与未启用线程池构建的对照。`perf` 对短命线程的估计与
   常驻线程不可比，需要重建未启用线程池的构建并用 `rusage` 测量；本轮未做。
@@ -182,3 +181,26 @@ restart 一致性:
   [known_issues/2026-11.md](../known_issues/2026-11.md) 的 2026-11-27 条目。
 - 未完成: 未启用线程池构建的启动 CPU 对照; 输入输出负载因上述空闲忙态无法稳定
   执行。
+
+## 多串口支持的实施结果 (2026-12-19)
+
+- [platform/types.py](../../pyremu/platform/types.py)：`PeripheralConfig` 增加
+  `extra_uarts: tuple[UartConfig, ...]`, 保留 `uart_base`/`uart_irq` 作为首个串口,
+  并提供 `uart_entries()` 按配置次序给串口编号; JSON/TOML/YAML 反序列化与
+  `to_dict()` 均保留附加串口列表。
+- [walk_dts/parse.py](../../pyremu/utils/dev_tree/passes/walk_dts/parse.py) 与
+  [chip_config.py](../../pyremu/platform/chip_config.py)：芯片设备树中全部
+  compatible UART 节点写入主串口与附加串口列表, 其余串口区间不再列为未提供模型。
+- [peripheral/assembly.py](../../pyremu/peripheral/assembly.py)：为全部串口创建
+  `UART` 并注册到总线, 首个串口保留设备名 `uart`, 其余为 `uart1` 等; 仅控制台
+  串口写宿主标准输出, 其余串口只写调试缓冲与 hart 日志; 非控制台串口的 MMIO
+  访问经 Python 设备表处理。
+- [platform/config.py](../../pyremu/platform/config.py)：附加串口区间纳入
+  `addr_spaces()` 校验与冲突重分配。
+- [emu/load.py](../../pyremu/emu/load.py) 与设备树生成：为每路串口生成
+  `serial@` 节点与 `serialN` 别名, `/chosen/stdout-path` 指向控制台串口。
+- hart 日志按 (hart, 串口) 分流: 单串口平台仍为 `hart<N>.log`; 多串口平台为
+  `hart<N>-uart<M>.log`, M 为该串口在平台配置中的序号。
+- 回归：`tests/test_peripheral/test_multi_uart.py` 覆盖芯片树解析、配置往返、
+  多串口注册、首串口缺失、分路日志、DTB 节点与别名、纯 Python 与加速执行下的
+  第二个串口写入; 相关 870 个 Python 用例通过。

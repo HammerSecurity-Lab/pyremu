@@ -71,7 +71,7 @@ def _clear_legacy_tables(dbg) -> None:
 
 def refresh_modules(dbg) -> None:
     """指令计数变化后重新校验各模块, 首次失效时报告一次."""
-    epoch = dbg._instr_count
+    epoch = dbg.instr_count
     for mod in list(dbg._sym_mods):
         if not mod.is_verified or not mod.is_valid or mod.verify_epoch == epoch:
             continue

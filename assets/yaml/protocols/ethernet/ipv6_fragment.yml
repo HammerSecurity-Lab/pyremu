@@ -1,0 +1,30 @@
+# IPv6 分片扩展头 (next_header 44).
+name: ipv6_fragment
+endian: be
+container: [ip, v6_fragment]
+min_size: 8
+fields:
+  - {name: next_header, size: 1}
+  - {name: reserved, size: 1, internal: true}
+  - name: fragment_field
+    size: 2
+    internal: true
+    bitfields:
+      - {name: frag_offset, bits: 13}
+      - {name: reserved_bits, bits: 2, internal: true}
+      - {name: more, bits: 1}
+  - {name: identification, size: 4}
+rules:
+  - when: "more == 1 or frag_offset != 0"
+    status: fragmented
+    stop: true
+next:
+  field: next_header
+  map:
+    0: ipv6_ext
+    43: ipv6_ext
+    60: ipv6_ext
+    44: ipv6_fragment
+    6: tcp
+    17: udp
+    58: icmpv6

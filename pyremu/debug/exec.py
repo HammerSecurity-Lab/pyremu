@@ -27,7 +27,12 @@ from pyremu.configs_aux import cfg_float
 from pyremu.core.hart import RiscvMode
 from pyremu.core.trap_def import TrapType
 from pyremu.debug.attrs import SharedAttrs
-from pyremu.debug.types import HartSnapshot, MemWriteTracker
+from pyremu.debug.types import (
+    BreakpointHits,
+    HartSnapshot,
+    MemWriteTracker,
+    WatchRanges,
+)
 from pyremu.debug.utils import read_va_bytes
 from pyremu.emulator import Emulator, RunStopReason, TimeoutError
 from pyremu.nexus import decode_fields
@@ -48,13 +53,12 @@ class ExecutionOps(SharedAttrs):
     _image: FirmwareImage | None
     _load_offset: int
     _hart_id: int
-    _instr_count: int
     _snapshot: HartSnapshot | None
     _mem_changes: list[MemoryChange]
-    _watch_ranges: list[tuple[int, int]]
+    _watch_ranges: WatchRanges
     _bp_mode: str
     _hart_paused: set[int]
-    _bp_hit_this_run: set[tuple[str, int]]
+    _bp_hit_this_run: BreakpointHits
     _prev_instr_csr_addr: int
     _breakpoints: list[Breakpoint]
     _trap_displayed_mcause: int | None
@@ -75,6 +79,7 @@ class ExecutionOps(SharedAttrs):
             mode=h.mode.value,
             reservation_valid=h.reservation_valid,
             reservation_addr=h.reservation_addr,
+            total_instrs=h._total_instrs,
         )
 
     def _restore_snapshot(self, snap: HartSnapshot) -> None:
@@ -98,6 +103,7 @@ class ExecutionOps(SharedAttrs):
             h.set_reservation(snap.reservation_addr)
         else:
             h.clear_reservation()
+        h.restore_total_instrs(snap.total_instrs)
 
     def step_one(self) -> None:
         """执行一条指令并保存快照 (供后续回滚)."""
@@ -145,7 +151,6 @@ class ExecutionOps(SharedAttrs):
                 h.pc = mask64((h.pc + advance))
 
             h.check_pending_interrupts()
-            self._instr_count += 1
             # mcycle 与 minstret 按本 hart 的指令数折算, 单步路径同样要计入,
             # 否则单步执行时这两个计数器不变.
             h._total_instrs += 1
@@ -183,14 +188,6 @@ class ExecutionOps(SharedAttrs):
         self._restore_snapshot(self._snapshot)
         self._snapshot = None
         self._mem_changes = []
-        self._instr_count -= 1
-        # 单步计入的指令数随回滚一并撤销, 使 mcycle 与 minstret 的镜像与
-        # 快照恢复的取值一致.
-        self.hart._total_instrs = max(0, self.hart._total_instrs - 1)
-        self.hart._instret_last_total = max(
-            0, self.hart._instret_last_total - 1
-        )
-        self.hart._instret_suppress = False
         self._console.print("[dim]已撤销上一条指令[/]")
 
     def _run_loop(
@@ -213,7 +210,8 @@ class ExecutionOps(SharedAttrs):
             默认取 mk/pyremu-feats-defs.mk 的 DEFAULT_TIMEOUT, 设为 0 禁用.
         """
         self._bp_hit_this_run.clear()
-        self._enter_run_mode()
+        if not self._enter_run_mode():
+            return
         timeout = cfg_float("DEFAULT_TIMEOUT") if timeout is None else timeout
 
         # Push addr breakpoints to the emulator so Rust checks them inline.
@@ -368,8 +366,7 @@ class ExecutionOps(SharedAttrs):
         self._emu._bp_addrs = [
             a for a in saved_bp_addrs if a not in bp_values_to_skip
         ]
-        # 纯 Python 单步 (emu.step 全 hart 各一条) 精确跳过断点处指令,
-        # 恢复断点后继续连续执行.
+
         try:
             self._emu.step()
         finally:
@@ -407,7 +404,6 @@ class ExecutionOps(SharedAttrs):
     def __reset_inner_state(self) -> None:
         self._snapshot = None
         self._mem_changes = []
-        self._instr_count = 0
         self._trap_displayed_mcause = None
         self._disasm_next_addr = None
         self._disasm_ref_pc = None

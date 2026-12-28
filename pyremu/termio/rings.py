@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 
+from pyremu.basic_types import IntPair
 from pyremu.utils.mask import mask32
 
 RX_CAP = 0x10000  # 64 KiB, 容纳批量粘贴与快速输入突发
@@ -55,7 +56,7 @@ class TxRing:
         """相对读索引 *rd* 尚未读出的条目数."""
         return mask32(self.wr.value - rd)
 
-    def entry(self, index: int) -> tuple[int, int]:
+    def entry(self, index: int) -> IntPair:
         """读出槽位 *index* 的 (hart 编号, 字节)."""
         slot = index % self.entry_cap
         return self.buf[2 * slot], self.buf[2 * slot + 1]

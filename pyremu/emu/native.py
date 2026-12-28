@@ -20,6 +20,7 @@ from pyremu.emu.run import RunStopReason
 from pyremu.nexus import (
     ClintInfo,
     DevAddrRange,
+    DevAddrRanges,
     DeviceRunConfig,
     HartRunConfig,
     InstrToBeExec,
@@ -34,6 +35,7 @@ from pyremu.nexus import (
     SpiMasterInfo,
     UartInfo,
     VirtIOInfo,
+    VirtIOInfos,
     VirtQueueInfo,
 )
 from pyremu.nexus.hart_ffi import ExitReason
@@ -254,7 +256,7 @@ class NativeOps:
 
     def _native_marshall_windows(
         self,
-    ) -> tuple[tuple[DevAddrRange, ...], RomInfo | None]:
+    ) -> tuple[DevAddrRanges, RomInfo | None]:
         """给出设备 MMIO 地址范围与引导只读存储器的后备字节."""
         windows = tuple(
             DevAddrRange(base=base, end=base + dev.size)
@@ -490,7 +492,7 @@ class NativeOps:
         ctx.tx_cap = len(self._termio.tx_buf)
         ctx.tx_wr = ctypes.addressof(self._termio.tx_wr)
         ctx.tx_notify_fd = self._termio.tx_notify_w
-        ctx.tx_stdout_fd = self._termio.tx_stdout_fd
+        ctx.tx_stdout_fd = self._termio.native_tx_stdout_fd
         ctx.no_stdout = 1
         ctx.rx_notify = ctypes.addressof(self._termio.rx_notify)
         self.peripherals.get("uart")._publish_native_regs()
@@ -506,7 +508,7 @@ class NativeOps:
             return
         self._termio.drain_tx_logs()
 
-    def _native_marshall_virtio(self) -> tuple[VirtIOInfo, ...]:
+    def _native_marshall_virtio(self) -> VirtIOInfos:
         """构造全部 virtio 设备的运行时 MMIO 寄存器状态.
 
         Rust 在单轮加速执行内处理全部 virtio MMIO 读写, 单轮结束后由
@@ -568,7 +570,7 @@ class NativeOps:
     def _native_unmarshall_virtio(
         self,
         virtio_ffis: tuple,
-        virtio_infos: tuple[VirtIOInfo, ...],
+        virtio_infos: VirtIOInfos,
     ) -> None:
         """把 Rust 改动过的 virtio 状态同步回各设备并处理待处理通知."""
         by_base = {ffi.base: ffi for ffi in virtio_ffis or ()}

@@ -29,10 +29,13 @@ _HOST_KEY_TO_GUEST: dict[bytes, bytes] = {
 }
 
 
+HostKeyMatch = tuple[bytes, int]
+
+
 def _match_host_key(
     data: bytes,
     idx: int,
-) -> tuple[bytes, int] | None:
+) -> HostKeyMatch | None:
     """取 idx 处匹配的宿主按键编码, 返回改写序列与源序列长度."""
     for seq, repl in _HOST_KEY_TO_GUEST.items():
         if data.startswith(seq, idx):

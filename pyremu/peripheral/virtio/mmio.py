@@ -41,6 +41,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import struct
 
+from pyremu.basic_types import BoolIntPair
 from pyremu.peripheral.consts import (
     VIRTIO_MMIO_CONFIG_GENERATION,
     VIRTIO_MMIO_CONFIG_OFFSET,
@@ -501,9 +502,7 @@ class VirtioMMIO:
     def process_queue(
         self,
         index: int,
-        handle_request: Callable[
-            [VirtQueue, list[VirtqDesc]], tuple[bool, int]
-        ],
+        handle_request: Callable[[VirtQueue, list[VirtqDesc]], BoolIntPair],
         max_descriptors: int = 0,
     ) -> bool:
         """处理第 *index* 条队列中待处理的请求.
@@ -550,10 +549,8 @@ class VirtioMMIO:
         self,
         queue: VirtQueue,
         desc_head: int,
-        handle_request: Callable[
-            [VirtQueue, list[VirtqDesc]], tuple[bool, int]
-        ],
-    ) -> tuple[bool, int]:
+        handle_request: Callable[[VirtQueue, list[VirtqDesc]], BoolIntPair],
+    ) -> BoolIntPair:
         """取出一个描述符链并交给设备处理. 链不可解析时按失败计入 used ring."""
         chain = queue.descriptor_chain(desc_head, self.chain_max_desc)
         if chain is None:

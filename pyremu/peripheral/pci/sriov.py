@@ -3,20 +3,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 
-from pyremu.basic_types import AddrRange
+from pyremu.basic_types import AddrRange, IntPair, IntTriple, IntValues
 from pyremu.peripheral.pci.config import PciFunctionRuntime
 from pyremu.peripheral.pci.consts import PCI_RID_COUNT
 from pyremu.peripheral.pci.types import (
     PciBarSpec,
+    PciBarSpecs,
     PciBdf,
+    PciBdfs,
     PciDeviceSpec,
 )
 
-BarAllocation = tuple[int, int, int]
-VFAllocation = tuple[PciBdf, tuple[BarAllocation, ...], int | None]
+BarRange = IntPair
+IrqSources = IntValues
+BarAllocation = IntTriple
+BarAllocations = tuple[BarAllocation, ...]
+VFAllocation = tuple[PciBdf, BarAllocations, int | None]
 
 
 class PciResourceAllocator:
@@ -25,10 +30,10 @@ class PciResourceAllocator:
     def __init__(
         self,
         bar_window: AddrRange | None = None,
-        irq_sources: tuple[int, ...] | None = None,
+        irq_sources: IrqSources | None = None,
     ) -> None:
         self._window = bar_window
-        self._used_bars: list[tuple[int, int]] = []
+        self._used_bars: list[BarRange] = []
         self._irq_sources = (
             None if irq_sources is None else list(sorted(irq_sources))
         )
@@ -52,8 +57,8 @@ class PciResourceAllocator:
 
     def allocate_bars(
         self,
-        bars: tuple[PciBarSpec, ...],
-    ) -> tuple[BarAllocation, ...] | None:
+        bars: PciBarSpecs,
+    ) -> BarAllocations | None:
         """原子地为一组 BAR 分配地址; 空间不足时回滚已分配项."""
         allocations: list[BarAllocation] = []
         for bar in bars:
@@ -81,7 +86,7 @@ class PciResourceAllocator:
         self._used_bars.append((base, bar.size))
         return base
 
-    def free_bars(self, allocations: tuple[BarAllocation, ...]) -> None:
+    def free_bars(self, allocations: BarAllocations) -> None:
         for _index, base, size in allocations:
             with suppress(ValueError):
                 self._used_bars.remove((base, size))
@@ -115,18 +120,18 @@ class PciSRIOVController:
         self._pf_bdf = pf_bdf
         self._pf_spec = pf_spec
         self._runtime_factory = runtime_factory
-        self._vf_bdfs: tuple[PciBdf, ...] = ()
+        self._vf_bdfs: PciBdfs = ()
         self._vf_allocs: list[VFAllocation] = []
 
     @property
-    def vf_bdfs(self) -> tuple[PciBdf, ...]:
+    def vf_bdfs(self) -> PciBdfs:
         return self._vf_bdfs
 
     @property
     def enabled_count(self) -> int:
         return len(self._vf_bdfs)
 
-    def _vf_bdfs_for(self, num_vfs: int) -> tuple[PciBdf, ...]:
+    def _vf_bdfs_for(self, num_vfs: int) -> PciBdfs:
         sriov = self._pf_spec.sriov
         assert sriov is not None
         bdfs: list[PciBdf] = []
@@ -192,7 +197,7 @@ class PciSRIOVController:
 
     def _publish_vf_bar_bases(
         self,
-        bars: tuple[BarAllocation, ...],
+        bars: BarAllocations,
     ) -> None:
         function = self._bridge.function_at(self._pf_bdf)
         if function is None:
@@ -203,7 +208,7 @@ class PciSRIOVController:
     def _add_one_vf(
         self,
         bdf: PciBdf,
-        bars: tuple[BarAllocation, ...],
+        bars: BarAllocations,
         irq: int | None,
         index: int,
     ) -> bool:
@@ -224,8 +229,8 @@ class PciSRIOVController:
 
     def _allocate_resources(
         self,
-        bdfs: tuple[PciBdf, ...],
-    ) -> list[tuple[PciBdf, tuple[BarAllocation, ...], int | None]] | None:
+        bdfs: PciBdfs,
+    ) -> Sequence[VFAllocation] | None:
         sriov = self._pf_spec.sriov
         assert sriov is not None
         allocator = self._bridge.resources

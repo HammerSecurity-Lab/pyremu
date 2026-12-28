@@ -14,6 +14,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Protocol
 
+from pyremu.basic_types import IntQuad
+from pyremu.peripheral.consts import IrqRoute
 from pyremu.peripheral.consts.uart import SERIAL_PORT_IRQ
 from pyremu.peripheral.uart.device import UART, UARTModel
 from pyremu.utils.wrapper import weak_callback
@@ -114,11 +116,11 @@ class SerialPortUART(UART):
         super().restore_state(state)
 
     @property
-    def irq_route(self) -> tuple[object | None, int]:
+    def irq_route(self) -> IrqRoute:
         """中断控制器与中断源编号."""
         return self._plic, self._irq
 
-    def register_state(self) -> tuple[int, int, int, int]:
+    def register_state(self) -> IntQuad:
         """寄存器副本: TXCTRL、RXCTRL、IE 与 DIV."""
         return self._txctrl, self._rxctrl, self._ie, self._div
 

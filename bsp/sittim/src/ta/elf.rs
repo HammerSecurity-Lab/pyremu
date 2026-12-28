@@ -105,44 +105,98 @@ fn check_segments_page_disjoint(
 	true
 }
 
-/// 加载单个 PT_LOAD 段: 申请覆盖该段全部内存的连续分区, 拷入文件内容, 清零 BSS
-/// 部分, 并映射到段的虚拟地址。
+/// 指令类段的暂存区分配器: 把同属指令类的段依次装入共享的 2 MiB 分区.
 ///
-/// 分区类别取段标志: 会被取指的段 (PF_X) 归指令类, 其余归数据类。一个 2 MiB 分区
-/// 整体只承载一个类别, 故本段内存 (含 BSS) 同属一类。
+/// 写入期间分区为数据类, 以便拷入文件内容; 一个分区用满之后或全部段写入完毕之后,
+/// 整块改判为指令类. 超过一个分区的段单独申请连续分区, 写入完成后立即改判.
+struct CodeArena {
+	cur_pa: u64,
+	used_pages: u64,
+}
+
+impl CodeArena {
+	const fn new() -> Self {
+		Self {
+			cur_pa: 0,
+			used_pages: 0,
+		}
+	}
+
+	/// 结束当前分区: 把已写入指令类段的 2 MiB 分区整块改判为指令类.
+	fn seal_current(&mut self) -> bool {
+		if self.cur_pa == 0 {
+			return true;
+		}
+		let pa = self.cur_pa;
+		self.cur_pa = 0;
+		self.used_pages = 0;
+		mem::set_partition_attr(pa, CHUNK_2M_SIZE, ENCLAVE_MEM_ATTR_INSTR)
+	}
+
+	fn ensure_chunk(&mut self, recycled_code_pa: &mut Option<u64>) -> bool {
+		if self.cur_pa != 0 {
+			return true;
+		}
+		// 首个指令类分区优先复用已释放的启动代码分区; 之后才另向 M 模式申请.
+		self.cur_pa = match recycled_code_pa.take() {
+			Some(pa) => pa,
+			None => mem::alloc_adjacent_pages(CHUNK_2M_PAGES, ENCLAVE_MEM_ATTR_DATA),
+		};
+		self.used_pages = 0;
+		self.cur_pa != !0u64
+	}
+
+	/// 为指令类段分配 `pages` 个连续物理页, 返回 `(pa, 需单独改判的字节数)`.
+	///
+	/// 需单独改判的字节数为 0 时, 物理页属于当前的共享分区, 由 [`Self::seal_current`]
+	/// 在分区用满或装载结束时整块改判. 非 0 时该段单独占用若干连续 2 MiB 分区,
+	/// 调用方写入并设置最终页表项后按该字节数改判. 失败返回 `(!0, 0)`.
+	fn alloc_pages(
+		&mut self,
+		pages: u64,
+		recycled_code_pa: &mut Option<u64>,
+	) -> (u64, u64) {
+		if pages > CHUNK_2M_PAGES {
+			let seal_bytes = page_count_blocks(pages) * CHUNK_2M_SIZE;
+			let pa = mem::alloc_adjacent_pages(pages, ENCLAVE_MEM_ATTR_DATA);
+			if pa == !0u64 {
+				return (!0u64, 0);
+			}
+			return (pa, seal_bytes);
+		}
+		if self.cur_pa != 0
+			&& self.used_pages + pages > CHUNK_2M_PAGES
+			&& !self.seal_current()
+		{
+			return (!0u64, 0);
+		}
+		if !self.ensure_chunk(recycled_code_pa) {
+			return (!0u64, 0);
+		}
+		let pa = self.cur_pa + self.used_pages * PAGE_SIZE;
+		self.used_pages += pages;
+		(pa, 0)
+	}
+}
+
+/// 覆盖 `pages` 个 4 KiB 页所需的 2 MiB 分区数.
+fn page_count_blocks(pages: u64) -> u64 {
+	(pages + CHUNK_2M_PAGES - 1) / CHUNK_2M_PAGES
+}
+
+/// 把一段的文件内容拷入其物理页, 清零 BSS 部分并设置最终页表项.
 ///
-/// 类别即权限, 指令类的分区只有读与执行权限, S 模式无法写入。故两类一律先按数据类
-/// 取得, 文件内容与 BSS 写入完毕、整块改判为指令类之后, 再按段标志位收回写权限。
-///
-/// `elf_va_base` 是载荷映像经线性别名 (PA + `LINEAR_MAP_OFFSET`) 的起始地址,
-/// 文件内容自该处读取。
-unsafe fn map_one_segment(
+/// 写入期间页表项带写权限; 段的最终权限由 `final_flags` 给出. 段的物理页由调用方
+/// 提供且连续, `va_start` 为段虚拟区间按页对齐后的起点.
+unsafe fn fill_segment(
 	elf_va_base: u64,
 	prog_header: elf::segment::ProgramHeader,
+	flags: u64,
+	final_flags: u64,
+	pa: u64,
 ) {
-	if prog_header.p_type != PT_LOAD || prog_header.p_memsz == 0 {
-		return;
-	}
-
-	let is_instr_class = (prog_header.p_flags & PF_X) != 0;
-	let flags = set_pte_flag_via_elf64word(prog_header.p_flags);
-	// 指令类的分区只登记读与执行权限, 故可取指的段在改判之后不保留写权限。
-	let final_flags = if is_instr_class {
-		flags & !PTE_W
-	} else {
-		flags
-	};
-
-	// 段的虚拟区间按页取整后整体申请: filesz 未按页对齐时, 末张文件页的剩余部分
-	// 由 BSS 占据, 与文件内容同属本段, 故一并落在本段的分区内。
 	let va_start = align_down(prog_header.p_vaddr, PAGE_SIZE);
 	let pages = segment_mapped_size(&prog_header) >> PAGE_SHIFT;
-	let pa = mem::alloc_adjacent_pages(pages, ENCLAVE_MEM_ATTR_DATA);
-	if pa == !0u64 {
-		reject_payload("elf: out of memory");
-	}
-	// 写入期间按读与写权限映射: 段标志位不含写权限时, 按段标志位映射的页无法承接
-	// 文件内容与 BSS 的写入, 而写访问要求页表项的读位与写位同时置位。
 	map_range_or_reject(
 		&(SetPageConfig {
 			vbase: va_start,
@@ -169,7 +223,7 @@ unsafe fn map_one_segment(
 		}
 	}
 
-	// BSS 部分清零。本段的分区由本段独占, 清零不会改动其它段或文件内容。
+	// BSS 部分清零。本段的物理页由本段独占, 清零不会改动其它段或文件内容。
 	if prog_header.p_memsz > prog_header.p_filesz {
 		unsafe {
 			core::ptr::write_bytes(
@@ -180,17 +234,68 @@ unsafe fn map_one_segment(
 		}
 	}
 
-	// 写入完毕后整块改判为指令类: 改判一经返回, 该分区只登记读与执行权限。
-	if is_instr_class
-		&& !mem::set_partition_attr(pa, pages << PAGE_SHIFT, ENCLAVE_MEM_ATTR_INSTR)
-	{
-		reject_payload("elf: classify segment failed");
-	}
-	// 页表项按段标志位收回写权限, 与该分区的权限位一致。
 	for i in 0..pages {
 		if !paging::set_leaf_flags(va_start + (i << PAGE_SHIFT), final_flags) {
 			reject_payload("elf: protect segment failed");
 		}
+	}
+}
+
+/// 加载单个 PT_LOAD 段.
+///
+/// 段按是否可写分组: 指令类与只读段写入指令类暂存区, 共用 2 MiB 分区; 可写段优先
+/// 从 S 模式页池分配连续页, 页池不足时另申请数据类分区. 写入完成后指令类分区整块
+/// 改判为只读可执行; 可写段保留在数据类分区内.
+///
+/// `elf_va_base` 是载荷映像经线性别名 (PA + `LINEAR_MAP_OFFSET`) 的起始地址,
+/// 文件内容自该处读取。
+unsafe fn map_one_segment(
+	elf_va_base: u64,
+	prog_header: elf::segment::ProgramHeader,
+	arena: &mut CodeArena,
+	recycled_code_pa: &mut Option<u64>,
+) {
+	if prog_header.p_type != PT_LOAD || prog_header.p_memsz == 0 {
+		return;
+	}
+
+	let is_instr_class =
+		(prog_header.p_flags & PF_X) != 0 || (prog_header.p_flags & PF_W) == 0;
+	let flags = set_pte_flag_via_elf64word(prog_header.p_flags);
+	// 指令类的分区只登记读与执行权限, 故指令类段的最终页表项不保留写权限。
+	let final_flags = if is_instr_class {
+		flags & !PTE_W
+	} else {
+		flags
+	};
+
+	let pages = segment_mapped_size(&prog_header) >> PAGE_SHIFT;
+	if is_instr_class {
+		let (pa, seal_bytes) = arena.alloc_pages(pages, recycled_code_pa);
+		if pa == !0u64 {
+			reject_payload("elf: out of memory");
+		}
+		unsafe {
+			fill_segment(elf_va_base, prog_header, flags, final_flags, pa);
+		}
+		if seal_bytes != 0
+			&& !mem::set_partition_attr(pa, seal_bytes, ENCLAVE_MEM_ATTR_INSTR)
+		{
+			reject_payload("elf: classify segment failed");
+		}
+		return;
+	}
+
+	// 可写段优先使用数据分区内的 S 模式页池, 页池不足时另申请数据类分区。
+	let mut pa = mem::try_alloc_smode_page(pages);
+	if pa == !0u64 {
+		pa = mem::alloc_adjacent_pages(pages, ENCLAVE_MEM_ATTR_DATA);
+	}
+	if pa == !0u64 {
+		reject_payload("elf: out of memory");
+	}
+	unsafe {
+		fill_segment(elf_va_base, prog_header, flags, final_flags, pa);
 	}
 }
 
@@ -234,7 +339,14 @@ fn phdr_va_of(elf_bytes: &elf::ElfBytes<elf::endian::LittleEndian>) -> u64 {
 }
 
 /// 加载 ELF 到 U-mode。成功返回入口地址与程序头表信息。
-pub fn load_elf(elf_pa: u64, elf_size: u64) -> PayloadInfo {
+///
+/// `recycled_code_pa` 为可复用的已释放启动代码分区; 首个需要指令类物理页的项取走
+/// 该分区并把它置为 `None`, 后续项或分区用满后另向 M 模式申请.
+pub fn load_elf(
+	elf_pa: u64,
+	elf_size: u64,
+	recycled_code_pa: &mut Option<u64>,
+) -> PayloadInfo {
 	let elf_va = elf_pa.wrapping_add(LINEAR_MAP_OFFSET);
 	let data = unsafe {
 		core::slice::from_raw_parts(elf_va as *const u8, elf_size as usize)
@@ -251,11 +363,15 @@ pub fn load_elf(elf_pa: u64, elf_size: u64) -> PayloadInfo {
 		if !check_segments_page_disjoint(segments) {
 			reject_payload("elf: segments share a page");
 		}
-		// 各段的页区间互不相交, 装入顺序不影响结果: 每段映射自己的分区。
+		// 各段的页区间互不相交, 装入顺序不影响结果。
+		let mut arena = CodeArena::new();
 		for prog_header in segments {
 			unsafe {
-				map_one_segment(elf_va, prog_header);
+				map_one_segment(elf_va, prog_header, &mut arena, recycled_code_pa);
 			}
+		}
+		if !arena.seal_current() {
+			reject_payload("elf: classify segment failed");
 		}
 		paging::fence_i();
 	}

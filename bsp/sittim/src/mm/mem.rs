@@ -2,8 +2,10 @@
 //!
 //! 设计：
 //! - 用相对偏移量而非绝对地址。
-//! - S-mode 页表与内核栈落在管理器镜像末尾起的分区内。
-//! - U 模式的物理内存不出自页池: argv 与 U 模式栈落在 M 模式随载荷一并授予的分区内,
+//! - S-mode 页表与内核栈落在当前 sittim 的数据分区内, 自 sittim 映像末尾页对齐处起,
+//!   与当前 sittim 的数据段和 BSS 段共用该分区。
+//! - U 模式的栈、argv 页与较小载荷的暂存区落在飞地数据分区内:M 模式把
+//!   [载荷暂存][argv 页][U 模式栈] 放在数据分区尾部; 更大的载荷单独授予数据分区.
 //!   堆与 mmap 区经 `enclave_call_mem_alloc` 逐个分区申请。
 
 use crate::consts::*;
@@ -78,15 +80,35 @@ pub fn alloc_adjacent_pages(pages: u64, attr: u64) -> u64 {
 	pa
 }
 
-/// `pa` 所在的分区是否不与飞地管理器镜像共用, 即可由单个映射整块改判。
+/// `paddr` 所在分区是否属于管理器自身占用, 不可由单段映射整块改判.
 ///
-/// 管理器镜像所在的分区由运行时自身的段与 S 模式页池占用, 不归属任何单个映射,
-/// 改判其类别会一并改掉运行时自身页的权限。argv 与 U 模式栈所在的分区由本飞地独占
-/// 且只被这两处映射引用, 载荷对其改判只影响自身的映射, 故不在此列。
+/// 数据分区承载 sittim 的数据段、BSS 段、S 模式页池与用户数据, 始终受保护.
+/// 启动代码分区在 513 号调用释放之前承载启动代码, 同样受保护; 释放之后只承载
+/// 本 TA 的代码段, 可由装载流程改判类别.
+pub fn is_managed_partition(
+	boot_pa: u64,
+	data_pa: u64,
+	granted_end_pa: u64,
+	is_boot_code_released: bool,
+	paddr: u64,
+) -> bool {
+	if paddr >= data_pa && paddr < granted_end_pa {
+		return true;
+	}
+	paddr == boot_pa && !is_boot_code_released
+}
+
+/// `pa` 所在的分区是否仅归某一段映射独占, 因而可整块改判类别.
 pub fn is_dedicated_partition(pa: u64) -> bool {
 	let ctx = context::ctx();
 	let paddr = pa & !(CHUNK_2M_SIZE - 1);
-	!(paddr >= ctx.boot_pa && paddr < ctx.granted_end_pa)
+	!is_managed_partition(
+		ctx.boot_pa,
+		ctx.data_pa,
+		ctx.granted_end_pa,
+		ctx.is_boot_code_released,
+		paddr,
+	)
 }
 
 /// 把覆盖 [pa, pa + bytes) 的整数个 2 MiB 分区改判为 `attr`, 成功返回 true。
@@ -233,13 +255,91 @@ pub fn try_alloc_thread_kstack(kstack_size: u64) -> u64 {
 	pool.va + (pa - pool.pa) + kstack_size
 }
 
-/// 把 U 模式栈映射到 argv 分区末尾的 `UMODE_STACK_SIZE_TOTAL` 字节。
+/// 单载荷与批成员额外申请的载荷暂存分区范围 `(基址, 分区数)`.
 ///
-/// 该分区由 M 模式随载荷一并授予, 承载 argv 数据 (自分区首地址起) 与 U 模式栈
-/// (分区末尾), 二者分处分区两端, 不相互覆盖。栈底页与 argv 页因此是不同的物理页。
+/// 载荷暂存在本飞地数据分区内时不归还; 超出数据分区余量而单独占用的分区
+/// 在 ELF 装载完成后归还. 区间须按分区对齐, 不满足时返回 None.
+pub fn payload_staging_span(
+	payload_pa: u64,
+	payload_size: u64,
+	data_pa: u64,
+	granted_end_pa: u64,
+) -> Option<(u64, u64)> {
+	if payload_pa == 0 || payload_size == 0 {
+		return None;
+	}
+	if payload_pa >= data_pa && payload_pa < granted_end_pa {
+		return None;
+	}
+	if (payload_pa & (CHUNK_2M_SIZE - 1)) != 0 {
+		return None;
+	}
+	let parts = align_up(payload_size, CHUNK_2M_SIZE) >> CHUNK_2M_SHIFT;
+	if parts == 0 {
+		return None;
+	}
+	Some((payload_pa, parts))
+}
+
+/// 多载荷单项暂存分段中只含载荷的前若干分区 `(基址, 分区数)`.
+///
+/// 每项分段末尾的一个分区固定承载 argv 页与 U 模式栈; 前面的分区只存放载荷,
+/// 在该项装载完成后归还. 分段仅占一个分区时无需归还.
+pub fn as_one_payload_staging_span(
+	payload_pa: u64,
+	payload_size: u64,
+) -> Option<(u64, u64)> {
+	if payload_pa == 0 || payload_size == 0 {
+		return None;
+	}
+	if (payload_pa & (CHUNK_2M_SIZE - 1)) != 0 {
+		return None;
+	}
+	let total = payload_size.checked_add(ENCLAVE_PAYLOAD_TAIL_SIZE)?;
+	let total_parts = align_up(total, CHUNK_2M_SIZE) >> CHUNK_2M_SHIFT;
+	if total_parts <= 1 {
+		return None;
+	}
+	Some((payload_pa, total_parts - 1))
+}
+
+/// 归还装载完成后不再需要的载荷暂存分区, 并解除其线性别名映射.
+///
+/// 单载荷与批成员仅归还超出数据分区的暂存分区; 多载荷项仅归还单项分段中
+/// 不承载 argv 与 U 模式栈的前若干个分区. 暂存在数据分区内或无额外分区时
+/// 不做处理.
+pub fn release_payload_staging(payload_pa: u64, payload_size: u64, is_as_one: bool) {
+	let ctx = context::ctx();
+	let span = if is_as_one {
+		as_one_payload_staging_span(payload_pa, payload_size)
+	} else {
+		payload_staging_span(
+			payload_pa,
+			payload_size,
+			ctx.data_pa,
+			ctx.granted_end_pa,
+		)
+	};
+	let Some((pa, parts)) = span else {
+		return;
+	};
+	let end = pa + parts * CHUNK_2M_SIZE;
+	if !paging::unmap_linear_range(pa, end) {
+		hang::fault_halt("unmap_linear_range: page table\n");
+	}
+	if ecall_aux::enclave_call_mem_free(pa, parts) != 0 {
+		hang::fault_halt("release payload staging failed\n");
+	}
+}
+
+/// 把 argv 页之后的 `UMODE_STACK_SIZE_TOTAL` 字节映射为 U 模式栈.
+///
+/// `argv_pa` 指向执行环境尾部的 argv 页; 该页之后的物理页连续存放 U 模式栈,
+/// 因此栈底页与 argv 页是不同的物理页. 执行环境尾部位于数据分区或单项分段的末尾,
+/// 高地址端对齐到 2 MiB.
 pub fn alloc_map_umode_stack(argv_pa: u64) -> u64 {
 	let pages = UMODE_STACK_SIZE_TOTAL >> PAGE_SHIFT;
-	let bottom_pa = argv_pa + CHUNK_2M_SIZE - UMODE_STACK_SIZE_TOTAL;
+	let bottom_pa = argv_pa + PAGE_SIZE;
 	let bottom_va = UMODE_STACK_TOP_VA - UMODE_STACK_SIZE_TOTAL;
 
 	for i in 0..pages {
@@ -254,48 +354,31 @@ pub fn alloc_map_umode_stack(argv_pa: u64) -> u64 {
 	UMODE_STACK_TOP_VA
 }
 
-/// 在固定 VA 安装信号返回桩: 一页用户只读可执行页, 内容为 rt_sigreturn 序列。
+/// 把共享代码段末页映射为信号处理函数返回时执行的 rt_sigreturn 入口页.
 ///
-/// 用户栈不可执行, 处理函数返回到栈上的信号帧会触发指令页错误。返回地址改指本页,
-/// 该页带共享位, 进程式 clone 时父子共用同一物理页。
-#[cfg(target_arch = "riscv64")]
-pub fn install_signal_trampoline() -> bool {
+/// 该页在 M 模式建立共享代码段时写入 `addi a7, x0, 139` 与 `ecall` 两条指令.
+/// 用户在信号处理函数返回时跳转到固定虚拟地址 `RT_SIGRETURN_ENTRY_VA`, 执行
+/// rt_sigreturn 系统调用恢复被信号中断的现场. 该页只读可执行并带共享位, 进程式
+/// clone 时父子进程共用共享代码段末页的同一物理页.
+pub fn install_rt_sigreturn_entry(code_pa: u64, code_len: u64) -> bool {
+	if code_len <= PAGE_SIZE {
+		return false;
+	}
+	let entry_pa = code_pa + code_len - PAGE_SIZE;
 	let flags = PTE_U | PTE_R | PTE_X | PTE_RSW_SHARED;
-	if !map_umode_pages(TRAMPOLINE_VA, 1, flags) {
-		return false;
-	}
-	let Some(pa) = paging::get_pa(TRAMPOLINE_VA) else {
-		return false;
-	};
-	// 该页出自飞地内存池, 不在全局线性窗口内; 先补建线性别名再写入指令。
-	if !paging::map_linear_range(pa, pa + PAGE_SIZE) {
-		return false;
-	}
-	unsafe {
-		core::ptr::write_volatile(
-			pa.wrapping_add(LINEAR_MAP_OFFSET) as *mut u64,
-			SIGNAL_RESTORE_CODE,
-		);
-	}
-	// 先写入内容, 再把整个 2 MiB 分区改判为指令类: 之后只读可执行。
-	if !set_partition_attr(
-		pa & !(CHUNK_2M_SIZE - 1),
-		CHUNK_2M_SIZE,
-		ENCLAVE_MEM_ATTR_INSTR,
-	) {
-		return false;
-	}
-	if !paging::set_leaf_flags(TRAMPOLINE_VA, flags) {
+	if paging::map_page(RT_SIGRETURN_ENTRY_VA, entry_pa, flags, LEVEL_PAGE).is_err()
+	{
 		return false;
 	}
 	paging::fence_i();
 	true
 }
 
-/// 将用户 argv 从 PA 映射到 U-mode VA。///
-/// argv 数据位于 argv 分区的首个 4 KiB 页内, 故只
-/// 映射这一个页; M 模式在 ENTER 时已核对总字节数不超过 `PAGE_SIZE`。各指针改写为
-/// 页内偏移与栈顶 VA 之和, 与线性映射视图中的字符串一一对应。
+/// 将用户 argv 从 argv 页的物理地址映射到 U-mode VA.
+///
+/// argv 数据位于 `argv_pa` 指向的单个 4 KiB 页内, 故只映射这一页; M 模式在
+/// 创建或交付时已核对总字节数不超过 `PAGE_SIZE`. 各指针改写为页内偏移与
+/// argv 页 VA 之和, 与线性映射视图中的字符串一一对应.
 pub fn map_user_argv(argv_pa: u64, argc: u64) {
 	let va_argv = UMODE_STACK_TOP_VA;
 	let argv_ptr = argv_pa.wrapping_add(LINEAR_MAP_OFFSET) as *mut u64;
@@ -717,16 +800,38 @@ pub fn sys_brk_handler(new_brk: u64) -> u64 {
 	new_brk
 }
 
+//  S 模式页池边界
+
+/// 求数据分区内 S 模式页池的物理上界 (不含).
+///
+/// `argv_pa` 为 0 表示本飞地没有随启动参数交付的 argv 尾部, 页池使用数据分区
+/// 全部剩余空间. 否则 argv 页与 U 模式栈占据数据分区末尾, 页池止于 argv 页;
+/// 载荷暂存位于数据分区内时, 页池进一步止于载荷暂存区起点.
+pub fn smode_pool_end(
+	data_pa: u64,
+	data_end_pa: u64,
+	payload_pa: u64,
+	argv_pa: u64,
+) -> u64 {
+	if argv_pa == 0 {
+		return data_end_pa;
+	}
+	if payload_pa >= data_pa && payload_pa < argv_pa {
+		return payload_pa;
+	}
+	argv_pa
+}
+
 //  镜像布局核对
 
 /// 核对飞地管理器镜像的布局, 返回第一个不满足的不变式。
 ///
-/// 授予的区间以 2 MiB 分区为单位划分类别, 故镜像必须落在整数个分区内:
+/// 授予的区间以 2 MiB 分区为单位划分类别:
 /// - 指令类越过分区 0 时会侵入按数据类登记的分区, 该分区只登记读与写权限,
 ///   其上的取指被拒绝;
-/// - 镜像末尾不落在分区边界上时, 页池的起始物理地址不按分区对齐;
-/// - 授予的分区数不足时镜像被截断, `.bss` 之后的段不可访问;
-/// - 映像之后没有空闲分区时页池无处安放.
+/// - 该飞地的 S 模式页池自 sittim 映像末尾起落在同一个数据分区内, 故映像末尾
+///   必须按页对齐, 且授予区间在映像末尾之后须给页池留下至少一块初始内核栈的空间;
+/// - 授予的分区数不足时 sittim 映像被截断, `.bss` 之后的段不可访问.
 ///
 /// `image_base_pa` 是镜像的物理起始地址, 也是起始代码分区的基点;
 /// `instr_class_end` 是只读段组的末尾, `end_pa` 是镜像的末尾 (含 `.bss`),
@@ -741,15 +846,17 @@ pub fn check_img_layout(
 		return Err("sittim: RO sections overflow the code class\n");
 	}
 	let image_size = end_pa.wrapping_sub(image_base_pa);
-	if image_size % CHUNK_2M_SIZE != 0 {
-		return Err("sittim: image ed-addr is not aligned\n");
+	if image_size % PAGE_SIZE != 0 {
+		return Err("sittim: image end is not page aligned\n");
 	}
-	if partition_num * CHUNK_2M_SIZE < image_size {
+	let granted = partition_num * CHUNK_2M_SIZE;
+	if granted < image_size {
 		return Err("sittim: granted partitions do not cover the image\n");
 	}
-	// 页池自映像末尾起占用其后一整个分区.
-	if partition_num * CHUNK_2M_SIZE < image_size + CHUNK_2M_SIZE {
-		return Err("sittim: no partition left for the S-mode page pool\n");
+	// 该飞地的 S 模式页池与 sittim 映像数据段、
+	// BSS 共用数据分区, 剩余空间至少要容纳初始 S 模式内核栈.
+	if granted - image_size < SMODE_STACK_SIZE {
+		return Err("sittim: no space left for the S-mode page pool\n");
 	}
 
 	Ok(())

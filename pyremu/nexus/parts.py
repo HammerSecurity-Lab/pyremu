@@ -9,6 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from pyremu.basic_types import AnyValues, IntPair
+
+FfiPair = IntPair
+
 
 @runtime_checkable
 class NativeDeviceOps(Protocol):
@@ -22,7 +26,7 @@ class NativeDeviceOps(Protocol):
     kind: int
     ctx: Any
 
-    def build_ffi(self, plic_ctx: int) -> tuple[int, int] | None: ...
+    def build_ffi(self, plic_ctx: int) -> FfiPair | None: ...
 
     def after_run(self) -> None: ...
 
@@ -40,11 +44,14 @@ class FfiParts:
     """
 
     ctx: Any
-    buffers: tuple[Any, ...] = ()
+    buffers: AnyValues = ()
     is_present: bool = True
     # 设备登记项的内容: 类别与 MMIO 基址.
     kind: int = 0
     base: int = 0
+
+
+FfiPartsList = tuple[FfiParts, ...]
 
 
 @dataclass(slots=True)
@@ -52,9 +59,9 @@ class DeviceParts:
     """设备分组的编组产物: 设备上下文与按登记顺序排列的各设备."""
 
     ctx: Any  # FfiDevicesCtx
-    parts: tuple[FfiParts, ...]
+    parts: FfiPartsList
     # 窗口表与窗口数组, 存活至本次调用返回
-    holds: tuple[Any, ...] = ()
+    holds: AnyValues = ()
 
     def find(self, kind: int) -> FfiParts | None:
         """按设备类别取已登记的一项."""

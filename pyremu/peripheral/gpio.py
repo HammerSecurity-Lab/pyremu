@@ -25,7 +25,12 @@ from pyremu.peripheral.consts import (
     GPIO_REG_OUTPUT_EN,
     GPIO_REG_OUTPUT_VAL,
 )
-from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.primitives import (
+    Register,
+    RegisterField,
+    RegisterFields,
+    Registers,
+)
 from pyremu.peripheral.model.runtime import RegisterBank
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.file_ops import ACCESS_READ_ONLY, ACCESS_READ_WRITE
@@ -123,7 +128,7 @@ class GPIOModel(PeripheralModel):
     ) -> None:
         self.pin_count = pin_count
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         pin_mask = (1 << self.pin_count) - 1
         return (
             Register(
@@ -152,7 +157,7 @@ class GPIOModel(PeripheralModel):
             ),
         )
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         result: list[RegisterField] = []
         for register in (
             "input_val",

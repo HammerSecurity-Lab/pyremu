@@ -6,8 +6,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from pyremu.basic_types import IntPair
 from pyremu.utils.dev_tree.passes.walk_dts import (
-    DtDeviceNode,
+    DtDeviceNodes,
     DtRegion,
 )
 
@@ -24,7 +25,7 @@ class DeliveredTree:
 
     ram: DtRegion | None = None
     bootargs: str | None = None
-    initrd: tuple[int, int] | None = None
-    reserved_ranges: Sequence[tuple[int, int]] = ()
-    devices: tuple[DtDeviceNode, ...] = ()
+    initrd: IntPair | None = None
+    reserved_ranges: Sequence[IntPair] = ()
+    devices: DtDeviceNodes = ()
     harts_num: int | None = None

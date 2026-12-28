@@ -6,9 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pyremu.proto_diff.compare import Comparator, StrictComparator
-from pyremu.proto_diff.frame_link.semantics import SemanticModel
-from pyremu.proto_diff.packet import FrameParser
+from pyremu.proto_diff.differential.compare import StrictComparator
 from pyremu.proto_diff.protocols import (
     ble,
     eth,
@@ -16,7 +14,12 @@ from pyremu.proto_diff.protocols import (
     lorawan,
     rfid,
 )
-from pyremu.proto_diff.trace import TraceNormalizer
+from pyremu.proto_diff.types import (
+    Comparator,
+    FrameParser,
+    SemanticModel,
+    TraceNormalizers,
+)
 from pyremu.utils.wrapper import raise_as
 
 
@@ -25,11 +28,11 @@ class FrameProfile:
     """一种帧类型对应的解析、归一化、语义模型与比较器工厂."""
 
     parser_factory: Callable[[], FrameParser]
-    normalizer_factory: Callable[[], tuple[TraceNormalizer, ...]]
+    normalizer_factory: Callable[[], TraceNormalizers]
     comparator_factory: Callable[[], dict[str, Comparator]]
     semantic_model_factory: Callable[[int | None], SemanticModel] | None = None
     semantic_normalizer_factory: (
-        Callable[[], tuple[TraceNormalizer, ...]] | None
+        Callable[[int | None], TraceNormalizers] | None
     ) = None
 
     def parser(self) -> FrameParser:
@@ -39,11 +42,14 @@ class FrameProfile:
     def normalizers(
         self,
         include_semantics: bool = False,
-    ) -> tuple[TraceNormalizer, ...]:
+        semantic_timeout_ms: int | None = None,
+    ) -> TraceNormalizers:
         """返回该帧类型的轨迹归一化器."""
         result = tuple(self.normalizer_factory())
         if include_semantics and self.semantic_normalizer_factory is not None:
-            result += tuple(self.semantic_normalizer_factory())
+            result += tuple(
+                self.semantic_normalizer_factory(semantic_timeout_ms)
+            )
         return result
 
     def semantic_model(self) -> SemanticModel:

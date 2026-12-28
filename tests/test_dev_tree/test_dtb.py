@@ -20,12 +20,7 @@ import struct
 import libfdt
 import pytest
 
-from pyremu.configs_gen import (
-    FW_RESERVED_MEM_BASE,
-    FW_RESERVED_MEM_SIZE,
-    RESERVED_MEM_BASE,
-    RESERVED_MEM_SIZE,
-)
+from pyremu import configs_gen
 from pyremu.emulator import Emulator
 from pyremu.platform import PlatformConfig
 from pyremu.utils import dev_tree
@@ -117,8 +112,7 @@ def test_reserved_memory_default_pool():
 
     nodes = _reserved_nodes(fdt)
     assert [(base, size) for base, size, _ in nodes] == [
-        (int(FW_RESERVED_MEM_BASE), int(FW_RESERVED_MEM_SIZE)),
-        (int(RESERVED_MEM_BASE), int(RESERVED_MEM_SIZE)),
+        (base, size) for base, size, _name, _purpose in configs_gen.RESERVED_MEM
     ]
     assert all(no_map for _, _, no_map in nodes), (
         "reserved regions must all be no-map"
@@ -135,13 +129,12 @@ def test_reserved_memory_covers_firmware_region():
     后续输出). 此处锁定 "0x80100000 落在某个 no-map 保留区间内".
     """
     cfg = make_test_config()
-    assert int(FW_RESERVED_MEM_BASE) == cfg.ram_base, "fw 区应自 ram_base 起"
+    firmware_base, firmware_size, _name, _purpose = configs_gen.RESERVED_MEM[0]
+    assert firmware_base == cfg.ram_base, "fw 区应自 ram_base 起"
 
     blob = dev_tree.build_default_dtb(
         cfg,
-        reserved_ranges=[
-            (int(FW_RESERVED_MEM_BASE), int(FW_RESERVED_MEM_SIZE))
-        ],
+        reserved_ranges=[(firmware_base, firmware_size)],
     )
     fdt = libfdt.Fdt(blob)
     nodes = _reserved_nodes(fdt)

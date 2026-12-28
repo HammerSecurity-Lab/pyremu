@@ -4,13 +4,14 @@ use std::sync::atomic::{self, Ordering};
 
 use crate::consts::exit_reason;
 use crate::consts::riscv_mode;
+use crate::debug::check_bp_hit;
 use crate::instr::exec::{post_instr_checks, ram_read_raw};
 use crate::instr::handlers::{pmp_ok, PmpAccess, PmpCtx};
 use crate::instr::{ExecCtx, Step};
 use crate::mem::access::ram_offset;
 use crate::mem::translate::{rwx_exec, translate_va, TranslateFault, WalkCtx};
 use crate::peripheral::DevCtx;
-use crate::shared::{ModuleState, StopInfo};
+use crate::smp::{ModuleState, StopInfo};
 use crate::state::HartState;
 use crate::trap::{deliver_trap, exc_code, mcause_val};
 
@@ -36,38 +37,15 @@ pub(crate) fn fetch_instr(
 	Some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
 }
 
-#[inline(always)]
-pub(crate) fn check_bp_hit(
-	pc: u64,
-	breakpoints: &[u64],
-	fetch_pa: Option<u64>,
-) -> bool {
-	if breakpoints.is_empty() {
-		return false;
-	}
-	// 直接比较虚拟地址, 覆盖设在虚拟地址上的断点.
-	if breakpoints.iter().any(|&bp| bp == pc) {
-		return true;
-	}
-	// 再比较物理地址, 覆盖设在物理地址上的断点: 启用 MMU 地址翻译时 PC 是虚拟地址,
-	// 断点值可能是物理地址. 判定与 Python 侧 ``_bp_match_pc`` 一致.
-	if let Some(pa) = fetch_pa {
-		if pa != pc {
-			return breakpoints.iter().any(|&bp| bp == pa);
-		}
-	}
-	false
-}
-
 pub(crate) fn translate_fetch_pc_concurrent(
 	state: &mut HartState,
 	ctx: &WalkCtx,
 	pc: u64,
 	pmp: &PmpCtx,
 ) -> Option<u64> {
-	if state.mmu_mode == 0
-		|| state.mode == riscv_mode::M
-		|| state.mode == riscv_mode::D
+	if state.exec.mode == riscv_mode::M
+		|| state.exec.mode == riscv_mode::D
+		|| (!state.is_virtual() && state.exec.mmu_mode == 0)
 	{
 		// Bare 模式、M 模式与 D 模式: 虚拟地址即物理地址.
 		return Some(pc);

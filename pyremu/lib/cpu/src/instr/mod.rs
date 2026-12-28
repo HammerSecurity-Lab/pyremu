@@ -3,6 +3,7 @@
 pub mod alu;
 pub mod atom_instr;
 pub mod check_ext_isa;
+pub mod csr;
 pub mod decode;
 pub mod exec;
 pub mod fetch;
@@ -16,11 +17,12 @@ use std::sync::atomic::AtomicU64;
 use crate::ffi::FfiExtIrqCtx;
 #[cfg(feature = "trace")]
 use crate::hook::ExecHooks;
+use crate::interrupt::IrqCtx;
 use crate::mem::pmp::PmpCtx;
 use crate::mem::translate::WalkCtx;
 use crate::peripheral::bus::BusCtx;
 use crate::peripheral::DevCtx;
-use crate::shared::{IrqCtx, ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx};
+use crate::smp::{ModuleState, SharedDevCtx, SharedMemCtx, SharedPmpCtx};
 
 /// 一个 hart 工作线程持有的执行上下文.
 pub(crate) struct WorkerContexts<'a> {
@@ -35,7 +37,7 @@ impl<'a> WorkerContexts<'a> {
 		mem: SharedMemCtx,
 		pmp: SharedPmpCtx,
 		dev: SharedDevCtx,
-		clint: &'a IrqCtx,
+		irq: &'a IrqCtx,
 		module: &ModuleState,
 		ext_irq: *mut FfiExtIrqCtx,
 	) -> Self {
@@ -49,7 +51,7 @@ impl<'a> WorkerContexts<'a> {
 				addrs: dev.addrs,
 				num: dev.addrs_num,
 			},
-			clint,
+			irq,
 			&dev,
 		);
 		bus.set_ext_irq(ext_irq);

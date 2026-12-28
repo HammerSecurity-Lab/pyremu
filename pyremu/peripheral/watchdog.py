@@ -25,6 +25,7 @@ from typing import Callable
 from pyremu.configs_gen import TIMER_FREQ
 from pyremu.memory.bus import Device
 from pyremu.peripheral.consts import (
+    IrqSinkRoute,
     WATCHDOG_COUNT,
     WATCHDOG_CTRL,
     WATCHDOG_CTRL_AUTORELOAD,
@@ -33,7 +34,12 @@ from pyremu.peripheral.consts import (
     WATCHDOG_STRIDE,
     WATCHDOG_TIMEOUT,
 )
-from pyremu.peripheral.model.primitives import Register, RegisterField
+from pyremu.peripheral.model.primitives import (
+    Register,
+    RegisterField,
+    RegisterFields,
+    Registers,
+)
 from pyremu.peripheral.model.semantic import PeripheralModel
 from pyremu.utils.file_ops import ACCESS_READ_ONLY, ACCESS_WRITE_ONLY
 from pyremu.utils.mask import mask32
@@ -45,7 +51,7 @@ class HartWatchdog(Device):
 
     def __init__(
         self,
-        irq_sink: tuple[int, Callable[[int, bool], None]],
+        irq_sink: IrqSinkRoute,
         base: int = 0x1000_4000,
         harts_num: int = 2,
         timeout: int = TIMER_FREQ,
@@ -293,7 +299,7 @@ class WatchdogModel(PeripheralModel):
     ) -> None:
         self.harts_num = harts_num
 
-    def registers(self) -> tuple[Register, ...]:
+    def registers(self) -> Registers:
         result: list[Register] = []
         for hart_id in range(self.harts_num):
             base = hart_id * WATCHDOG_STRIDE
@@ -326,7 +332,7 @@ class WatchdogModel(PeripheralModel):
             )
         return tuple(result)
 
-    def fields(self) -> tuple[RegisterField, ...]:
+    def fields(self) -> RegisterFields:
         result: list[RegisterField] = []
         for hart_id in range(self.harts_num):
             prefix = f"hart{hart_id}"

@@ -8,8 +8,8 @@
 #include <linux/uaccess.h>
 
 #include "../drv_internal.h"
+#include "enclave_abi.h"
 #include "ioctl_ops.h"
-#include "tee_enclave_drv.h"
 
 /* 543: 查询一项. */
 long tee_ioctl_batch_item(unsigned long arg) {
@@ -22,7 +22,7 @@ long tee_ioctl_batch_item(unsigned long arg) {
 	ret =
 		sbi_enclave_ecall_2(SBI_ENCLAVE_EXT_BATCH_ITEM, kargs.batch_id, kargs.index);
 	if ((long)ret.error < 0) {
-		return sbi_err_to_errno((long)ret.error);
+		return tee_sbi_error("BATCH_ITEM(543)", (long)ret.error);
 	}
 	kargs.enclave_id = (unsigned long long)ret.error;
 	kargs.state		 = (unsigned long long)ret.value;

@@ -6,6 +6,7 @@
 //! 条目按索引由小到大优先匹配。
 
 use crate::consts::HOST_MDID;
+use crate::instr::csr::{CSR_ILL, CSR_OK};
 use crate::state::HartState;
 use crate::utils::cache::CacheEntry;
 use core::cell::Cell;
@@ -67,10 +68,10 @@ pub fn pmp_ok(state: &HartState, access: PmpAccess, pmp: &PmpCtx) -> bool {
 	// 条目数超过缓存容量时退回逐次解码, 保证语义不变.
 	if pmp.num as usize > MAX_PMP_ENTRIES {
 		let env = PmpEnv {
-			mode: state.mode,
-			pmpsplit: state.pmpsplit,
+			mode: state.exec.mode,
+			pmpsplit: state.exec.pmpsplit,
 			mstatus: state.mstatus,
-			mdid: state.mdid,
+			mdid: state.exec.mdid,
 		};
 		return pmp_check_direct(pmp.cfg, pmp.addr, pmp.num, access, env) != 0;
 	}
@@ -322,8 +323,8 @@ pub(crate) fn pmp_ok_cached(
 			cache.rebuild(pmp, generation);
 		}
 
-		let mut eff_mode = state.mode;
-		if state.mode == _MODE_M && !access.is_execute() {
+		let mut eff_mode = state.exec.mode;
+		if state.exec.mode == _MODE_M && !access.is_execute() {
 			let mprv = (state.mstatus >> 17) & 1;
 			if mprv != 0 {
 				eff_mode = match (state.mstatus >> 11) & 0x3 {
@@ -337,16 +338,17 @@ pub(crate) fn pmp_ok_cached(
 		if pmp.num == 0 {
 			return is_mmode;
 		}
-		let enclave_mode = state.mdid != HOST_MDID;
-		if enclave_mode && state.pmpsplit > 0 && state.pmpsplit >= pmp.num {
+		let enclave_mode = state.exec.mdid != HOST_MDID;
+		if enclave_mode && state.exec.pmpsplit > 0 && state.exec.pmpsplit >= pmp.num
+		{
 			return false;
 		}
 		// 没有有效锁定条目时, M 模式匹配的访问一律成功.
 		if is_mmode && !cache.has_locked {
 			return true;
 		}
-		let first = if enclave_mode && state.pmpsplit > 0 {
-			state.pmpsplit as usize
+		let first = if enclave_mode && state.exec.pmpsplit > 0 {
+			state.exec.pmpsplit as usize
 		} else {
 			0
 		};
@@ -530,4 +532,83 @@ fn pmp_check_direct(
 	is_mmode as u8
 }
 
-//  测试
+/// 读取 PMP 配置或地址 CSR; 非 PMP CSR 返回 None.
+pub(crate) fn pmp_csr_read(pmp: &PmpCtx, addr: u16) -> Option<(u64, u8)> {
+	// RV64 上编号为奇数的 pmpcfg 寄存器非法.
+	if (0x3A1..=0x3AF).contains(&addr) && (addr & 1) != 0 {
+		return Some((0, CSR_ILL));
+	}
+	// 编号为偶数的 pmpcfg: 读取 8 个配置字节, 按小端序装入 u64.
+	if (0x3A0..=0x3AE).contains(&addr) && (addr & 1) == 0 {
+		let entry_base = ((addr - 0x3A0) / 2) * 8;
+		if (entry_base as u8) >= pmp.num {
+			return Some((0, CSR_OK));
+		}
+		let base = entry_base as usize;
+		let n = ((pmp.num as usize) - base).min(8);
+		let mut val: u64 = 0;
+		for i in 0..n {
+			let b = unsafe { *pmp.cfg.add(base + i) } as u64;
+			val |= b << (i * 8);
+		}
+		return Some((val, CSR_OK));
+	}
+	// PMP 地址寄存器 0x3B0-0x3EF: 每个条目一个, 各 8 字节.
+	if (0x3B0..=0x3EF).contains(&addr) {
+		let n = (addr - 0x3B0) as usize;
+		let val = if n < pmp.num as usize {
+			unsafe { *pmp.addr.add(n) }
+		} else {
+			0
+		};
+		return Some((val, CSR_OK));
+	}
+	None
+}
+
+/// 写入 PMP 配置或地址 CSR; 非 PMP CSR 返回 None.
+pub(crate) fn pmp_csr_write(pmp: &PmpCtx, addr: u16, val: u64) -> Option<u8> {
+	// RV64 上编号为奇数的 pmpcfg 寄存器非法.
+	if (0x3A1..=0x3AF).contains(&addr) && (addr & 1) != 0 {
+		return Some(CSR_ILL);
+	}
+	// 编号为偶数的 pmpcfg 把 u64 拆成 8 个配置字节.
+	if (0x3A0..=0x3AE).contains(&addr) && (addr & 1) == 0 {
+		let entry_base = ((addr - 0x3A0) as usize / 2) * 8;
+		if (entry_base as u8) >= pmp.num {
+			bump_pmp_generation();
+			return Some(CSR_OK);
+		}
+		// 仅写入 [entry_base, num) 内的条目.
+		// num 小于 entry_base + 8 时截断, 避免越界写入破坏 cfg 的假设.
+		let n = ((pmp.num as usize) - entry_base).min(8);
+		// 组内任一条目的 L 置位时, 整组写入被忽略.
+		let is_group_locked =
+			(0..n).any(|i| unsafe { *pmp.cfg.add(entry_base + i) } & PMP_L != 0);
+		if is_group_locked {
+			bump_pmp_generation();
+			return Some(CSR_OK);
+		}
+		for i in 0..n {
+			let b = ((val >> (i * 8)) & 0xFF) as u8;
+			unsafe {
+				*pmp.cfg.add(entry_base + i) = b;
+			}
+		}
+		bump_pmp_generation();
+		return Some(CSR_OK);
+	}
+	// PMP 地址寄存器 0x3B0-0x3EF: 每个条目一个, 各 8 字节.
+	if (0x3B0..=0x3EF).contains(&addr) {
+		let n = (addr - 0x3B0) as usize;
+		// 条目自身锁定, 或后一条目锁定且为 TOR 时, 地址写入被忽略.
+		if n < pmp.num as usize && !pmpaddr_is_locked(pmp.cfg, pmp.num, n) {
+			unsafe {
+				*pmp.addr.add(n) = val;
+			}
+		}
+		bump_pmp_generation();
+		return Some(CSR_OK);
+	}
+	None
+}

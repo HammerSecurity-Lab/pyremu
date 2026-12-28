@@ -3,14 +3,17 @@
 
 from __future__ import annotations
 
+from pyremu.basic_types import IntPair
 from pyremu.peripheral.pci.types import PciDeviceSpec
+
+PciDeviceSpecs = tuple[PciDeviceSpec, ...]
 
 
 class PciDeviceRegistry:
     """按厂商号与设备号登记 PCIe 设备定义."""
 
     def __init__(self) -> None:
-        self._devices: dict[tuple[int, int], PciDeviceSpec] = {}
+        self._devices: dict[IntPair, PciDeviceSpec] = {}
 
     def register(self, spec: PciDeviceSpec) -> None:
         """登记一种设备; 同一 (Vendor ID, Device ID) 不可重复登记."""
@@ -29,12 +32,12 @@ class PciDeviceRegistry:
     ) -> PciDeviceSpec | None:
         return self._devices.get((vendor_id, device_id))
 
-    def by_kind(self, kind: str) -> tuple[PciDeviceSpec, ...]:
+    def by_kind(self, kind: str) -> PciDeviceSpecs:
         return tuple(
             spec for spec in self._devices.values() if spec.kind == kind
         )
 
-    def specs(self) -> tuple[PciDeviceSpec, ...]:
+    def specs(self) -> PciDeviceSpecs:
         return tuple(self._devices[key] for key in sorted(self._devices))
 
 

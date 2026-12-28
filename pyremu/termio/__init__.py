@@ -6,7 +6,12 @@
 本包不实现 Device 接口, 不属于内存映射外设: 由 Emulator 创建并注入 UART.
 """
 
-from pyremu.termio.bridge import TerminalHooks, TerminalIO
+from pyremu.termio.bridge import TerminalHooks, TerminalIO, TerminalIOError
 from pyremu.termio.keys import translate_host_keys
 
-__all__ = ["TerminalHooks", "TerminalIO", "translate_host_keys"]
+__all__ = [
+    "TerminalHooks",
+    "TerminalIO",
+    "TerminalIOError",
+    "translate_host_keys",
+]

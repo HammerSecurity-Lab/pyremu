@@ -11,6 +11,11 @@ class Counter:
     ) -> None:
         self._cnt_val = val
 
+    @property
+    def value(self) -> int:
+        """返回当前值而不自增."""
+        return self._cnt_val
+
     def __call__(self) -> int:
         value = self._cnt_val
         self._cnt_val += 1

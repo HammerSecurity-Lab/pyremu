@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Generic, TypeVar
 
+from pyremu.basic_types import IntQuad, NamedBytes
 from pyremu.utils.compare import iter_diff_entries
 
 
@@ -21,6 +22,11 @@ class DiffOp(Enum):
 
 
 _T = TypeVar("_T")
+IndexedValue = tuple[_T, int]
+PositionedValue = tuple[int, _T]
+DiffStep = tuple[DiffOp, IndexedValue]
+LabeledLines = tuple[NamedBytes, ...]
+StackItem = tuple[str, object]
 
 
 @dataclass(frozen=True)
@@ -42,7 +48,7 @@ class DiffHunk:
     old_length: int
     new_start: int
     new_length: int
-    lines: tuple[tuple[str, bytes], ...]
+    lines: LabeledLines
 
     def header(self) -> str:
         return (
@@ -54,9 +60,9 @@ class DiffHunk:
 def myers_diff_comparer(
     src: Sequence[_T],
     dst: Sequence[_T],
-) -> list[tuple[DiffOp, tuple[_T, int]]]:
+) -> list[DiffStep]:
     """按 DiffOp 输出逐元素的编辑操作与实际索引."""
-    result: list[tuple[DiffOp, tuple[_T, int]]] = []
+    result: list[DiffStep] = []
     for op in myers_opcodes(src, dst):
         if op.tag is DiffOp.keep:
             result.extend(
@@ -101,8 +107,8 @@ def myers_entries(
         while index < len(opcodes) and opcodes[index].tag is not DiffOp.keep:
             group.append(opcodes[index])
             index += 1
-        deleted: list[tuple[int, _T]] = []
-        inserted: list[tuple[int, _T]] = []
+        deleted: list[PositionedValue] = []
+        inserted: list[PositionedValue] = []
         for op in group:
             if op.tag is DiffOp.delete:
                 deleted.extend(
@@ -208,7 +214,7 @@ def unified_diff(
     ]
     if not changed:
         return []
-    ranges: list[tuple[int, int, int, int]] = []
+    ranges: list[IntQuad] = []
     for index in changed:
         op = opcodes[index]
         old_lo = max(0, op.old_start - context_bytes)
@@ -216,7 +222,7 @@ def unified_diff(
         new_lo = max(0, op.new_start - (op.old_start - old_lo))
         new_hi = min(len(new), op.new_end + (old_hi - op.old_end))
         ranges.append((old_lo, old_hi, new_lo, new_hi))
-    merged: list[tuple[int, int, int, int]] = [ranges[0]]
+    merged: list[IntQuad] = [ranges[0]]
     for old_lo, old_hi, new_lo, new_hi in ranges[1:]:
         last = merged[-1]
         if old_lo <= last[1] and new_lo <= last[3]:
@@ -244,8 +250,8 @@ def unified_diff(
 
 
 def _diff_tags(old: Sequence[_T], new: Sequence[_T]) -> list[DiffOp]:
-    result: list[DiffOp] = []
-    stack: list[tuple[str, object]] = [("pair", (old, new))]
+    result = []
+    stack: list[StackItem] = [("pair", (old, new))]
     while stack:
         kind, payload = stack.pop()
         if kind == "count":
@@ -264,7 +270,7 @@ def _diff_tags(old: Sequence[_T], new: Sequence[_T]) -> list[DiffOp]:
         if prefix or suffix:
             middle_a = a[prefix : len(a) - suffix]
             middle_b = b[prefix : len(b) - suffix]
-            pieces: list[tuple[str, object]] = []
+            pieces: list[StackItem] = []
             if prefix:
                 pieces.append(("count", (prefix, DiffOp.keep)))
             if middle_a or middle_b:
@@ -327,7 +333,7 @@ def _common_suffix(
 def _middle_snake(
     old: Sequence[_T],
     new: Sequence[_T],
-) -> tuple[int, int, int, int]:
+) -> IntQuad:
     """查找中间双向路径相交的蛇, 返回正向坐标 ``(x0,y0,x1,y1)``."""
     n = len(old)
     m = len(new)
@@ -385,8 +391,8 @@ def _middle_snake(
 def _hunk_lines(
     old: bytes,
     new: bytes,
-) -> tuple[tuple[str, bytes], ...]:
-    lines: list[tuple[str, bytes]] = []
+) -> LabeledLines:
+    lines: list[NamedBytes] = []
     for op in myers_opcodes(old, new):
         if op.tag is DiffOp.keep:
             lines.append((" ", old[op.old_start : op.old_end]))

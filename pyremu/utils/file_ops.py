@@ -14,6 +14,7 @@ from os import PathLike
 from pathlib import Path
 import tempfile
 
+from pyremu.basic_types import IntQuad
 from pyremu.utils.wrapper import seize_err_if_any, silent_on_err
 
 ACCESS_READ_ONLY = "ro"
@@ -142,6 +143,32 @@ def file_digest(path: str | PathLike, algorithm: str = "sha256") -> str:
     return digest.hexdigest()
 
 
+def copy_file_prefix(
+    source: str | PathLike,
+    destination: str | PathLike,
+    length: int,
+) -> None:
+    """把文件前 length 字节写入目标; 源与目标同一路径时原地截断."""
+    if length < 0:
+        raise ValueError("文件前缀长度不能为负")
+    source_path = Path(source)
+    destination_path = Path(destination)
+    if source_path == destination_path:
+        with source_path.open("r+b") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            stream.truncate(min(length, size))
+        return
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    with source_path.open("rb") as src, destination_path.open("wb") as dst:
+        remaining = length
+        while remaining > 0:
+            chunk = src.read(min(1 << 20, remaining))
+            if not chunk:
+                break
+            dst.write(chunk)
+            remaining -= len(chunk)
+
+
 @silent_on_err
 def read_text_safe(
     path: str | PathLike,
@@ -242,7 +269,26 @@ def write_if_changed(
     return True
 
 
-def file_signature(path: PathLike) -> tuple[int, int, int, int]:
+def write_generated(path: PathLike, text: str) -> None:
+    """生成物内容变化时写入并打印刷新提示."""
+    if write_if_changed(path, text):
+        print(f"refresh {Path(path).name}")
+
+
+def is_path_text(value: str) -> bool:
+    """判断文本是否为单个路径表示."""
+    return value.startswith("/") or ("/" in value and len(value.split()) == 1)
+
+
+def resolve_against(value: str, root: PathLike) -> str:
+    """返回以 root 为基准解析相对路径后的文本."""
+    path = Path(value)
+    if not path.is_absolute():
+        path = Path(root) / path
+    return str(path)
+
+
+def file_signature(path: PathLike) -> IntQuad:
     """返回用于判定文件变化的元数据签名."""
     stat = Path(path).lstat()
     return (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)

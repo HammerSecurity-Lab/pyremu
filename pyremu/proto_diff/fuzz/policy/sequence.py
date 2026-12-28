@@ -6,11 +6,19 @@ from __future__ import annotations
 from collections import deque
 import random
 
+from pyremu.basic_types import Counter
 from pyremu.proto_diff.event_log import ReplaySource
-from pyremu.proto_diff.frame_link.semantics import SemanticFeedback
-from pyremu.proto_diff.fuzz.mutation import MutationRequest
-from pyremu.proto_diff.fuzz.policy.decision import LinkDecision
-from pyremu.proto_diff.fuzz.policy.source import PolicyHooks, PolicySource
+from pyremu.proto_diff.fuzz.mutation import (
+    MutationRequest,
+    MutationRequests,
+)
+from pyremu.proto_diff.fuzz.policy.source import (
+    LinkDecision,
+    PolicyHooks,
+    PolicySource,
+)
+from pyremu.proto_diff.semantics import SemanticFeedback
+from pyremu.trace.coverage import CoverageUpdate
 from pyremu.utils.rand import seeded_rng
 
 _BURST_ACTIONS = ("drop", "duplicate", "corrupt", "delay")
@@ -31,7 +39,6 @@ class SequencePolicy(PolicyHooks):
     def __init__(
         self,
         base: PolicySource,
-        *,
         replay_probability: float = 0.0,
         burst_probability: float = 0.0,
         window: int = 8,
@@ -49,6 +56,12 @@ class SequencePolicy(PolicyHooks):
         self._history: dict[str, deque[int]] = {}
         self._burst_action: str | None = None
         self._burst_remaining = 0
+        self._round_counter = Counter()
+
+    @property
+    def _round(self) -> int:
+        """当前轮次编号; 首次调用 start_round 前与首次调用时均为 0."""
+        return max(self._round_counter.value - 1, 0)
 
     @property
     def seed(self) -> int:
@@ -63,6 +76,7 @@ class SequencePolicy(PolicyHooks):
         self._history.clear()
         self._burst_action = None
         self._burst_remaining = 0
+        self._round_counter()
         self._base.start_round()
 
     def event_for(
@@ -71,7 +85,13 @@ class SequencePolicy(PolicyHooks):
         index: int,
         frame: bytes,
     ) -> LinkDecision | None:
-        rng = seeded_rng(self.seed, direction, index, "sequence")
+        rng = seeded_rng(
+            self.seed,
+            self._round,
+            direction,
+            index,
+            "sequence",
+        )
         decision = self._sequence_decision(direction, index, frame, rng)
         if decision is None and not self._has_active_burst:
             decision = self._base.event_for(direction, index, frame)
@@ -99,15 +119,16 @@ class SequencePolicy(PolicyHooks):
         """把新发现的协议流程样本转交基础策略."""
         self._base.add_sequence(sequence)
 
-    def on_block_coverage(self, tokens: frozenset[str]) -> None:
-        """把一轮基本块覆盖转交基础策略."""
-        self._base.on_block_coverage(tokens)
+    def on_block_coverage(self, update: CoverageUpdate) -> None:
+        """把一轮基本块与迁移覆盖转交基础策略."""
+        self._base.on_block_coverage(update)
 
     def to_json(self) -> dict:
         base_json = self._base.to_json()
         return {
             "mode": "sequence",
             "seed": self.seed,
+            "round": self._round,
             "replay_probability": self._replay_probability,
             "burst_probability": self._burst_probability,
             "window": self._window,
@@ -125,7 +146,6 @@ class SequencePolicy(PolicyHooks):
         frame: bytes,
         rng: random.Random,
     ) -> LinkDecision | None:
-        del index
         if self._has_active_burst:
             return self._burst_decision(frame, rng)
         history = self._history.get(direction)
@@ -195,7 +215,7 @@ class SequencePolicy(PolicyHooks):
             return None
         return LinkDecision("corrupt", patches=patches)
 
-    def _mutations(self) -> tuple[MutationRequest, ...]:
+    def _mutations(self) -> MutationRequests:
         return self._base.mutations
 
     def _remember_delivered(self, direction: str, index: int) -> None:

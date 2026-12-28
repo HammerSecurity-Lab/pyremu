@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from pyremu.basic_types import StrTriple
 from pyremu.disasm.common import (
     fmt_imm,
     parse_func3,
@@ -78,7 +79,7 @@ def dis_fp_fma(instr: int) -> str:
     )
 
 
-def _fp_operands(instr: int) -> tuple[str, str, str]:
+def _fp_operands(instr: int) -> StrTriple:
     """OP-FP 的目的与两个源浮点寄存器名."""
     return (
         _fpr_name(parse_rd(instr)),

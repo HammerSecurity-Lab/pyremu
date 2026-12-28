@@ -8,18 +8,33 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from bsp.trig_proto.config import EndpointAddressing, EndpointConfig
+from bsp.trig_proto.config import (
+    endpoint_platform_params,
+    EndpointAddressing,
+    EndpointConfig,
+)
 from bsp.trig_proto.consts import (
-    DEFAULT_BOOTARGS,
     DEFAULT_IDLE_TIMEOUT_S,
-    DEFAULT_RAM_MB,
     DEFAULT_READY_TIMEOUT_S,
     DEFAULT_REORDER_WINDOW,
     DEFAULT_SEMANTIC_TIMEOUT_S,
+    ROLES,
+    TRACE_DIR,
 )
-from pyremu.basic_types import AddrRange
+from bsp.trig_proto.symbol_ranges import (
+    network_symbol_offsets,
+    parse_offset_ranges,
+)
+from pyremu.basic_types import AddrRange, AddrRangeSet, StrValues
+from pyremu.platform import PlatformParams
+from pyremu.proto_diff.event_log import MutationRecords
 from pyremu.proto_diff.fuzz.policy import PolicySource
-from pyremu.trace.coverage import CoverageReport
+from pyremu.proto_diff.fuzz.seed_sequence import SeedSequence
+from pyremu.trace.archive import BlockTraceArchive, TraceFormatError
+from pyremu.trace.coverage import CoverageReport, CoverageUpdate
+
+CoveragePair = tuple["BlockCoverage", dict[str, "KernelCoverage"]]
+CoverageReports = tuple[CoverageReport, ...]
 
 if TYPE_CHECKING:
     from bsp.trig_proto.deploy import Deployment
@@ -31,7 +46,7 @@ class CrashInfo:
 
     is_crash: bool
     marker: str
-    call_trace: tuple[str, ...]
+    call_trace: StrValues
     epc: str
     comm: str
 
@@ -50,13 +65,39 @@ class EndpointImage:
     """一个端点的引导映像与参数."""
 
     os: str
-    firmware: Path
-    kernel: Path
-    initrd: Path
-    ram_mb: int = DEFAULT_RAM_MB
-    bootargs: str = DEFAULT_BOOTARGS
-    # 通用装载器从结果盘读取并执行的载荷 ELF; 取 None 时直接引导 initramfs.
-    payload: Path | None = None
+    firmware_path: Path
+    kernel_path: Path
+    # 通用装载器读取并执行的载荷 ELF; 取 None 时直接引导 initramfs.
+    payload_path: Path | None = None
+    # 根磁盘镜像与注入其中的端点装载器 ELF.
+    disk_image_path: Path | None = None
+    loader_path: Path | None = None
+    # 含符号表的内核 ELF, 用于提取网络协议栈地址区间.
+    symbols_path: Path | None = None
+    initrd_path: Path | None = None
+    bootargs: str = ""
+    platform: PlatformParams = field(default_factory=endpoint_platform_params)
+    # 内核装载物理地址; 取 None 时不给 --kernel 指定地址.
+    kernel_load_addr: int | None = None
+
+    def kernel_range(self) -> AddrRange | None:
+        """返回内核映像实际装载的物理区间; 无法确定时返回 None."""
+        if self.kernel_load_addr is None:
+            return None
+        try:
+            size = self.kernel_path.stat().st_size
+        except OSError:
+            return None
+        if size <= 0:
+            return None
+        return AddrRange(self.kernel_load_addr, size)
+
+    def network_ranges(self) -> AddrRangeSet:
+        """返回内核中网络协议栈实现所在的物理地址区间集合."""
+        if self.symbols_path is None or self.kernel_load_addr is None:
+            return AddrRangeSet()
+        text = network_symbol_offsets(self.symbols_path)
+        return parse_offset_ranges(text, self.kernel_load_addr)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +109,15 @@ class LaunchOptions:
     result_image: Path | None = None
     snapshot_dir: Path | None = None
     trace_path: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchPaths:
+    """启动端点时使用的可写产物路径与快照目录."""
+
+    result_images: dict[str, Path] = field(default_factory=dict)
+    trace_paths: dict[str, Path] = field(default_factory=dict)
+    snapshot_dir: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,49 +171,172 @@ class KernelCoverage:
 
 
 @dataclass(frozen=True, slots=True)
-class RunConfig:
-    """一次传输测试的部署、传输方式、Broker 与输出参数."""
+class RunPaths:
+    """运行输入、输出与缓存目录."""
 
-    deployment: Deployment
     output: Path
-    bytes: int
-    capture: str
-    timeout_s: float
-    schedule: Path | None
-    transport: str = "shared"
+    snapshot_dir: Path | None = None
+    corpus_dir: Path | None = None
+
+    def trace_path(self, role: str) -> Path:
+        """返回指定角色在输出目录中的基本块轨迹路径."""
+        return self.output / TRACE_DIR / f"{role}.trace"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TransferBase:
+    """配置层与结果层共用的传输测试基本参数."""
+
+    payload_bytes: int
+    capture: str = "meta"
     protocol: str = "tcp"
+    chunk_size: int = 0
+    mode: str = "shared"
+
+
+@dataclass(frozen=True, slots=True)
+class TransportConfig(TransferBase):
+    """端点传输、链路策略与协议载荷参数."""
+
     addressing: EndpointAddressing = field(default_factory=EndpointAddressing)
     # 随机丢包、破坏、延迟与重传策略; 取 None 时只按动作表转发.
     policy: PolicySource | None = None
     # 共享传输的子进程入口; 取 None 时使用 launch.run_endpoint.
     runner: Callable[[EndpointLaunch, object], None] | None = None
-    # 是否在标准输出打印启动信息与完整结果摘要.
-    is_verbose: bool = False
-    chunk_size: int = 0
-    # 端点启动快照缓存目录; 取 None 时不使用快照.
-    snapshot_dir: Path | None = None
-    # 端点从会话创建到打印就绪标记的时间上限, 以秒计.
-    ready_timeout_s: float = DEFAULT_READY_TIMEOUT_S
-    # 端点就绪后无 Broker 帧活动的时间上限, 取 0 表示关闭.
-    idle_timeout_s: float = DEFAULT_IDLE_TIMEOUT_S
-    # 语义模型等待应答的时间上限, 取 0 表示关闭.
-    semantic_timeout_s: float = DEFAULT_SEMANTIC_TIMEOUT_S
+    schedule: Path | None = None
     # 乱序策略每个方向最多积压的帧数.
     reorder_window: int = DEFAULT_REORDER_WINDOW
+
+
+@dataclass(frozen=True, slots=True)
+class TimeoutConfig:
+    """会话与端点各阶段的超时上限."""
+
+    timeout_s: float
+    ready_timeout_s: float = DEFAULT_READY_TIMEOUT_S
+    idle_timeout_s: float = DEFAULT_IDLE_TIMEOUT_S
+    semantic_timeout_s: float = DEFAULT_SEMANTIC_TIMEOUT_S
+
+
+@dataclass(frozen=True, slots=True)
+class FuzzConfig:
+    """模糊测试、覆盖率与复现参数."""
+
+    rounds: int = 1
+    fuzz_time_s: float = 0.0
+    target_protocol: str | None = None
+    is_reliable_dependencies: bool = False
+    is_coverage_enabled: bool = False
+    verify_seed: Path | None = None
+    verify_repeats: int = 1
+    reference_log: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RunConfig:
+    """一次传输测试的部署、路径、传输、超时与模糊测试配置."""
+
+    deployment: Deployment
+    paths: RunPaths
+    transport: TransportConfig
+    timeouts: TimeoutConfig
+    fuzz: FuzzConfig = field(default_factory=FuzzConfig)
+    # 是否在标准输出打印启动信息与完整结果摘要.
+    is_verbose: bool = False
     # 只准备端点启动快照, 不运行传输测试.
     is_snapshot_only: bool = False
-    # 覆盖率语料目录; 取 None 时不保存语料.
-    corpus_dir: Path | None = None
-    # 内容变化与崩溃轮次导出种子的目录; 取 None 时不导出.
-    seed_dir: Path | None = None
-    # 同一载荷连续运行的轮数; 策略权重与语料跨轮保留.
-    rounds: int = 1
-    # 限时模糊测试总时长, 以秒计; 取 0 表示关闭.
-    fuzz_time_s: float = 0.0
-    # 只变异该协议的字段; 取 None 时按命令行变异字段选择.
-    target_protocol: str | None = None
-    # 是否关闭链路层丢包、乱序与重复, 使依赖协议保持可靠.
-    is_reliable_dependencies: bool = False
+
+    def on_block_coverage(self, update: CoverageUpdate) -> None:
+        policy = self.transport.policy
+        if policy is not None and (update.blocks or update.transitions):
+            policy.on_block_coverage(update)
+
+    def on_round_outcome(self, is_changed: bool) -> None:
+        policy = self.transport.policy
+        if policy is not None:
+            policy.on_round_outcome(is_changed)
+
+    def add_sequence(self, sequence: SeedSequence) -> None:
+        policy = self.transport.policy
+        if policy is not None:
+            policy.add_sequence(sequence)
+
+    def endpoint_image(self, role: str) -> EndpointImage:
+        if role == "tx":
+            return self.deployment.sender
+        return self.deployment.receiver
+
+    def read_coverage_reports(
+        self,
+    ) -> CoveragePair:
+        """读取各角色轨迹一次, 同时生成网络区间与内核区间覆盖."""
+        reports: dict[str, CoverageReport | None] = {
+            "tx": None,
+            "rx": None,
+        }
+        kernel_coverage: dict[str, KernelCoverage] = {}
+        for role in ROLES:
+            image = self.endpoint_image(role)
+            path = self.paths.trace_path(role)
+            if not path.is_file():
+                continue
+            try:
+                data = BlockTraceArchive(path).load()
+            except OSError, TraceFormatError:
+                continue
+            ranges = image.network_ranges()
+            reports[role] = (
+                CoverageReport.from_trace_ranges(data, ranges)
+                if ranges
+                else CoverageReport.from_trace(data)
+            )
+            region = image.kernel_range()
+            if region is not None:
+                report = CoverageReport.from_trace_ranges(
+                    data,
+                    AddrRangeSet((region,)),
+                )
+                kernel_coverage[role] = KernelCoverage(
+                    report=report,
+                    region=region,
+                )
+        return (
+            BlockCoverage(sender=reports["tx"], receiver=reports["rx"]),
+            kernel_coverage,
+        )
+
+    def kernel_range(self, role: str) -> AddrRange | None:
+        """返回端点内核映像所在物理区间; 映像不存在时返回 None."""
+        return self.endpoint_image(role).kernel_range()
+
+    def read_kernel_coverage(self) -> dict[str, KernelCoverage]:
+        """读取输出目录中两端内核区域的覆盖统计."""
+        coverage: dict[str, KernelCoverage] = {}
+        for role in ROLES:
+            region = self.kernel_range(role)
+            if region is None:
+                continue
+            ranges = AddrRangeSet((region,))
+            report = CoverageReport.read_trace(
+                self.paths.trace_path(role),
+                ranges,
+            )
+            if report is not None:
+                coverage[role] = KernelCoverage(
+                    report=report,
+                    region=region,
+                )
+        return coverage
+
+    def filter_update(self, update: CoverageUpdate) -> CoverageUpdate:
+        ranges = AddrRangeSet(
+            region
+            for image in (self.deployment.sender, self.deployment.receiver)
+            for region in image.network_ranges()
+        )
+        if not ranges:
+            return update
+        return update.filter_ranges(ranges)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +350,7 @@ class EndpointResult:
     is_ready: bool
     is_complete: bool
     crash: CrashInfo | None = None
+    timings: dict[str, float] = field(default_factory=dict)
 
     @property
     def is_crashed(self) -> bool:
@@ -192,32 +366,66 @@ class EndpointResult:
             "complete": self.is_complete,
             "is_crashed": self.is_crashed,
             "crash": self.crash.to_json() if self.crash else None,
+            "timings": self.timings,
         }
 
 
 @dataclass(frozen=True, slots=True)
-class RunResult:
+class BrokerResult:
+    """Broker 日志、统计与查询端口."""
+
+    log_path: Path
+    summary: str
+    metrics: dict = field(default_factory=dict)
+    query_ports: dict[str, int] = field(default_factory=dict)
+    mutations: MutationRecords = ()
+
+
+@dataclass(frozen=True, slots=True)
+class BlockCoverage:
+    """发送端与接收端的基本块覆盖报告."""
+
+    sender: CoverageReport | None = None
+    receiver: CoverageReport | None = None
+
+    def reports(self) -> CoverageReports:
+        return tuple(
+            report for report in (self.sender, self.receiver) if report
+        )
+
+    def coverage_update(self) -> CoverageUpdate:
+        return CoverageUpdate.from_reports(self.reports())
+
+
+@dataclass(frozen=True, slots=True)
+class CoverageResult:
+    """基本块与内核覆盖结果."""
+
+    count: int = 0
+    sender: CoverageReport | None = None
+    receiver: CoverageReport | None = None
+    sender_kernel: KernelCoverage | None = None
+    receiver_kernel: KernelCoverage | None = None
+
+    @property
+    def block_coverage(self) -> BlockCoverage | None:
+        if self.sender is None and self.receiver is None:
+            return None
+        return BlockCoverage(sender=self.sender, receiver=self.receiver)
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult(TransferBase):
     """一次传输测试的完整结果."""
 
     sender: EndpointResult
     receiver: EndpointResult
-    broker_log: Path
-    broker_summary: str
-    bytes: int
-    capture: str
+    broker: BrokerResult
     duration_ms: int
     timed_out: bool
-    transport: str = "shared"
-    protocol: str = "tcp"
-    chunk_size: int = 0
-    broker_metrics: dict = field(default_factory=dict)
-    query_ports: dict[str, int] = field(default_factory=dict)
     timeout_layer: str | None = None
-    coverage_count: int = 0
-    sender_coverage: CoverageReport | None = None
-    receiver_coverage: CoverageReport | None = None
-    sender_kernel_coverage: KernelCoverage | None = None
-    receiver_kernel_coverage: KernelCoverage | None = None
+    coverage: CoverageResult = field(default_factory=CoverageResult)
+    timings: dict[str, object] = field(default_factory=dict)
 
     @property
     def is_crashed(self) -> bool:
@@ -235,45 +443,36 @@ class RunResult:
         )
 
     def to_json(self) -> dict:
+        block_coverage = {}
+        kernel_coverage = {}
+        for role, block, kernel in (
+            ("tx", self.coverage.sender, self.coverage.sender_kernel),
+            ("rx", self.coverage.receiver, self.coverage.receiver_kernel),
+        ):
+            block_coverage[role] = (
+                block.to_summary_json() if block is not None else None
+            )
+            kernel_coverage[role] = (
+                kernel.to_json() if kernel is not None else None
+            )
         return {
             "frame": self.protocol,
-            "bytes": self.bytes,
+            "payload_bytes": self.payload_bytes,
             "chunk_size": self.chunk_size,
             "capture": self.capture,
-            "transport": self.transport,
+            "transport": self.mode,
             "duration_ms": self.duration_ms,
             "timed_out": self.timed_out,
             "timeout_layer": self.timeout_layer,
-            "coverage_count": self.coverage_count,
-            "block_coverage": {
-                "tx": (
-                    self.sender_coverage.to_summary_json()
-                    if self.sender_coverage is not None
-                    else None
-                ),
-                "rx": (
-                    self.receiver_coverage.to_summary_json()
-                    if self.receiver_coverage is not None
-                    else None
-                ),
-            },
-            "kernel_coverage": {
-                "tx": (
-                    self.sender_kernel_coverage.to_json()
-                    if self.sender_kernel_coverage is not None
-                    else None
-                ),
-                "rx": (
-                    self.receiver_kernel_coverage.to_json()
-                    if self.receiver_kernel_coverage is not None
-                    else None
-                ),
-            },
+            "coverage_count": self.coverage.count,
+            "block_coverage": block_coverage,
+            "kernel_coverage": kernel_coverage,
             "is_crashed": self.is_crashed,
-            "broker_log": str(self.broker_log),
-            "broker_summary": self.broker_summary,
-            "broker_metrics": self.broker_metrics,
-            "query_ports": self.query_ports,
+            "broker_log": str(self.broker.log_path),
+            "broker_summary": self.broker.summary,
+            "broker_metrics": self.broker.metrics,
+            "query_ports": self.broker.query_ports,
+            "timings": self.timings,
             "sender": self.sender.to_json(),
             "receiver": self.receiver.to_json(),
             "is_success": self.is_success,
@@ -281,13 +480,21 @@ class RunResult:
 
 
 __all__ = [
+    "BrokerResult",
+    "CoverageResult",
     "CrashInfo",
     "EndpointImage",
     "EndpointLaunch",
     "EndpointResult",
+    "FuzzConfig",
+    "KernelCoverage",
     "LaunchOptions",
+    "LaunchPaths",
     "RunConfig",
+    "RunPaths",
     "RunResult",
     "SnapshotTarget",
-    "KernelCoverage",
+    "TimeoutConfig",
+    "TransferBase",
+    "TransportConfig",
 ]

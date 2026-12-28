@@ -2,16 +2,17 @@
 
 use super::*;
 
-fn read_pte(ctx: &WalkCtx, pa: u64) -> u64 {
-	let off = match ram_offset(ctx, pa, 8) {
-		Some(o) => o,
-		None => return 0,
-	};
-	// Sv39 的页表项地址恒为 8 字节对齐: root_ppn << 12 + vpn * 8.
-	let ptr = unsafe { ctx.ram.add(off) };
-	let a = unsafe { &*(ptr as *const AtomicU64) };
-	let raw = a.load(Ordering::Acquire);
-	raw
+impl WalkCtx {
+	pub(crate) fn read_pte(&self, pa: u64) -> u64 {
+		let off = match self.ram_offset(pa, 8) {
+			Some(o) => o,
+			None => return 0,
+		};
+		// Sv39 的页表项地址恒为 8 字节对齐: root_ppn << 12 + vpn * 8.
+		let ptr = unsafe { self.ram.add(off) };
+		let a = unsafe { &*(ptr as *const AtomicU64) };
+		a.load(Ordering::Acquire)
+	}
 }
 
 /// 以比较并交换的方式写入 64 位页表项原值, 用于置位 A 位与 D 位.
@@ -22,19 +23,26 @@ fn read_pte(ctx: &WalkCtx, pa: u64) -> u64 {
 ///
 /// 比较失败说明其他 hart 已并发修改该页表项, 调用方须重新读取并重新校验,
 /// 避免用陈旧的 A 位与 D 位覆盖并发的解除映射或重映射.
-#[inline]
-fn write_pte_cas(ctx: &WalkCtx, pa: u64, expected: u64, new_val: u64) -> bool {
-	if new_val == expected {
-		return true;
+impl WalkCtx {
+	#[inline]
+	pub(crate) fn write_pte_cas(
+		&self,
+		pa: u64,
+		expected: u64,
+		new_val: u64,
+	) -> bool {
+		if new_val == expected {
+			return true;
+		}
+		let off = match self.ram_offset(pa, 8) {
+			Some(o) => o,
+			None => return false,
+		};
+		let ptr = unsafe { self.ram.add(off) };
+		let a = unsafe { &*(ptr as *const AtomicU64) };
+		a.compare_exchange(expected, new_val, Ordering::AcqRel, Ordering::Acquire)
+			.is_ok()
 	}
-	let off = match ram_offset(ctx, pa, 8) {
-		Some(o) => o,
-		None => return false,
-	};
-	let ptr = unsafe { ctx.ram.add(off) };
-	let a = unsafe { &*(ptr as *const AtomicU64) };
-	a.compare_exchange(expected, new_val, Ordering::AcqRel, Ordering::Acquire)
-		.is_ok()
 }
 
 //  页表项标志位常量
@@ -50,7 +58,7 @@ pub(crate) const PTE_D: u64 = 1 << 7;
 
 use crate::instr::isa_ext::IsaExt;
 
-const SATP_MODE_SV39: u64 = 8;
+pub(crate) const SATP_MODE_SV39: u64 = 8;
 
 /// 本次访问对 A/D 位的要求是否已满足.
 ///
@@ -71,7 +79,7 @@ fn perm_with_ad(perm: u8, raw: u64) -> u8 {
 /// 平台是否声明了 Svadu. 未声明时硬件不得置位 A/D, A=0 或写且 D=0 按缺页处理.
 #[inline]
 fn has_svadu(state: &HartState) -> bool {
-	state.isa_exts.has(IsaExt::Svadu)
+	state.exec.isa_exts.has(IsaExt::Svadu)
 }
 
 //  Sv39 三级页表遍历的辅助函数
@@ -92,7 +100,7 @@ fn read_pte_checked(
 	if !pmp_ok(state, PmpAccess::read(addr, 8), pmp) {
 		return Err(TranslateFault::AccessFault);
 	}
-	Ok(read_pte(ctx, addr))
+	Ok(ctx.read_pte(addr))
 }
 
 /// 写入页表项之前先经 PMP 检查.
@@ -115,7 +123,7 @@ fn write_pte_cas_checked(
 	if !pmp_ok(state, PmpAccess::write(addr, 8), pmp) {
 		return Err(TranslateFault::AccessFault);
 	}
-	Ok(write_pte_cas(ctx, addr, expected, new_val))
+	Ok(ctx.write_pte_cas(addr, expected, new_val))
 }
 
 /// 读取并校验 L2 根页表项, 设置其 A 位.
@@ -127,7 +135,7 @@ fn write_pte_cas_checked(
 /// 无效, 按缺页处理。W 置位而 R 清零属保留编码, 不在此判定, 由权限检查投递
 /// 缺页, 使这样的页表项不会被当作指向下一级页表的指针。
 #[inline]
-fn is_pte_walkable(raw: u64) -> bool {
+pub(crate) fn is_pte_walkable(raw: u64) -> bool {
 	if raw & PTE_V == 0 || (raw >> 54) != 0 {
 		return false;
 	}

@@ -6,13 +6,15 @@ MODS_CONFIG := args-defs boot-rom-defs cache-defs dir-paths-defs \
 	interrupt-defs memory-defs opensbi-defs os-defs peripherals-defs \
 	processor-defs proto-test-defs fuzz-defs pyremu-feats-defs pyremu-lib-defs \
 	sittim-defs tee-defs toolchain-defs virt-dev-defs zsbl-defs
-MODS_TARGETS := help check-dep build packup test emu-sw clean
+MODS_TARGETS := help check-dep tee-build opensbi-build build packup test \
+	emu-sw clean
 include $(addprefix $(mods_dir),$(addsuffix .mk,$(MODS_CONFIG)))
 include $(addprefix $(mods_dir),$(addsuffix .mk,$(MODS_TARGETS)))
 
 # 注意: export 会导出全部变量; 含 $(shell) 的递归变量会在每次 shell 调用时
 # 重新展开, 定义这类变量时使用 := 或内容戳.
 export
+unexport reserved_mem_item reserved_mem_base reserved_mem_size
 
 # 设备树与 initramfs 的区间范围都须落在所属窗口之内, 即各自的偏移小于窗口大小.
 # initramfs 的默认放置上界须低于设备树起始地址, 即 RAM_INITRD_TOP_OFFSET >

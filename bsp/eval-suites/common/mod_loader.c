@@ -20,7 +20,7 @@
 static long module_ioctl(
 	int fd,
 	unsigned long cmd,
-	struct tee_enclave_args *args
+	struct tee_module_args *args
 ) {
 	long rc = syscall(SYS_ioctl, fd, cmd, args);
 	if (rc < 0) {
@@ -97,7 +97,7 @@ static int report_size(
 	uint64_t token,
 	uint64_t size
 ) {
-	struct tee_enclave_args args;
+	struct tee_module_args args;
 	memset(&args, 0, sizeof(args));
 	args.enclave_id = enclave_id;
 	args.token		= token;
@@ -114,7 +114,7 @@ static int deliver_image(
 	const void *image,
 	uint64_t size
 ) {
-	struct tee_enclave_args args;
+	struct tee_module_args args;
 	memset(&args, 0, sizeof(args));
 	args.enclave_id	   = enclave_id;
 	args.token		   = token;
@@ -130,7 +130,7 @@ int mod_loader_serve(
 	uint64_t enclave_id,
 	uint64_t token
 ) {
-	struct tee_enclave_args args;
+	struct tee_module_args args;
 	memset(&args, 0, sizeof(args));
 	args.enclave_id = enclave_id;
 	args.token		= token;

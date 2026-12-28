@@ -6,7 +6,10 @@ from collections.abc import Callable
 from enum import StrEnum
 import random
 
+from pyremu.basic_types import BytesStrPair
 from pyremu.proto_diff.fuzz.mutation.bytes import ByteMutator
+
+MutationOption = tuple[Callable[[bytes], bytes], str]
 
 
 class MutationStrategy(StrEnum):
@@ -22,13 +25,18 @@ class MutationStrategy(StrEnum):
     HEURISTIC = "heuristic"
     DEPENDENT = "dependent"
 
+    @property
+    def is_dependency_preserving(self) -> bool:
+        """是否在修改字段后修复长度与校验和依赖."""
+        return self is MutationStrategy.DEPENDENT
+
 
 def make_value(
     strategy: MutationStrategy,
     value: int | bytes | None,
     old: bytes,
     rng: random.Random,
-) -> tuple[bytes, str]:
+) -> BytesStrPair:
     """按策略生成字段的新字节与操作名称."""
     if strategy is MutationStrategy.SET:
         return encode_value(value, len(old)), MutationStrategy.SET.value
@@ -55,11 +63,11 @@ def make_value(
 def heuristic_value(
     old: bytes,
     rng: random.Random,
-) -> tuple[bytes, str]:
+) -> BytesStrPair:
     """按字段宽度选择破坏方式."""
     mutator = ByteMutator(rng)
     if len(old) <= 1:
-        options: tuple[tuple[Callable[[bytes], bytes], str], ...] = (
+        options: tuple[MutationOption, ...] = (
             (mutator.flip_bit, "flip_bit"),
             (mutator.boundary, "boundary"),
             (mutator.invert, "invert"),

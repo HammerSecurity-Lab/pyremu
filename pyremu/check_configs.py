@@ -21,7 +21,7 @@ import os
 import resource
 import sys
 
-from pyremu.basic_types import AddrRange
+from pyremu.basic_types import AddrRange, IntPair
 from pyremu.utils.cast import cast_bool, cast_int
 
 # PMP 条目数的硬件上界.
@@ -309,7 +309,7 @@ def check_limits(
 def check_reserved_ranges(
     ram_base: int,
     ram_size: int,
-    ranges: Sequence[tuple[int, int]],
+    ranges: Sequence[IntPair],
 ) -> None:
     """保留内存区间须落在主存之内.
 
@@ -326,7 +326,7 @@ def check_reserved_ranges(
     raise SystemExit(
         f"保留内存区间 [0x{region.base_addr:x}, 0x{region.end:x}) "
         f"超出主存 [0x{ram.base_addr:x}, 0x{ram.end:x}); "
-        "请增大 RAM 或调整 RESERVED_MEM_*"
+        "请增大 RAM 或调整 RESERVED_MEM"
     )
 
 

@@ -14,7 +14,7 @@ long host_tee_create(
 
 long host_tee_enter(
 	int fd,
-	const struct tee_enclave_run_args *args
+	struct tee_run_args *args
 ) {
 	long rc = host_ioctl(fd, TEE_IOC_ENTER, (void *)(uintptr_t)args);
 
@@ -23,7 +23,7 @@ long host_tee_enter(
 
 long host_tee_resume(
 	int fd,
-	const struct tee_enclave_run_args *args
+	struct tee_run_args *args
 ) {
 	long rc = host_ioctl(fd, TEE_IOC_RESUME, (void *)(uintptr_t)args);
 
@@ -35,7 +35,7 @@ long host_tee_shutdown(
 	uint64_t enclave_id,
 	uint64_t token
 ) {
-	struct tee_enclave_token_args args = {
+	struct tee_token_args args = {
 		.enclave_id = enclave_id,
 		.token		= token,
 	};
@@ -48,7 +48,7 @@ long host_tee_suspend(
 	uint64_t enclave_id,
 	uint64_t token
 ) {
-	struct tee_enclave_token_args args = {
+	struct tee_token_args args = {
 		.enclave_id = enclave_id,
 		.token		= token,
 	};
@@ -60,14 +60,14 @@ long host_tee_get_mem(
 	int fd,
 	struct tee_mem_info *info
 ) {
-	return host_ioctl(fd, TEE_IOC_GET_MEM, info) < 0 ? -errno : 0;
+	return host_ioctl(fd, TEE_IOC_GET_AVAILABLE_MEM, info) < 0 ? -errno : 0;
 }
 
 long host_tee_get_id(
 	int fd,
 	uint64_t *id
 ) {
-	return host_ioctl(fd, TEE_IOC_GET_ID, id) < 0 ? -errno : 0;
+	return host_ioctl(fd, TEE_IOC_GET_ENCLAVE_ID, id) < 0 ? -errno : 0;
 }
 
 const char *host_run_state_name(long state) {

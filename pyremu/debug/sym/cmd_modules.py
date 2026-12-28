@@ -192,13 +192,17 @@ def _print_cover_table(dbg, addr: int) -> None:
     dbg._console.print(tbl)
 
 
+SelectedModule = tuple[model.SymMod, str, str]
+CoverRow = tuple[int, model.SymMod, str, int, str | None, bool]
+
+
 def _cover_rows(
     dbg,
     addr: int,
-    selected: tuple[model.SymMod, str, str] | None,
-) -> list[tuple[int, model.SymMod, str, int, str | None, bool]]:
+    selected: SelectedModule | None,
+) -> list[CoverRow]:
     """收集覆盖 *addr* 的模块、地址空间、链接地址与选中状态."""
-    rows: list[tuple[int, model.SymMod, str, int, str | None, bool]] = []
+    rows: list[CoverRow] = []
     for number, mod in enumerate(dbg._sym_mods, 1):
         for space in model.module_spaces(mod):
             link = model.link_addr_of(mod, addr, space)

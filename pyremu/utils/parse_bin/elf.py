@@ -11,11 +11,13 @@ import struct
 
 lazy import lief
 
+from pyremu.basic_types import IntPair
 from pyremu.basic_types.exceptions import ElfFormatError
 from pyremu.utils.parse_bin.common import (
     ELF_MAGIC,
     FirmwareImage,
     FirmwareSegment,
+    SymbolRanges,
 )
 
 # Elf64_Sym: 24 bytes
@@ -79,6 +81,11 @@ class ElfSection:
     size: int
     link: int
     entsize: int
+
+
+ElfSectionPair = tuple[ElfSection, ElfSection]
+FileSpan = IntPair
+ParsedSymbols = tuple[dict[str, int], SymbolRanges]
 
 
 @dataclass
@@ -188,7 +195,7 @@ class ElfFile:
             )
         return programs
 
-    def find_symbol_table(self) -> tuple[ElfSection, ElfSection] | None:
+    def find_symbol_table(self) -> ElfSectionPair | None:
         """返回符号表节与其字符串表节; 优先 .symtab, 退回 .dynsym."""
         symtab = None
         for sec in self.sections:
@@ -221,10 +228,10 @@ def is_local_symbol_skipped(st_info: int, skip_local: bool) -> bool:
 
 def _parse_symtab_raw(
     path: str,
-    symtab_span: tuple[int, int],
-    strtab_span: tuple[int, int],
+    symtab_span: FileSpan,
+    strtab_span: FileSpan,
     skip_local_noise: bool = False,
-) -> tuple[dict[str, int], list[tuple[int, int, str]]]:
+) -> ParsedSymbols:
     """直接从 ELF 文件解析 .symtab + .strtab, 不依赖 LIEF.
 
     绕过 LIEF (<=0.17) 的 1,000,000 符号默认上限.
@@ -248,7 +255,7 @@ def _parse_symtab_raw(
     strtab_offset, strtab_size = strtab_span
     count = symtab_size // ELF64_SYM_SIZE
     symbols: dict[str, int] = {}
-    ranges: list[tuple[int, int, str]] = []
+    ranges: SymbolRanges = []
     with open(path, "rb") as fh:
         fh.seek(strtab_offset)
         strtab = fh.read(strtab_size)
@@ -331,7 +338,7 @@ def parse_elf(
     # 提取已定义的符号, 即函数名与变量名到地址的映射
     # 优先用原始解析绕过 LIEF 的 1M 符号上限, Linux vmlinux 有 1.8M+ 符号
     symbols: dict[str, int] = {}
-    symbol_ranges: list[tuple[int, int, str]] = []
+    symbol_ranges: SymbolRanges = []
 
     # 定位 .symtab 和 .strtab 节
     symtab_sec = binary.get_section(".symtab")

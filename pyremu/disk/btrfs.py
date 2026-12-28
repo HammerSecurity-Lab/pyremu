@@ -15,6 +15,7 @@ import io
 from pathlib import Path
 import struct
 
+from pyremu.basic_types import FlagTable
 from pyremu.basic_types.exceptions import DiskFormatError
 from pyremu.disk.base import DiskRegion, DiskSummary
 from pyremu.utils.math import is_power_of_two_in
@@ -35,21 +36,21 @@ MIN_SECTOR_SIZE = 4096
 MAX_SECTOR_SIZE = 65536
 MAX_NODE_SIZE = 65536
 
-CSUM_TYPES: tuple[tuple[int, str], ...] = (
+CSUM_TYPES: FlagTable = (
     (0, "crc32c"),
     (1, "xxhash"),
     (2, "sha256"),
     (3, "blake2b"),
 )
 
-COMPAT_FEATURES: tuple[tuple[int, str], ...] = ((0x1, "mixed_backref"),)
+COMPAT_FEATURES: FlagTable = ((0x1, "mixed_backref"),)
 
-COMPAT_RO_FEATURES: tuple[tuple[int, str], ...] = (
+COMPAT_RO_FEATURES: FlagTable = (
     (0x1, "free_space_tree"),
     (0x2, "free_space_tree_valid"),
 )
 
-INCOMPAT_FEATURES: tuple[tuple[int, str], ...] = (
+INCOMPAT_FEATURES: FlagTable = (
     (0x1, "mixed_backref"),
     (0x2, "default_subvol"),
     (0x4, "mixed_groups"),

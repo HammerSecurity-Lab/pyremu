@@ -16,13 +16,14 @@ use crate::interrupt::imsic::{
 use crate::interrupt::plic::{
 	plic_pending_mip, plic_sync_mip_if_legacy_from, try_handle_plic_concurrent,
 };
+use crate::interrupt::IrqCtx;
 use crate::peripheral::pci::{try_handle_pci_ecam_read, try_handle_pci_ecam_write};
 use crate::peripheral::serial::{serial_has_pending, try_handle_serial_concurrent};
 use crate::peripheral::spi::try_handle_spi_concurrent;
 use crate::peripheral::uart::{try_handle_uart_concurrent, uart_tx_push};
 use crate::peripheral::virtio::try_handle_virtio;
 use crate::peripheral::DevCtx;
-use crate::shared::{IrqCtx, SharedDevCtx};
+use crate::smp::SharedDevCtx;
 use crate::state::HartState;
 
 /// 一次设备读取的结果.
@@ -401,8 +402,8 @@ impl<'a> BusCtx<'a> {
 	/// PLIC 按仲裁结果给出的 ``mip.SEIP`` 与 ``mip.MEIP`` 位.
 	pub(crate) fn legacy_ext_mip(&self, state: &HartState) -> Option<u64> {
 		if self.plic.is_null()
-			|| state.imsic_m.present != 0
-			|| state.imsic_s.present != 0
+			|| state.imsic.m.present != 0
+			|| state.imsic.s.present != 0
 		{
 			return None;
 		}
@@ -451,14 +452,14 @@ mod tests {
 		let mtimecmp: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
 		let msip: &'static AtomicU8 = Box::leak(Box::new(AtomicU8::new(0)));
 		IrqCtx {
-			timer: crate::shared::TimerCtx {
+			timer: crate::interrupt::TimerCtx {
 				base: 0,
 				mtime,
 				mtime_frac: std::ptr::null(),
 				mtimecmp,
 				timebase_hz: 0,
 			},
-			harts: crate::shared::HartTable {
+			harts: crate::interrupt::HartTable {
 				msip,
 				harts_num: 1,
 				msip_pending: Cell::new(std::ptr::null()),
@@ -562,8 +563,10 @@ mod tests {
 		bus.set_ext_irq(&mut ext as *mut FfiExtIrqCtx);
 		assert!(!bus.has_pending_python_work());
 		ext.host_work = 1;
+		assert_eq!(ext.host_work, 1);
 		assert!(bus.has_pending_python_work());
 		ext.host_work = 0;
+		assert_eq!(ext.host_work, 0);
 		assert!(!bus.has_pending_python_work());
 	}
 

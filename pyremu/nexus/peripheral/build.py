@@ -10,7 +10,7 @@ import ctypes
 from typing import Any
 
 from pyremu.lib import defs_gen
-from pyremu.nexus.config import DevAddrRange, DeviceRunConfig
+from pyremu.nexus.config import DevAddrRanges, DeviceRunConfig
 from pyremu.nexus.interrupt.plic import build_plic_ffi
 from pyremu.nexus.mem import RomInfo
 from pyremu.nexus.parts import DeviceParts, FfiParts
@@ -20,7 +20,7 @@ from pyremu.nexus.peripheral.watchdog import build_watchdog_ffi
 
 
 def build_device_windows(
-    windows: tuple[DevAddrRange, ...],
+    windows: DevAddrRanges,
     rom: RomInfo | None,
 ) -> tuple[defs_gen.DevMMIOAddrInfo, Any]:
     """构造设备窗口表, 返回结构与需由调用方持有的窗口数组."""

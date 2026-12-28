@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from pyremu.basic_types import IntQuad
+
 
 def sv39_vpn(va: int) -> tuple:
     """将 39 位虚拟地址分解为 (vpn2, vpn1, vpn0)."""
@@ -22,7 +24,7 @@ def _sv48_vpn(va: int) -> tuple:
     return vpn3, vpn2, vpn1, vpn0
 
 
-def sv39_decompose_va(va: int) -> tuple[int, int, int, int]:
+def sv39_decompose_va(va: int) -> IntQuad:
     """将 39 位虚拟地址分解为 (vpn2, vpn1, vpn0, page_offset).
 
     可用于调试器页表遍历展示.
